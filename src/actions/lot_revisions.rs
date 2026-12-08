@@ -40,7 +40,7 @@ pub async fn publish(lot: i64, actor: i64, input: &Correction) -> laravel::Resul
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
         }
-        db::query!("SELECT id FROM lots WHERE id = {lot} FOR UPDATE")
+        db::query!("SELECT id FROM lots WHERE id = {lot} FOR NO KEY UPDATE")
             .scalar::<i64>()
             .await?
             .or_abort(404)?;

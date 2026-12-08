@@ -28,7 +28,7 @@ pub async fn publish(chamber: i64, actor: i64, input: &Revision) -> laravel::Res
     validate(input)?;
     let payload = json!({"actor_id": actor, "revision": input});
     db::transaction(async |_| {
-        let kind = db::query!("SELECT kind FROM chambers WHERE id = {chamber} FOR UPDATE")
+        let kind = db::query!("SELECT kind FROM chambers WHERE id = {chamber} FOR NO KEY UPDATE")
             .scalar::<String>().await?.or_abort(404)?;
         if kind == "terminal" {
             invalid!(chamber => "A terminal destination cannot apply a chamber plan.");

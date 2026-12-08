@@ -1,6 +1,40 @@
 name: registros-camaras2
 
 services:
+    app:
+        image: consignas:local
+        build: .
+        restart: unless-stopped
+        init: true
+        environment:
+            APP_ENV: production
+            APP_DEBUG: 'false'
+            APP_NAME: Consignas
+            APP_URL: ${APP_URL:?Set the HTTPS application URL}
+            APP_KEY: ${APP_KEY:?Set APP_KEY in .env}
+            DATABASE_URL: postgres://registros_camaras2:${DEV_DB_PASSWORD}@database:5432/registros_camaras2
+            DB_CONNECTION: postgres
+            DB_MAX_CONNECTIONS: '5'
+            HA_INGEST_SOURCE_ID: ${HA_INGEST_SOURCE_ID:?Enroll the Home Assistant source}
+            HA_INGEST_TOKEN_SHA256: ${HA_INGEST_TOKEN_SHA256:?Set the ingestion credential digest}
+            CACHE_STORE: database
+            SESSION_DRIVER: database
+            QUEUE_CONNECTION: database
+            LOG_CHANNEL: stderr
+            LOG_LEVEL: info
+        depends_on:
+            database:
+                condition: service_healthy
+        ports:
+            - '${API_BIND:-127.0.0.1:8000}:8000'
+        volumes:
+            - storage:/app/storage
+        stop_grace_period: 30s
+        healthcheck:
+            test: [CMD, curl, --fail, --silent, http://127.0.0.1:8000/up]
+            interval: 30s
+            timeout: 5s
+            retries: 3
     database:
         image: postgres:18-alpine
         command: ['postgres', '-c', 'max_locks_per_transaction=256']
@@ -21,3 +55,4 @@ services:
 
 volumes:
     database:
+    storage:

@@ -4,7 +4,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).parent
-COMPONENT = ROOT / "custom_components" / "registros_camaras_v2"
+COMPONENT = ROOT.parents[1] / "custom_components" / "registros_camaras_v2"
 
 
 def build():
@@ -17,7 +17,7 @@ def build():
                 and path.suffix in (".py", ".json")
                 and "__pycache__" not in path.parts
             ):
-                archive.write(path, path.relative_to(ROOT))
+                archive.write(path, path.relative_to(COMPONENT.parent.parent))
     return destination
 
 

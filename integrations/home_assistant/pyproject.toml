@@ -1,6 +1,6 @@
 [project]
 name = "registros-camaras-v2-home-assistant"
-version = "0.2.0"
+version = "0.3.0"
 requires-python = ">=3.14.2"
 
 [dependency-groups]
@@ -13,7 +13,7 @@ override-dependencies = ["homeassistant==2026.10.3"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = ["../.."]
 
 [tool.ruff]
 target-version = "py314"

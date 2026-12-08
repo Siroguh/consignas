@@ -131,6 +131,47 @@ async fn published_plans_preserve_exact_limits_all_rules_and_final_lot_condition
 }
 
 #[laravel::test]
+async fn eight_hour_defaults_can_be_replaced_by_explicit_rules_without_changing_previous_versions(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, token) = credential(false, true).await?;
+    let id = create(&app, &token).await;
+    let path = format!("/api/plans/{id}/versions");
+    let mut input = publication(0);
+    for step in input["steps"].as_array_mut().unwrap() {
+        step.as_object_mut().unwrap().remove("rules");
+    }
+    let original = app.post(&path).token(&token).json(input).await;
+    original.assert_ok();
+    for step in original.json()["steps"].as_array().unwrap() {
+        let rules = step["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        for metric in ["temperature", "humidity"] {
+            let rule = rules.iter().find(|rule| rule["metric"] == metric).unwrap();
+            assert_eq!(rule["mode"], "continuous");
+            assert_eq!(rule["duration_hours"], "8");
+            assert_eq!(rule["permitted_below"], "0");
+            assert_eq!(rule["permitted_above"], "0");
+        }
+    }
+    app.post(&path)
+        .token(&token)
+        .json(publication(1))
+        .await
+        .assert_ok()
+        .assert_json_path("steps.0.rules.0.duration_hours", "2")
+        .assert_json_path("steps.0.rules.1.mode", "cumulative")
+        .assert_json_path("steps.0.rules.1.duration_hours", "2.5")
+        .assert_json_path("steps.0.rules.1.window_hours", "8");
+    app.get(format!("{path}/1"))
+        .token(&token)
+        .await
+        .assert_ok()
+        .assert_exact_json(original.json());
+    Ok(())
+}
+
+#[laravel::test]
 async fn publication_retries_and_corrections_preserve_predecessors_and_history(
     app: Application,
 ) -> laravel::Result<()> {

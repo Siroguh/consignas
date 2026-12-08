@@ -16,7 +16,8 @@ pub struct Control {
 }
 
 pub async fn lock(chamber: i64) -> laravel::Result<()> {
-    db::query!("SELECT id FROM chambers WHERE id = {chamber} FOR UPDATE")
+    // Keep chamber writes serialized while allowing evaluation to retain foreign-key evidence...
+    db::query!("SELECT id FROM chambers WHERE id = {chamber} FOR NO KEY UPDATE")
         .scalar::<i64>()
         .await?
         .or_abort(404)?;

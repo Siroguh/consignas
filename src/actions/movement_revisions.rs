@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use laravel::db;
-use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
@@ -47,9 +46,7 @@ impl Definition {
         match (self.status.as_str(), self.destination_id, &self.quantity) {
             ("cancelled", None, None) => Ok(()),
             ("corrected", Some(destination), Some(value)) if destination > 0 => {
-                if commands::decimal(value, "quantity")? <= Decimal::from(0) {
-                    invalid!(quantity => "Quantity must be positive.");
-                }
+                production::quantity(value)?;
                 Ok(())
             }
             _ => {
@@ -114,7 +111,7 @@ pub async fn publish(movement: i64, actor: i64, input: &Correction) -> laravel::
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? { return Ok(receipt); }
         let lot = db::query!("SELECT lot_id FROM effective_movements WHERE movement_id = {movement}").scalar::<i64>().await?.or_abort(404)?;
-        db::query!("SELECT id FROM lots WHERE id = {lot} FOR UPDATE").scalar::<i64>().await?.or_abort(404)?;
+        db::query!("SELECT id FROM lots WHERE id = {lot} FOR NO KEY UPDATE").scalar::<i64>().await?.or_abort(404)?;
         let plan = replay::prepare(lot, movement, input).await?;
         let mut choices = BTreeMap::new();
         for choice in &input.reference_choices {

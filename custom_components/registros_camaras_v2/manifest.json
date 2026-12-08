@@ -3,10 +3,11 @@
     "name": "Registros Cámaras · Captura v2",
     "codeowners": ["@Siroguh"],
     "config_flow": true,
-    "documentation": "https://github.com/Siroguh",
+    "documentation": "https://github.com/Siroguh/consignas",
+    "issue_tracker": "https://github.com/Siroguh/consignas/issues",
     "integration_type": "service",
     "iot_class": "local_push",
     "requirements": [],
     "after_dependencies": ["recorder"],
-    "version": "0.2.0"
+    "version": "0.3.0"
 }

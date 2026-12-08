@@ -4,9 +4,9 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
-
 from custom_components.registros_camaras_v2.protocol import Binding, InvalidReceipt
 from custom_components.registros_camaras_v2.spool import CapacityError, Spool
 
@@ -133,7 +133,11 @@ s.append([('crash',b'{"event_key":"crash","state":"5"}')])
 s.next_batch('live',1)
 os._exit(0)
 """
-    subprocess.run([sys.executable, "-c", script, str(path)], check=True)
+    subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        cwd=Path(__file__).resolve().parents[3],
+        check=True,
+    )
     reopened = Spool(path, BINDING)
     reopened.open()
     batch = reopened.next_batch("live", time.time())

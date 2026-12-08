@@ -29,7 +29,7 @@ async fn setup(app: &Application) -> laravel::Result<Setup> {
             command_id: str::uuid(),
             code: "L-INC".into(),
             created_on: "2026-11-20".parse()?,
-            unit: "piezas".into(),
+            unit: "pieces".into(),
             quantity: "10".into(),
             chamber_id: chamber,
             occurred_on: "2026-12-08".parse()?,

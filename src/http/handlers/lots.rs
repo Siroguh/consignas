@@ -43,8 +43,8 @@ pub struct StoreLot {
     #[validate(required, max_length(255))]
     code: String,
     created_on: Date,
-    #[validate(required, max_length(80))]
-    unit: String,
+    #[validate(one_of("pieces"))]
+    unit: Option<String>,
     quantity: String,
     #[validate(min_value(1))]
     chamber_id: i64,
@@ -63,7 +63,7 @@ pub async fn store(
             command_id: input.command_id,
             code: input.code,
             created_on: input.created_on,
-            unit: input.unit,
+            unit: input.unit.unwrap_or_else(|| "pieces".into()),
             quantity: input.quantity,
             chamber_id: input.chamber_id,
             occurred_on: input.occurred_on,

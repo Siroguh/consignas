@@ -378,7 +378,7 @@ async fn portion_splits_preserve_exact_quantities_and_retries_cannot_move_produc
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let body = reception(s.chamber, "2026-11-20", "10.123456789012345678901234567890");
+    let body = reception(s.chamber, "2026-11-20", "100");
     let response = app.post("/api/lots").token(&s.token).json(body.clone()).await;
     response.assert_ok();
     app.post("/api/lots")
@@ -389,7 +389,7 @@ async fn portion_splits_preserve_exact_quantities_and_retries_cannot_move_produc
         .assert_exact_json(response.json());
     let lot = response.json();
     let path = format!("/api/lot-portions/{}/movements", lot["portion_id"]);
-    let body = movement(s.other, "0.123456789012345678901234567890");
+    let body = movement(s.other, "30");
     let moved = app.post(&path).token(&s.token).json(body.clone()).await;
     moved.assert_ok();
     app.post(&path)
@@ -411,7 +411,7 @@ async fn portion_splits_preserve_exact_quantities_and_retries_cannot_move_produc
     .scalar::<String>()
     .await?
     .unwrap();
-    assert_eq!(total, "10.123456789012345678901234567890");
+    assert_eq!(total, "100");
     app.get(format!("/api/lots/{}/portions", lot["lot_id"]))
         .token(&s.token)
         .await
@@ -425,6 +425,153 @@ async fn portion_splits_preserve_exact_quantities_and_retries_cannot_move_produc
     app.assert_database_count("production_commands", 2).await;
     app.assert_database_count("portion_consumptions", 1).await;
     db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn production_accepts_only_whole_pieces_in_receptions_movements_and_corrections(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    for quantity in ["0", "-1", "1.5"] {
+        app.post("/api/lots")
+            .token(&s.token)
+            .json(reception(s.chamber, "2026-11-20", quantity))
+            .await
+            .assert_invalid(&["quantity"]);
+    }
+    let mut kilos = reception(s.chamber, "2026-11-20", "10");
+    kilos["unit"] = json!("kg");
+    app.post("/api/lots")
+        .token(&s.token)
+        .json(kilos)
+        .await
+        .assert_invalid(&["unit"]);
+    app.assert_database_count("lots", 0).await;
+
+    let mut input = reception(s.chamber, "2026-11-20", "10");
+    input.as_object_mut().unwrap().remove("unit");
+    let received = app.post("/api/lots").token(&s.token).json(input).await;
+    received.assert_ok().assert_json_path("unit", "pieces");
+    let lot = received.json();
+    app.post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
+        .token(&s.token)
+        .json(movement(s.other, "2.5"))
+        .await
+        .assert_invalid(&["quantity"]);
+    let moved = move_to(&app, &s, &lot["portion_id"], s.other, "4").await;
+    app.post(format!("/api/movements/{}/revisions", moved["operation_id"]))
+        .token(&s.token)
+        .json(correction(0, Some(s.other), Some("3.5")))
+        .await
+        .assert_invalid(&["quantity"]);
+    app.assert_database_count("production_commands", 2).await;
+    app.assert_database_count("movement_revisions", 0).await;
+    app.get(format!("/api/lots/{}", lot["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("unfinished_quantity", "10");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_lot_can_split_and_reunite_on_the_same_day_without_merging_lots_or_losing_its_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let neighbour = receive(&app, &s, s.chamber, "2026-12-01", "7").await;
+    let split = move_to(&app, &s, &lot["portion_id"], s.other, "4").await;
+    let reunited = move_to(&app, &s, &split["moved_portion_id"], s.chamber, "4").await;
+    assert_eq!(reunited["lot_id"], lot["lot_id"]);
+    let portions = app
+        .get(format!("/api/lots/{}/portions", lot["lot_id"]))
+        .token(&s.token)
+        .await;
+    portions.assert_ok().assert_json_count_at("data", 2);
+    let portions = portions.json();
+    let pieces = portions["data"].as_array().unwrap();
+    assert!(
+        pieces
+            .iter()
+            .all(|p| p["lot_id"] == lot["lot_id"] && p["chamber_id"] == s.chamber)
+    );
+    assert!(
+        pieces
+            .iter()
+            .any(|p| p["quantity"] == "6" && p["parent_id"] == lot["portion_id"])
+    );
+    assert!(
+        pieces
+            .iter()
+            .any(|p| p["quantity"] == "4" && p["parent_id"] == split["moved_portion_id"])
+    );
+    app.get(format!("/api/lots/{}", lot["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("unfinished_quantity", "10");
+    app.get(format!("/api/lots/{}", neighbour["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("unfinished_quantity", "7");
+    app.get(format!("/api/lots/{}/portions", neighbour["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.id", neighbour["portion_id"].clone());
+    let trace = app
+        .get(format!("/api/lots/{}/trace", lot["lot_id"]))
+        .token(&s.token)
+        .await;
+    trace.assert_ok().assert_json_path("movement_time_precision", "day");
+    let trace = trace.json();
+    let moves: Vec<_> = trace["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op["kind"] == "move")
+        .collect();
+    assert_eq!(moves.len(), 2);
+    assert_eq!(moves[0]["receipt"], reunited);
+    assert_eq!(moves[1]["receipt"], split);
+    assert!(moves.iter().all(|op| op["occurred_on"] == "2026-12-08"));
+    assert_eq!(current(&app, &s, s.other).await["state"]["mode"], "empty");
+    app.assert_database_count("lots", 2).await;
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn future_receptions_and_movements_do_not_change_stock(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let mut input = reception(s.chamber, "2026-11-20", "10");
+    input["occurred_on"] = json!("2026-12-09");
+    app.post("/api/lots")
+        .token(&s.token)
+        .json(input)
+        .await
+        .assert_status(422);
+    app.assert_database_count("lots", 0).await;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let mut input = movement(s.other, "4");
+    input["occurred_on"] = json!("2026-12-09");
+    app.post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
+        .token(&s.token)
+        .json(input)
+        .await
+        .assert_status(422);
+    app.get(format!("/api/lots/{}/portions", lot["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.chamber_id", s.chamber)
+        .assert_json_path("data.0.quantity", "10");
+    app.assert_database_count("production_commands", 1).await;
     Ok(())
 }
 
@@ -466,9 +613,12 @@ async fn failed_movements_roll_back_manual_termination_and_reference_changes(app
 async fn equal_oldest_dates_require_an_explicit_reference_choice(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     let governing = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    receive(&app, &s, s.chamber, "2026-12-02", "4").await;
-    let chosen = receive(&app, &s, s.chamber, "2026-12-02", "5").await;
-    apply(&app, &s).await;
+    let manual = apply(&app, &s).await;
+    receive(&app, &s, s.chamber, "2026-11-20", "4").await;
+    let chosen = receive(&app, &s, s.chamber, "2026-11-20", "5").await;
+    let state = current(&app, &s, s.chamber).await;
+    assert_eq!(state["state"]["reference_lot_id"], governing["lot_id"]);
+    assert_eq!(state["state"]["active_manual_id"], manual["state"]["active_manual_id"]);
     let path = format!("/api/lot-portions/{}/movements", governing["portion_id"]);
     app.post(&path)
         .token(&s.token)
@@ -908,7 +1058,7 @@ async fn movement_corrections_replace_location_and_quantity_and_keep_original_ev
     moved.assert_ok();
     let id = moved.json()["operation_id"].as_i64().unwrap();
     let path = format!("/api/movements/{id}/revisions");
-    let body = correction(0, Some(s.terminal), Some("2.000000000000000000000000000001"));
+    let body = correction(0, Some(s.terminal), Some("2"));
     let corrected = app.post(&path).token(&s.token).json(body.clone()).await;
     corrected
         .assert_ok()
@@ -929,7 +1079,7 @@ async fn movement_corrections_replace_location_and_quantity_and_keep_original_ev
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("unfinished_quantity", "7.999999999999999999999999999999");
+        .assert_json_path("unfinished_quantity", "8");
     app.post(&move_path)
         .token(&s.token)
         .json(original_body)
@@ -941,7 +1091,7 @@ async fn movement_corrections_replace_location_and_quantity_and_keep_original_ev
         .await
         .assert_ok()
         .assert_json_path("data.0.actor_id", s.actor)
-        .assert_json_path("data.0.quantity", "2.000000000000000000000000000001");
+        .assert_json_path("data.0.quantity", "2");
     app.post(&path)
         .token(&s.token)
         .json(correction(0, None, None))

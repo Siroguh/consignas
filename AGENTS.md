@@ -2,8 +2,8 @@
 
 ## Deployment
 
-- Current scope: finish development and verify it against `docs/database-plan.es.md`. Deployment and activation are paused by the user; do not resume them without an explicit new instruction to deploy.
-- Never use Visual Studio Code or Home Assistant's Studio Code Server for installation or deployment. Use SSH, supported APIs, or deployment tools.
+- Run PostgreSQL and the application in separate Docker containers on this PC.
+- Operate Home Assistant exclusively through OpenCode Browse. Never use Visual Studio Code, Studio Code Server, SSH, consoles or terminals to access or modify Home Assistant.
 
 This is a full-stack Laravel for Rust application with an Inertia + React + TypeScript + Tailwind frontend.
 
@@ -33,6 +33,8 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 
 ## Conventions
 
+- Document only stable decisions and agreed rules. Do not maintain progress reports, implementation inventories, edit histories, test-result logs, or summaries of the conversation in project documentation.
+- Verify application behavior with internal tests. Do not add dependency audits, external-service checks, infrastructure fault campaigns, or capacity experiments without an explicit request for that work.
 - Check the installed framework docs first. Never guess Laravel for Rust APIs from Laravel PHP or other Rust frameworks—use the `writing-laravel-rust-apps` skill to locate and read the exact Markdown docs for the installed `laravel-rust` version.
 - Check sibling files before adding new code and match the application's existing patterns. Be disciplined about creating new folders—organize cleanly by domain, keep a model's factory and policy in the same file as the model, and group small sets of events or listeners together rather than splitting every type into its own file.
 - Keep handlers lean and resource-oriented, using standard CRUD actions (`index`, `show`, `create`, `store`, `edit`, `update`, `destroy`). When an operation doesn't fit those verbs, create a focused sub-resource handler module rather than adding custom verb functions to an existing resource.

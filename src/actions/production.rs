@@ -35,8 +35,7 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
     let quantity = quantity(&input.quantity)?;
     if input.code.trim().is_empty()
         || input.code.len() > 255
-        || input.unit.trim().is_empty()
-        || input.unit.len() > 80
+        || input.unit != "pieces"
         || input.created_on.year() < 1
         || input.occurred_on < input.created_on
         || input.occurred_on > commands::today()?
@@ -79,7 +78,8 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
         .select_one_as::<Portion>()
         .await?
         .or_abort(404)?;
-        db::query!("SELECT id FROM lots WHERE id = {original.lot_id} FOR UPDATE")
+        // Serialize route edits without blocking foreign-key evidence for other chamber occupants...
+        db::query!("SELECT id FROM lots WHERE id = {original.lot_id} FOR NO KEY UPDATE")
             .scalar::<i64>()
             .await?
             .or_abort(404)?;
@@ -270,10 +270,10 @@ async fn touch(chamber: i64, on: Date) -> laravel::Result<()> {
     Ok(())
 }
 
-fn quantity(value: &str) -> laravel::Result<Decimal> {
+pub(super) fn quantity(value: &str) -> laravel::Result<Decimal> {
     let quantity = commands::decimal(value, "quantity")?;
-    if quantity <= Decimal::from(0) {
-        invalid!(quantity => "Quantity must be positive.");
+    if quantity <= Decimal::from(0) || !quantity.is_integer() {
+        invalid!(quantity => "Use a positive whole number of pieces.");
     }
     Ok(quantity)
 }
