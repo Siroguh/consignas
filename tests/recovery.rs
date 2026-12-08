@@ -82,6 +82,92 @@ async fn pages_publish_custody_and_contiguous_checkpoints_atomically_and_retry_e
 }
 
 #[laravel::test(app = configured)]
+async fn recorder_cursors_keep_the_exact_timestamp_through_custody_and_retries(
+    app: Application,
+) -> laravel::Result<()> {
+    setup().await?;
+    let mut input = page();
+    input["cursor_after"] = json!({"timestamp":1779099479.4690819_f64,"state_id":12941324});
+    let response = app.post(PAGES).token(TOKEN).json(input.clone()).await;
+    response.assert_ok();
+    assert_eq!(
+        response.json()["cursor_after"]["timestamp"].as_f64(),
+        Some(1779099479.4690819_f64)
+    );
+    app.post(PAGES)
+        .token(TOKEN)
+        .json(input.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(response.json());
+    input["page_key"] = json!("page-1");
+    input["sequence"] = json!(1);
+    input["cursor_before"] = input["cursor_after"].clone();
+    input["batch"] = Value::Null;
+    input["completed"] = json!(true);
+    app.post(PAGES).token(TOKEN).json(input).await.assert_ok();
+    app.assert_database_count("history_pages", 2).await;
+    Ok(())
+}
+
+#[laravel::test(app = configured)]
+async fn historical_retries_recover_legacy_rounded_cursors_from_the_original_payload(
+    app: Application,
+) -> laravel::Result<()> {
+    setup().await?;
+    let mut input = page();
+    input["cursor_after"] = json!({"timestamp":1779099479.4690819_f64,"state_id":12941324});
+    input["batch"] = Value::Null;
+    let payload = serde_json::to_vec(&input)?;
+    let hash = Sha256::digest(&payload).to_vec();
+    let rounded = json!({"timestamp":1779099479.469082_f64,"state_id":12941324});
+    let epoch = db::query!("SELECT id FROM source_epochs WHERE source_id = {SOURCE}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let import = db::query!("INSERT INTO history_imports(source_id,source_epoch_id,sensor_id,requested_from,requested_to,import_key)
+        SELECT {SOURCE},{epoch},id,'2026-12-01T00:00:00Z','2026-12-02T00:00:00Z','import-1' FROM sensors WHERE source_id = {SOURCE} RETURNING id")
+        .insert_returning_id().await?.unwrap();
+    let id = db::query!("INSERT INTO history_pages(import_id,source_id,page_key,sequence,cursor_before,cursor_after,queried_at,result_count,coverage_note)
+        VALUES ({import},{SOURCE},'page-0',0,'null'::jsonb,{rounded},'2026-12-08T10:00:00Z',0,'Recorder') RETURNING id")
+        .insert_returning_id().await?.unwrap();
+    let now = laravel::now();
+    db::query!("UPDATE history_pages SET sealed_at = {now} WHERE id = {id}")
+        .update()
+        .await?;
+    let receipt = json!({"protocol_version":"1","source_id":SOURCE,"epoch_key":"epoch","kind":"history_page",
+        "delivery_key":"page-0","custody":true,"payload_sha256":hex::encode(&hash),"import_id":import,
+        "page_id":id,"sequence":0,"cursor_after":rounded,"completed":false,"batch":null});
+    db::query!("INSERT INTO recovery_receipts(source_id,source_epoch_id,kind,delivery_key,payload,payload_sha256,receipt,page_id,received_at)
+        VALUES ({SOURCE},{epoch},'history_page','page-0',{payload},{hash},{receipt},{id},{now})").insert().await?;
+    let response = app.post(PAGES).token(TOKEN).json(input.clone()).await;
+    response.assert_ok();
+    assert_eq!(
+        response.json()["cursor_after"]["timestamp"].as_f64(),
+        Some(1779099479.4690819_f64)
+    );
+    input["page_key"] = json!("page-1");
+    input["sequence"] = json!(1);
+    input["cursor_before"] = input["cursor_after"].clone();
+    input["completed"] = json!(true);
+    app.post(PAGES).token(TOKEN).json(input).await.assert_ok();
+    assert_eq!(
+        db::query!("SELECT receipt FROM recovery_receipts WHERE page_id = {id}")
+            .scalar::<Value>()
+            .await?,
+        Some(receipt)
+    );
+    assert_eq!(
+        db::query!("SELECT payload FROM recovery_receipts WHERE page_id = {id}")
+            .scalar::<Vec<u8>>()
+            .await?,
+        Some(payload)
+    );
+    app.assert_database_count("history_pages", 2).await;
+    Ok(())
+}
+
+#[laravel::test(app = configured)]
 async fn skipped_or_mismatched_cursors_and_cross_sensor_batches_never_advance_the_checkpoint(
     app: Application,
 ) -> laravel::Result<()> {

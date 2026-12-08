@@ -65,7 +65,11 @@ pub async fn page(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
     }
     db::transaction_with_attempts(3, async |_| {
         let epoch = lock(source,&page.epoch_key).await?;
-        if let Some(receipt) = replay(epoch,"history_page",&page.page_key,payload).await? { return Ok(receipt); }
+        if let Some(mut receipt) = replay(epoch,"history_page",&page.page_key,payload).await? {
+            // Older receipts may have rounded a Recorder cursor; the exact original remains authoritative...
+            if !receipt.conflict { receipt.body["cursor_after"] = page.cursor_after.clone(); }
+            return Ok(receipt);
+        }
         let sensor = sensor(source,&page.entity_key).await?;
         let import = db::query!("INSERT INTO history_imports(source_id,source_epoch_id,sensor_id,requested_from,requested_to,import_key)
             VALUES ({source},{epoch},{sensor},{page.requested_from},{page.requested_to},{page.import_key})
@@ -76,8 +80,10 @@ pub async fn page(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
                 AND sensor_id = {sensor} AND requested_from = {page.requested_from} AND requested_to = {page.requested_to}")
                 .scalar::<i64>().await?.or_abort(409)?,
         };
-        let previous = db::query!("SELECT jsonb_build_object('sequence',sequence,'cursor',cursor_after,'completed',completed)
-            FROM history_pages WHERE import_id = {import} ORDER BY sequence DESC LIMIT 1").scalar::<Value>().await?;
+        let previous = db::query!("SELECT jsonb_build_object('sequence',p.sequence,
+            'cursor',convert_from(r.payload,'UTF8')::jsonb->'cursor_after','completed',p.completed)
+            FROM history_pages p JOIN recovery_receipts r ON r.page_id = p.id
+            WHERE p.import_id = {import} ORDER BY p.sequence DESC LIMIT 1").scalar::<Value>().await?;
         match previous {
             None if page.sequence == 0 && page.cursor_before.is_null() => {},
             Some(previous) if previous["sequence"].as_i64().and_then(|n| n.checked_add(1)) == Some(page.sequence)
