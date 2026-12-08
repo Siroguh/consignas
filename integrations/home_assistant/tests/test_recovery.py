@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 from hashlib import sha256
@@ -112,6 +113,29 @@ async def test_capacity_failure_does_not_advance_checkpoint_or_block_live_captur
     await hass.async_block_till_done()
     await runtime.flush()
     assert runtime.spool.next_batch("live", time.time()) is not None
+
+
+async def test_full_history_queue_waits_without_reporting_a_capture_failure(
+    hass, recorder_mock, runtime
+):
+    await seed(recorder_mock, hass, count=2)
+    runtime.last_heartbeat = time.time()
+    with (
+        patch("custom_components.registros_camaras_v2.spool.MAX_HISTORY_BYTES", 1),
+        patch(
+            "custom_components.registros_camaras_v2.runtime.asyncio.sleep",
+            side_effect=asyncio.CancelledError,
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await runtime.recovery_loop()
+    assert runtime.spool.checkpoint("sensor.temperature") is None
+    assert not runtime.recovery_errors
+    assert runtime.storage_error is None
+    assert runtime.spool.status()["gap_events"] == 0
+    assert await runtime.recovery.once("sensor.temperature")
+    delivery = runtime.spool.next_delivery("history_page", time.time())
+    assert len(json.loads(delivery.payload)["batch"]["items"]) == 2
 
 
 async def test_empty_recorder_page_records_limitation_without_creating_a_reading(

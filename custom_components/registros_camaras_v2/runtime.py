@@ -126,12 +126,14 @@ class Runtime:
                 try:
                     progress |= await self.recovery.once(entity)
                     self.recovery_errors.pop(entity, None)
+                except CapacityError:
+                    # The checkpoint stays put until queued history has been delivered.
+                    self.recovery_errors.pop(entity, None)
                 except (
                     KeyError,
                     RuntimeError,
                     OSError,
                     sqlite3.Error,
-                    CapacityError,
                     ValueError,
                 ) as err:
                     code = type(err).__name__
