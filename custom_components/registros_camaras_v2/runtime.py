@@ -21,6 +21,7 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.json import JSONEncoder
 
 from .const import (
+    CONF_CUSTODY_URL,
     CONF_ENTITIES,
     CONF_EPOCH_KEY,
     CONF_SOURCE_ID,
@@ -44,13 +45,15 @@ class Runtime:
         self.hass = hass
         self.entry = entry
         self.binding = Binding(
-            entry.data[CONF_URL], entry.data[CONF_SOURCE_ID], entry.data[CONF_EPOCH_KEY]
+            entry.data.get(CONF_CUSTODY_URL, entry.data[CONF_URL]),
+            entry.data[CONF_SOURCE_ID],
+            entry.data[CONF_EPOCH_KEY],
         )
         self.spool = Spool(
             Path(hass.config.path(".storage", f"{DOMAIN}.{entry.entry_id}.sqlite3")), self.binding
         )
         self.client = Client(
-            async_get_clientsession(hass), self.binding.url, entry.data[CONF_API_KEY]
+            async_get_clientsession(hass), entry.data[CONF_URL], entry.data[CONF_API_KEY]
         )
         self.pending = deque()
         self.memory_bytes = 0

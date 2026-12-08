@@ -9,7 +9,7 @@
 - Documentar únicamente decisiones estables; no mantener inventarios del estado de desarrollo, diarios de cambios ni resultados de pruebas.
 - Verificar el comportamiento interno de la aplicación y confiar en las dependencias, sin añadir políticas especiales de sospecha de lecturas o relojes.
 - El detalle de formularios/documentos sanitarios y avisos queda aplazado.
-- PostgreSQL y la aplicación se ejecutan en contenedores Docker separados en este PC. El repositorio de GitHub se llama `consignas` y distribuye también la integración mediante HACS.
+- PostgreSQL y la aplicación se ejecutan como servicios separados de Docker Compose en Dokploy, en `192.168.1.4`. Nginx Proxy Manager publica `https://consignas.villarroya.org` hacia `http://192.168.1.4:18080`. El repositorio de GitHub se llama `consignas` y distribuye también la integración mediante HACS.
 - Operar Home Assistant exclusivamente mediante OpenCode Browse; no usar Visual Studio Code, Studio Code Server, SSH, consolas ni terminales para acceder a Home Assistant.
 
 ## Planes, edad y cámaras

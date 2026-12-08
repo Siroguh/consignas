@@ -17,7 +17,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .const import CONF_ENTITIES, CONF_EPOCH_KEY, CONF_SOURCE_ID, DOMAIN
+from .const import CONF_CUSTODY_URL, CONF_ENTITIES, CONF_EPOCH_KEY, CONF_SOURCE_ID, DOMAIN
 from .protocol import normalize_url
 from .transport import Client, TransportError
 
@@ -56,8 +56,6 @@ class CaptureConfigFlow(ConfigFlow, domain=DOMAIN):
                     token = self.existing.data[CONF_API_KEY]
                 if len(token) < 32:
                     raise TransportError("authentication_rejected", auth=True)
-                if self.existing and url != self.existing.data[CONF_URL]:
-                    return self.async_abort(reason="destination_bound")
                 catalogue = await Client(async_get_clientsession(self.hass), url, token).catalogue()
                 if self.existing and catalogue["source_id"] != self.existing.data[CONF_SOURCE_ID]:
                     return self.async_abort(reason="destination_bound")
@@ -66,6 +64,11 @@ class CaptureConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_API_KEY: token,
                     CONF_SOURCE_ID: catalogue["source_id"],
                 }
+                if self.existing:
+                    # Preserve local custody when the same database moves to another address.
+                    self.pending[CONF_CUSTODY_URL] = self.existing.data.get(
+                        CONF_CUSTODY_URL, self.existing.data[CONF_URL]
+                    )
                 self.catalogue = catalogue
             except ValueError:
                 errors["base"] = "invalid_address"
@@ -112,9 +115,11 @@ class CaptureConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="destination_bound")
             else:
                 data = self.pending | {CONF_ENTITIES: sorted(set(entities)), CONF_EPOCH_KEY: epoch}
-                if self.existing:
-                    return self.async_update_reload_and_abort(self.existing, data=data)
                 identity = sha256(f"{data[CONF_URL]}|{data[CONF_SOURCE_ID]}".encode()).hexdigest()
+                if self.existing:
+                    return self.async_update_reload_and_abort(
+                        self.existing, data=data, unique_id=identity
+                    )
                 await self.async_set_unique_id(identity)
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(title="Registros Cámaras · Captura v2", data=data)

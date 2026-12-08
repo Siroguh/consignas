@@ -2,6 +2,7 @@
 
 DOMAIN = "registros_camaras_v2"
 CONF_SOURCE_ID = "source_id"
+CONF_CUSTODY_URL = "custody_url"
 CONF_EPOCH_KEY = "epoch_key"
 CONF_ENTITIES = "entities"
 MAX_BATCH_ITEMS = 100

@@ -9,7 +9,7 @@
             },
             "reconfigure": {
                 "title": "Actualizar conexión",
-                "description": "Puedes renovar la clave y cambiar los sensores. El destino y la época quedan vinculados a los datos pendientes.",
+                "description": "Puedes actualizar la URL tras trasladar la misma base de datos, renovar la clave y cambiar los sensores. La fuente, la época y la cola pendiente se conservan.",
                 "data": { "url": "URL HTTPS de la aplicación", "api_key": "Nueva clave (vacío conserva la actual)" }
             },
             "reauth_confirm": {
@@ -30,7 +30,7 @@
         },
         "abort": {
             "already_configured": "Esta fuente ya está configurada.",
-            "destination_bound": "No se puede cambiar el destino, fuente o época de datos ya capturados.",
+            "destination_bound": "No se puede cambiar la fuente o época de datos ya capturados.",
             "no_sensors": "Da de alta los sensores físicos en la aplicación antes de conectar.",
             "reconfigure_successful": "Configuración actualizada.",
             "reauth_successful": "Clave actualizada."

@@ -9,6 +9,7 @@ from homeassistant.components.recorder.db_schema import StateAttributes, States,
 from homeassistant.helpers.recorder import session_scope
 
 from custom_components.registros_camaras_v2.protocol import Batch, encode
+from custom_components.registros_camaras_v2.runtime import Runtime
 from custom_components.registros_camaras_v2.spool import CapacityError, Spool
 from custom_components.registros_camaras_v2.transport import TransportError
 
@@ -98,6 +99,43 @@ async def test_real_recorder_pagination_survives_restart_without_losing_equal_ro
     assert pages[2]["completed"]
     assert runtime.spool.next_delivery("history_page", time.time()) is None
     assert not await runtime.recovery.once("sensor.temperature")
+
+
+async def test_server_move_preserves_pending_bytes_and_recorder_checkpoint(
+    hass, recorder_mock, runtime, entry
+):
+    await seed(recorder_mock, hass, count=2)
+    await runtime.recovery.once("sensor.temperature")
+    history = runtime.spool.next_delivery("history_page", time.time())
+    checkpoint = runtime.spool.checkpoint("sensor.temperature")
+    hass.states.async_set("sensor.temperature", "7")
+    await hass.async_block_till_done()
+    await runtime.flush()
+    live = runtime.spool.next_batch("live", time.time())
+    await runtime.stop()
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, "url": "https://moved.example.test", "custody_url": BINDING.url},
+    )
+    moved = Runtime(hass, entry)
+    moved.spool = Spool(runtime.spool.path, moved.binding)
+    with patch.object(moved, "_start_tasks"):
+        await moved.start()
+    try:
+        assert moved.client.url == "https://moved.example.test"
+        assert moved.spool.checkpoint("sensor.temperature") == checkpoint
+        assert moved.spool.next_delivery("history_page", time.time()).payload == history.payload
+        assert moved.spool.next_batch("live", time.time()).payload == live.payload
+        with patch.object(
+            moved.client, "publish", new=AsyncMock(return_value=delivery_receipt(history))
+        ):
+            assert await moved.publish_once("history_page")
+        with patch.object(moved.client, "send", new=AsyncMock(return_value=receipt(live))):
+            assert await moved.deliver_once("live")
+        assert moved.spool.status()["pending_reports"] == 0
+        assert moved.spool.next_delivery("history_page", time.time()) is None
+    finally:
+        await moved.stop()
 
 
 async def test_capacity_failure_does_not_advance_checkpoint_or_block_live_capture(
