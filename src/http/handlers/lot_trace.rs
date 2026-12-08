@@ -27,9 +27,10 @@ pub async fn show(
             WHERE r.movement_id = c.id ORDER BY revision DESC LIMIT 1))
         FROM production_commands c WHERE c.sealed_at IS NOT NULL AND ({filters.before_command}::bigint IS NULL OR c.id < {filters.before_command})
         AND (EXISTS(SELECT 1 FROM lot_portions p WHERE p.command_id = c.id AND p.lot_id = {lot.id})
+            OR EXISTS(SELECT 1 FROM lot_revisions r WHERE r.command_id = c.id AND r.lot_id = {lot.id})
             OR EXISTS(SELECT 1 FROM chamber_setpoint_history h JOIN chamber_setpoint_lots l ON l.history_id = h.id WHERE h.command_id = c.id AND l.lot_id = {lot.id}))
         ORDER BY c.id DESC LIMIT {take}").select_as::<Value>().await?;
-    let mut setpoints = db::query!("SELECT to_jsonb(h) || jsonb_build_object('quantity_present',l.quantity::text) FROM chamber_setpoint_history h
+    let mut setpoints = db::query!("SELECT to_jsonb(h) || jsonb_build_object('quantity_present',l.quantity::text,'lot_revision_id',l.lot_revision_id) FROM chamber_setpoint_history h
         LEFT JOIN chamber_setpoint_lots l ON l.history_id = h.id AND l.lot_id = {lot.id}
         WHERE ({filters.before_setpoint}::bigint IS NULL OR h.id < {filters.before_setpoint}) AND (
             l.lot_id IS NOT NULL OR (h.snapshot->>'reference_lot_id')::bigint = {lot.id}

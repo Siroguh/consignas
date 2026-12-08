@@ -619,6 +619,150 @@ async fn replace_plan(s: &Setup, steps: Value) -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_without_erasing_actions(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, None).await?;
+    replace_plan(&s,json!([
+        {"name":"Young","duration_days":10,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
+        {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80"}
+    ])).await?;
+    readings(&s, Some("6")).await?;
+    process().await?;
+    app.assert_database_count("incidents", 0).await;
+    let original_id =
+        db::query!("SELECT id FROM deviation_runs WHERE chamber_id = {s.chamber} ORDER BY id DESC LIMIT 1")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
+    let original_run = detector::show(original_id).await?;
+    app.travel(1.minutes());
+    let claim = detector::claim().await?.unwrap();
+    let prepared = detector::prepare(&claim).await?;
+    let route = app.get(format!("/api/lots/{}/route", s.lot)).token(&s.token).await;
+    route.assert_ok();
+    let response = app
+        .post(format!("/api/lots/{}/revisions", s.lot))
+        .token(&s.token)
+        .json(json!({
+            "command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route.json()["route_revision"],
+            "code":"CORRECTED-LOT","created_on":"2026-11-20","reason":"Correct origin date"
+        }))
+        .await;
+    response.assert_ok();
+    let correction = response.json();
+    assert_eq!(detector::publish(&claim, &prepared).await?, detector::Outcome::Stale);
+    process().await?;
+    let detected = temperature_incident(&s).await?;
+    let id = detected["id"].as_i64().unwrap();
+    let run_id = detected["deviation_run_id"].as_i64().unwrap();
+    let run = detector::show(run_id).await?;
+    assert!(
+        run["content"]["context"]["authority"]["lot_revision_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&correction["revision_id"])
+    );
+    let revision_id = correction["revision_id"].as_i64().unwrap();
+    app.assert_database_has(
+        "deviation_run_references",
+        json!({"run_id":run_id,"lot_revision_id":revision_id}),
+    )
+    .await;
+    let streams = run["content"]["context"]["streams"].as_object().unwrap();
+    let portion = &streams.values().next().unwrap()["intervals"][0]["portions"][0];
+    assert_eq!(portion["created_on"], "2026-11-20");
+    assert_eq!(portion["lot_code"], "CORRECTED-LOT");
+    assert_eq!(portion["lot_revision_id"], revision_id);
+    incidents::manage(id, s.actor, str::uuid(), None, "closed", Some(Some(s.actor))).await?;
+    incidents::action(
+        id,
+        s.actor,
+        str::uuid(),
+        None,
+        None,
+        "Se revisó la documentación de origen.",
+    )
+    .await?;
+    app.post(format!("/api/lots/{}/revisions", s.lot))
+        .token(&s.token)
+        .json(json!({
+            "command_id":str::uuid(),"expected_revision":1,"expected_route_revision":correction["route_revision"],
+            "code":"LOT-CONDITIONS","created_on":"2026-12-01","reason":"Restore documented origin"
+        }))
+        .await
+        .assert_ok();
+    process().await?;
+    let retracted = incidents::show(id).await?;
+    assert_eq!(retracted["data"]["fact_status"], "superseded");
+    assert_eq!(retracted["data"]["status"], "closed");
+    assert_eq!(
+        incidents::actions(id, None, 50).await?["data"][0]["description"],
+        "Se revisó la documentación de origen."
+    );
+    assert_eq!(detector::show(run_id).await?, run);
+    assert_eq!(detector::show(original_id).await?, original_run);
+    Ok(())
+}
+
+#[laravel::test]
+async fn corrected_origin_recalculates_finished_lot_exposure_in_former_chambers(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, None).await?;
+    replace_plan(&s,json!([
+        {"name":"Young","duration_days":10,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
+        {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80"}
+    ])).await?;
+    app.travel_to("2026-12-09T12:00:00Z".parse::<Timestamp>()?);
+    let start: Timestamp = "2026-12-07T23:00:00Z".parse()?;
+    let mut reports = Vec::new();
+    for hour in 0..24 {
+        let at = start.checked_add(hour.hours())?;
+        reports.push(report("temperature", &format!("temp-{hour}"), "6", at));
+        reports.push(report("humidity", &format!("hum-{hour}"), "70", at));
+    }
+    receive(&s, reports).await?;
+    production::move_portion(
+        s.portion,
+        s.actor,
+        &production::Movement {
+            command_id: str::uuid(),
+            quantity: "10".into(),
+            destination_id: s.terminal,
+            occurred_on: "2026-12-09".parse()?,
+            next_reference_lot_id: None,
+            reason: "Finished".into(),
+        },
+    )
+    .await?;
+    process().await?;
+    app.assert_database_count("incidents", 0).await;
+    let route = app.get(format!("/api/lots/{}/route", s.lot)).token(&s.token).await;
+    route.assert_ok();
+    app.post(format!("/api/lots/{}/revisions", s.lot))
+        .token(&s.token)
+        .json(json!({
+            "command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route.json()["route_revision"],
+            "code":"FINISHED-CORRECTED","created_on":"2026-11-20","reason":"Origin correction after completion"
+        }))
+        .await
+        .assert_ok();
+    process().await?;
+    let incident = temperature_incident(&s).await?;
+    assert_eq!(incident["fact_status"], "ended");
+    assert_eq!(incident["deviation"]["starts_at"], "2026-12-07T23:00:00+00:00");
+    assert_eq!(incident["deviation"]["ends_at"], "2026-12-08T23:00:00+00:00");
+    assert_eq!(incident["lots"][0]["code"], "FINISHED-CORRECTED");
+    app.get(format!("/api/lots/{}", s.lot))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("finished", true);
+    Ok(())
+}
+
+#[laravel::test]
 async fn cumulative_rules_use_an_exact_sliding_window_and_recover_when_the_old_bad_time_leaves(
     app: Application,
 ) -> laravel::Result<()> {

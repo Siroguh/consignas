@@ -17,6 +17,7 @@ pub mod ingestion_batches;
 pub mod ingestion_sources;
 pub mod lot_incidents;
 pub mod lot_portions;
+pub mod lot_revisions;
 pub mod lot_routes;
 pub mod lot_trace;
 pub mod lots;

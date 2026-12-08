@@ -102,10 +102,10 @@ pub async fn publish(claim: &Claim, prepared: &Prepared) -> laravel::Result<Outc
                 let mut value = json!({"ordinal":ordinal}); value[*kind] = json!(id); value
             }).collect();
             let references = json!(references);
-            db::query!("INSERT INTO deviation_run_references(run_id,ordinal,portion_id,plan_revision_id,step_id,rule_id,mapping_revision_id,variant_id,observation_id,movement_revision_id,production_command_id)
-                SELECT {run},r.ordinal,r.portion_id,r.plan_revision_id,r.step_id,r.rule_id,r.mapping_revision_id,r.variant_id,r.observation_id,r.movement_revision_id,r.production_command_id
+            db::query!("INSERT INTO deviation_run_references(run_id,ordinal,portion_id,plan_revision_id,step_id,rule_id,mapping_revision_id,variant_id,observation_id,movement_revision_id,production_command_id,lot_revision_id)
+                SELECT {run},r.ordinal,r.portion_id,r.plan_revision_id,r.step_id,r.rule_id,r.mapping_revision_id,r.variant_id,r.observation_id,r.movement_revision_id,r.production_command_id,r.lot_revision_id
                 FROM jsonb_to_recordset({references}::jsonb) AS r(ordinal integer,portion_id bigint,plan_revision_id bigint,step_id bigint,
-                    rule_id bigint,mapping_revision_id bigint,variant_id bigint,observation_id bigint,movement_revision_id bigint,production_command_id bigint)").insert().await?;
+                    rule_id bigint,mapping_revision_id bigint,variant_id bigint,observation_id bigint,movement_revision_id bigint,production_command_id bigint,lot_revision_id bigint)").insert().await?;
             for (position,episode) in prepared.episodes.iter().enumerate() {
                 let position = position as i32;
                 let details = serde_json::to_value(episode)?;

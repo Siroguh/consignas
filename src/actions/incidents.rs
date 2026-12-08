@@ -262,7 +262,7 @@ pub async fn show(id: i64) -> laravel::Result<Value> {
         'recalculation_links',COALESCE((SELECT jsonb_agg(to_jsonb(link) ORDER BY link.run_id,link.previous_incident_id,link.next_incident_id)
             FROM deviation_incident_links link WHERE link.previous_incident_id = i.id OR link.next_incident_id = i.id),'[]'::jsonb),
         'lots', (SELECT jsonb_agg(jsonb_build_object('id',l.id,'code',l.code) ORDER BY l.id)
-            FROM incident_lots t JOIN lots l ON l.id = t.lot_id WHERE t.revision_id = r.id),
+            FROM incident_lots t JOIN effective_lots l ON l.id = t.lot_id WHERE t.revision_id = r.id),
         'findings',COALESCE((SELECT jsonb_agg(to_jsonb(f) || jsonb_build_object('quantity',p.quantity::text,'unit',l.unit) ORDER BY f.portion_id)
             FROM incident_findings f JOIN lot_portions p ON p.id = f.portion_id JOIN lots l ON l.id = f.lot_id WHERE f.revision_id = r.id),'[]'::jsonb))
         FROM incidents i JOIN incident_categories c ON c.code = i.category
@@ -275,7 +275,7 @@ pub async fn list(lot: Option<i64>, before: Option<i64>, limit: u32) -> laravel:
     let take = i64::from(limit) + 1;
     let mut data = db::query!("SELECT jsonb_build_object('id',i.id,'category',i.category,'category_name',c.name,'origin',i.origin,
         'title',r.title,'description',r.description,'occurred_on',r.occurred_on,'status',r.status,'fact_status',r.fact_status,'revision',r.revision,
-        'lots',(SELECT jsonb_agg(jsonb_build_object('id',l.id,'code',l.code) ORDER BY l.id) FROM incident_lots t JOIN lots l ON l.id = t.lot_id WHERE t.revision_id = r.id))
+        'lots',(SELECT jsonb_agg(jsonb_build_object('id',l.id,'code',l.code) ORDER BY l.id) FROM incident_lots t JOIN effective_lots l ON l.id = t.lot_id WHERE t.revision_id = r.id))
         FROM incidents i JOIN incident_categories c ON c.code = i.category
         JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
         WHERE ({before}::bigint IS NULL OR i.id < {before}) AND ({lot}::bigint IS NULL OR EXISTS(

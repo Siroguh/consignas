@@ -29,6 +29,7 @@ pub struct Authority {
     plan_revision_id: Option<i64>,
     mapping_revision_ids: Vec<i64>,
     movement_revision_ids: Vec<i64>,
+    lot_revision_ids: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -67,6 +68,8 @@ pub struct Portion {
     pub id: i64,
     pub lot_id: i64,
     pub created_on: Date,
+    pub lot_code: String,
+    pub lot_revision_id: Option<i64>,
     pub starts_on: Date,
     pub ends_on: Option<Date>,
     pub quantity: String,
@@ -140,13 +143,15 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         'movement_revision_ids',COALESCE((SELECT jsonb_agg(r.id ORDER BY r.id) FROM (
             SELECT DISTINCT ON(movement_id) id,movement_id FROM movement_revisions ORDER BY movement_id,revision DESC) r
             WHERE EXISTS(SELECT 1 FROM portion_consumptions x JOIN lot_portions p ON p.id = x.portion_id
-                WHERE x.command_id = r.movement_id AND EXISTS(SELECT 1 FROM lot_portions touched WHERE touched.lot_id = p.lot_id AND touched.chamber_id = {chamber}))), '[]'::jsonb))")
+                WHERE x.command_id = r.movement_id AND EXISTS(SELECT 1 FROM lot_portions touched WHERE touched.lot_id = p.lot_id AND touched.chamber_id = {chamber}))), '[]'::jsonb),
+        'lot_revision_ids',COALESCE((SELECT jsonb_agg(l.revision_id ORDER BY l.id) FROM effective_lots l WHERE l.revision_id IS NOT NULL
+            AND EXISTS(SELECT 1 FROM lot_portions p WHERE p.lot_id = l.id AND p.chamber_id = {chamber})),'[]'::jsonb))")
         .scalar::<Value>().await?.or_abort(500)?;
     let authority: Authority = serde_json::from_value(authority)?;
     let portions = db::query!(
-        "SELECT p.id,p.lot_id,l.created_on,p.starts_on,p.ends_on,p.quantity::text AS quantity,l.unit,p.command_id,
+        "SELECT p.id,p.lot_id,l.created_on,l.code AS lot_code,l.revision_id AS lot_revision_id,p.starts_on,p.ends_on,p.quantity::text AS quantity,l.unit,p.command_id,
             p.consumed_by,p.origin_revision_id,p.ending_revision_id
-        FROM effective_portion_stays p JOIN lots l ON l.id = p.lot_id
+        FROM effective_portion_stays p JOIN effective_lots l ON l.id = p.lot_id
         JOIN production_commands c ON c.id = p.command_id
         WHERE p.chamber_id = {chamber} AND c.sealed_at IS NOT NULL
         ORDER BY p.lot_id,p.id"
@@ -176,6 +181,9 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
     }
     for id in &result.authority.movement_revision_ids {
         result.references.insert(("movement_revision_id", *id));
+    }
+    for id in &result.authority.lot_revision_ids {
+        result.references.insert(("lot_revision_id", *id));
     }
     for portion in &portions {
         result.references.insert(("portion_id", portion.id));

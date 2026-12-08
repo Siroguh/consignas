@@ -29,7 +29,7 @@ pub async fn sync(
         .filter(|_| state["applied"].is_object())
     {
         let portions = db::query!(
-            "SELECT p.id, p.lot_id, l.created_on FROM lot_portions p JOIN lots l ON l.id = p.lot_id
+            "SELECT p.id, p.lot_id, l.created_on FROM lot_portions p JOIN effective_lots l ON l.id = p.lot_id
             JOIN chambers c ON c.id = p.chamber_id WHERE p.chamber_id = {chamber} AND c.kind <> 'terminal'
             AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id = p.id) ORDER BY l.id,p.id"
         )

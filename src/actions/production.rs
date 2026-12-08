@@ -199,7 +199,7 @@ pub(super) async fn reselect(
 ) -> laravel::Result<()> {
     let state = control::load(chamber).await?;
     let candidates = db::query!(
-        "WITH occupants AS (SELECT DISTINCT l.id, l.created_on FROM lots l JOIN lot_portions p ON p.lot_id = l.id
+        "WITH occupants AS (SELECT DISTINCT l.id, l.created_on FROM effective_lots l JOIN lot_portions p ON p.lot_id = l.id
          WHERE p.chamber_id = {chamber} AND EXISTS(SELECT 1 FROM chambers WHERE id = p.chamber_id AND kind <> 'terminal')
             AND NOT EXISTS(SELECT 1 FROM portion_consumptions c WHERE c.portion_id = p.id))
         SELECT id FROM occupants WHERE created_on = (SELECT min(created_on) FROM occupants) ORDER BY id"

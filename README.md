@@ -87,6 +87,38 @@ Sensor registration accepts `command_id` (UUID), `source_id`, `entity_key`, `met
 
 Reading queries use a half-open **reception-time** window `[received_from, received_to)`, supplied as RFC3339 timestamps at microsecond precision, so reports with unusable sensor timestamps remain visible. Invalid or reversed windows return `400`; `limit` defaults to 50 and is capped at 100. Each row represents one retained variant, including original state/unit/timestamp, identity, hash, conflict indication and latest observation. Decimal values in observations are JSON strings. A missing observation means no interpretation has been published for that variant. `first_batch_processing` describes the batch that first held that variant, not the status of every later retransmission or compliance evaluation. Sensor processing counts only batches with identified readings for that sensor; source processing also reports unattributed quarantine. Neither transport nor interpretation counts establish historical coverage or healthy sensors.
 
+## Versioned lot profiles and origin dates
+
+Lot reads return the current `code`, `created_on`, `revision` (zero for the original reception) and nullable `revision_id`. The original `lots` record and reception receipt remain immutable. Profile corrections edit the code and origin date; quantities and units remain part of the production evidence.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/lots/{lot}/revisions` | Correct the lot profile; requires production-write permission |
+| GET | `/api/lots/{lot}/revisions?before=…&limit=50` | Immutable revisions, newest first, including original revision zero |
+| GET | `/api/lots/{lot}/revisions/{revision}` | Exact historical profile, attribution and original receipt |
+
+Example body, using revisions from the current lot and `/api/lots/{lot}/route`:
+
+```json
+{
+  "command_id": "bf294acc-7869-4ad0-9f7f-ef1f60f4d18e",
+  "expected_revision": 0,
+  "expected_route_revision": 3,
+  "code": "LOT-2026-1201",
+  "created_on": "2026-12-01",
+  "reason": "Correct the origin date from the reception document",
+  "reference_choices": []
+}
+```
+
+The origin date must be a valid calendar date, no later than the original reception or today in Europe/Madrid. The complete profile includes both `code` and `created_on`; unit/quantity changes and actor fields are rejected. The actor comes from the credential. Missing/stale expected revisions return `409`; invalid profiles return `422`. Identical command retries return the original receipt, including after subsequent corrections. The route token advances for profile corrections as well as movements, so prepared movement corrections detect intervening age changes.
+
+Publication locks the lot and affected chambers, appends the profile revision, reselects governing lots and records current setpoints atomically. Where several oldest remaining lots tie and the existing reference is no longer eligible, `reference_choices` supplies `{ "chamber_id": …, "lot_id": … }`; ambiguity rejects the whole correction. Original day-based movements and previously recorded setpoints retain their evidence. Current controls reflect the correction on its registration day.
+
+Active manual overrides end when the governing lot or its natural stage changes. If the same lot remains in the same stage, the override keeps its limits and its next deadline follows the corrected calendar. A new setpoint-history entry records that deadline: the manual's original `next_stage_on` remains intact. Manual history exposes `effective_next_stage_on` and `calendar_history_id`. Expirations already reached before correction are recorded first and never resurrected by a younger corrected age or an old retry. The final stage still has no scheduled next-stage deadline.
+
+Corrections invalidate historical condition calculations, including former chambers of finished lots. New calculations pin exact lot revisions alongside plan, sensor and movement evidence; retractions preserve original calculations and human actions. The lot trace includes correction commands even when the lot has no remaining occupants.
+
 ## Corrections with downstream movements
 
 `GET /api/lots/{lot}/route` returns the complete effective movement graph, its `route_revision`, each movement's current revision/input, and output portions labelled `moved`, `remainder` or `restored`. It requires a management token. The revision is an optimistic-concurrency token, not physical movement order. Routes exceeding 1000 movements return `422` rather than a truncated candidate.

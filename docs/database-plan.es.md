@@ -37,6 +37,8 @@ El esquema comprende recepción durable y recuperación, interpretación, produc
 - El traslado es habitual en la curación del jamón. Cambia el contexto aplicado a la porción, sin reiniciar su edad ni reemplazar el historial anterior.
 - Los movimientos se declaran por día. Se conserva además cuándo se registraron y quién los registró: esa hora de auditoría no se presenta como hora física del traslado.
 - Para el cálculo se aplica el convenio de **día declarado con frontera a medianoche de Europe/Madrid**. Una porción creada y consumida el mismo día no aporta horas de estancia entre ambas operaciones. Es una atribución por día, no una hora física observada del traslado; esa precisión se identifica en las evidencias del cálculo. Las correcciones sustituyen el recorrido evaluable y conservan sus originales.
+- La corrección del código o fecha de origen del lote publica una ficha atribuida y versionada; conserva la ficha de recepción y sus recibos. La fecha de origen no puede ser posterior a la recepción registrada. Todas las porciones usan esa fecha corregida para calcular su edad, también al reevaluar estancias de lotes ya finalizados.
+- Corregir la ficha reconstruye la interpretación histórica; las consignas realmente registradas conservan su evidencia. El control vigente se actualiza al registrar la corrección. Si cambia el lote de referencia o su etapa natural, termina la consigna manual activa; si conserva referencia y etapa, sus límites continúan hasta la nueva frontera de calendario. El vencimiento revisado queda atribuido en el historial sin modificar el plazo originalmente registrado. Una excepción que ya había terminado no se reactiva al corregir la edad.
 
 ### Entrada, salida y consigna manual
 

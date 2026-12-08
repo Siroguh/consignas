@@ -9,10 +9,10 @@ use crate::http::{
         capture_events, chamber_plan_previews, chamber_plan_revision_assignments, chamber_plan_revisions,
         chamber_plans, chamber_sensors, chamber_setpoint_history, chamber_setpoints, chambers, deviation_runs,
         history_pages, incident_actions, incident_management, incident_revisions, incidents, ingestion_batches,
-        ingestion_sources, lot_incidents, lot_portions, lot_routes, lot_trace, lots, manual_setpoint_withdrawals,
-        manual_setpoints, movement_revisions, plan_versions, plans, portion_movements, sensor_archives, sensor_changes,
-        sensor_coverage, sensor_deviations, sensor_mapping_revisions, sensor_processing, sensor_readings, sensors,
-        source_processing, sources,
+        ingestion_sources, lot_incidents, lot_portions, lot_revisions, lot_routes, lot_trace, lots,
+        manual_setpoint_withdrawals, manual_setpoints, movement_revisions, plan_versions, plans, portion_movements,
+        sensor_archives, sensor_changes, sensor_coverage, sensor_deviations, sensor_mapping_revisions,
+        sensor_processing, sensor_readings, sensors, source_processing, sources,
     },
 };
 
@@ -45,6 +45,11 @@ pub fn routes(route: &mut Router) {
         route.get("/lots/{lot}/portions", lot_portions::index);
         route.get("/lots/{lot}/trace", lot_trace::show);
         route.get("/lots/{lot}/route", lot_routes::show);
+        route.get("/lots/{lot}/revisions", lot_revisions::index);
+        route.get("/lots/{lot}/revisions/{revision}", lot_revisions::show);
+        route
+            .post("/lots/{lot}/revisions", lot_revisions::store)
+            .middleware(LimitBody::megabytes(1));
         route.get("/incidents", incidents::index);
         route.get("/incidents/{incident}", incidents::show);
         route

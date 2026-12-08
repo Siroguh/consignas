@@ -57,8 +57,11 @@ pub async fn index(
     let take = i64::from(filters.limit) + 1;
     let mut data = db::query!(
         "SELECT to_jsonb(m) || jsonb_build_object('actor_id', c.actor_id, 'reason', c.reason,
-        'recorded_at', c.recorded_at, 'ending', to_jsonb(e)) FROM manual_setpoints m
-        JOIN production_commands c ON c.id = m.command_id LEFT JOIN manual_setpoint_endings e ON e.manual_id = m.id
+         'recorded_at', c.recorded_at, 'ending', to_jsonb(e), 'calendar_history_id',h.id,
+         'effective_next_stage_on',CASE WHEN h.id IS NULL THEN m.next_stage_on ELSE (h.snapshot->>'next_stage_on')::date END) FROM manual_setpoints m
+         JOIN production_commands c ON c.id = m.command_id LEFT JOIN manual_setpoint_endings e ON e.manual_id = m.id
+         LEFT JOIN LATERAL (SELECT id,snapshot FROM chamber_setpoint_history WHERE chamber_id = m.chamber_id
+             AND (snapshot->>'active_manual_id')::bigint = m.id ORDER BY revision DESC LIMIT 1) h ON true
         WHERE m.chamber_id = {chamber.id} AND ({filters.before}::bigint IS NULL OR m.id < {filters.before})
         ORDER BY m.id DESC LIMIT {take}"
     )

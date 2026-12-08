@@ -49,13 +49,14 @@ pub async fn current(chamber: i64) -> laravel::Result<Value> {
 pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Option<i64>) -> laravel::Result<Value> {
     let control = load(chamber).await?;
     let assignment = chamber_plans::resolve(chamber, None, on).await?;
-    let origin = if let Some(lot) = control.reference_lot_id {
-        db::query!("SELECT created_on FROM lots WHERE id = {lot}")
-            .scalar::<Date>()
+    let reference = if let Some(lot) = control.reference_lot_id {
+        db::query!("SELECT created_on,revision_id FROM effective_lots WHERE id = {lot}")
+            .select_one_as::<LotOrigin>()
             .await?
     } else {
         None
     };
+    let origin = reference.as_ref().map(|lot| lot.created_on);
     let stage = match (assignment.plan_version_id, origin) {
         (Some(version), Some(origin)) => Some(plan_stages::resolve(version, origin, on).await?),
         _ => None,
@@ -87,6 +88,7 @@ pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Opti
         "automatic"
     };
     let state = json!({"mode": mode, "reference_lot_id": control.reference_lot_id, "reference_created_on": origin,
+        "reference_lot_revision_id": reference.as_ref().and_then(|lot| lot.revision_id),
         "plan_revision_id": assignment.revision_id, "plan_version_id": assignment.plan_version_id,
         "step_id": stage.as_ref().map(|s| &s.definition["id"]), "nominal": nominal, "applied": applied,
         "active_manual_id": active, "next_stage_on": stage.as_ref().and_then(|s| s.next_stage_on)});
@@ -110,9 +112,9 @@ pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Opti
         let history = db::query!("INSERT INTO chamber_setpoint_history(chamber_id, revision, effective_on, recorded_at, actor_id, cause, command_id, snapshot, participant_count)
             VALUES ({chamber}, {revision}, {on}, {now}, {actor}, {cause}, {command}, {state}, {participants}) RETURNING id").insert_returning_id().await?.or_abort(500)?;
         db::query!(
-            "INSERT INTO chamber_setpoint_lots(history_id, lot_id, quantity)
-            SELECT {history}, p.lot_id, sum(p.quantity) FROM lot_portions p WHERE p.chamber_id = {chamber}
-                AND NOT EXISTS(SELECT 1 FROM portion_consumptions c WHERE c.portion_id = p.id) GROUP BY p.lot_id"
+            "INSERT INTO chamber_setpoint_lots(history_id, lot_id, quantity,lot_revision_id)
+            SELECT {history}, p.lot_id, sum(p.quantity),l.revision_id FROM lot_portions p JOIN effective_lots l ON l.id = p.lot_id WHERE p.chamber_id = {chamber}
+                AND NOT EXISTS(SELECT 1 FROM portion_consumptions c WHERE c.portion_id = p.id) GROUP BY p.lot_id,l.revision_id"
         )
         .insert()
         .await?;
@@ -122,10 +124,16 @@ pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Opti
 }
 
 async fn due(manual: i64, revision: Option<i64>, on: Date) -> laravel::Result<Option<(Date, &'static str)>> {
-    let row = db::query!("SELECT starts_on, next_stage_on, plan_version_id FROM manual_setpoints WHERE id = {manual}")
-        .select_one_as::<ManualTiming>()
-        .await?
-        .or_abort(500)?;
+    let row = db::query!(
+        "SELECT m.starts_on,m.plan_version_id,
+        CASE WHEN h.id IS NULL THEN m.next_stage_on ELSE (h.snapshot->>'next_stage_on')::date END AS next_stage_on
+        FROM manual_setpoints m LEFT JOIN LATERAL (SELECT id,snapshot FROM chamber_setpoint_history
+            WHERE chamber_id = m.chamber_id AND effective_on <= {on} AND (snapshot->>'active_manual_id')::bigint = m.id
+            ORDER BY revision DESC LIMIT 1) h ON true WHERE m.id = {manual}"
+    )
+    .select_one_as::<ManualTiming>()
+    .await?
+    .or_abort(500)?;
     let change = db::query!(
         "WITH boundaries AS (
             SELECT {row.starts_on}::date AS date UNION
@@ -194,4 +202,10 @@ struct ManualTiming {
     starts_on: Date,
     next_stage_on: Option<Date>,
     plan_version_id: i64,
+}
+
+#[derive(db::FromRow)]
+struct LotOrigin {
+    created_on: Date,
+    revision_id: Option<i64>,
 }

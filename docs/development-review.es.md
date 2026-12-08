@@ -27,9 +27,11 @@ El chat registra 143 pruebas Rust y 40 Python aprobadas, incluida la prueba E2E 
 
 Verificación posterior del bloque de reconstrucción de movimientos: 151 pruebas Rust aprobadas, incluyendo ocho casos nuevos; Clippy con `-D warnings` y comprobación de diferencias sin errores. Tras optimizar el recorrido del grafo se repitieron las 49 pruebas de producción y evaluación afectadas. La migración nueva se verifica en las bases aisladas de pruebas. Esto no sustituye los ensayos de concurrencia real, carga y restauración pendientes.
 
+Verificación posterior de fichas de lote: 161 pruebas Rust aprobadas, incluyendo diez casos nuevos de revisión de código/origen, historiales, permisos, referencias de cámaras, consignas manuales, lotes finalizados y recálculo con evidencias fijadas. Clippy con `-D warnings` pasa; la migración se verifica en las bases aisladas de pruebas.
+
 ## Diferencias y puntos de cierre
 
-1. **Correcciones de producción.** La revisión inicial detectó que se rechazaba corregir un movimiento con descendientes. El trabajo posterior añade reconstrucción transaccional de todas sus ramas, selección explícita de procedencias cuando una rama desaparece, revisiones esperadas del recorrido, validación de cantidades/fechas y recálculo de las estancias. Los originales se conservan; cada revisión reconstruida identifica el comando raíz de la corrección. La API y las restricciones PostgreSQL impiden publicar recorridos parciales. Sigue pendiente la revisión de ficha del lote propuesta como `lot_revisions`: la API permite alta y consulta, no corrección de la fecha de origen.
+1. **Correcciones de producción.** La revisión inicial detectó que se rechazaba corregir un movimiento con descendientes. El trabajo posterior añade reconstrucción transaccional de todas sus ramas, selección explícita de procedencias cuando una rama desaparece, revisiones esperadas del recorrido, validación de cantidades/fechas y recálculo de las estancias. Los originales se conservan; cada revisión reconstruida identifica el comando raíz de la corrección. La API y las restricciones PostgreSQL impiden publicar recorridos parciales. La ficha de código y fecha de origen también dispone de `lot_revisions` y API de publicación/consulta: conserva la recepción, actualiza edades y referencias y fija la revisión utilizada por los nuevos cálculos. Las cantidades y unidades siguen siendo evidencia de producción; las decisiones P7 sobre mermas y mezclas permanecen abiertas.
 2. **Resolución explícita de identidades.** Directo y Recorder conservan identidades separadas, correctamente sin deduplicar por hora/valor. La tabla y el flujo de equivalencia/revocación `report_identity_resolutions` propuestos en I2 no están implementados. Conservar ambas evidencias no equivale a ofrecer ese flujo.
 3. **Corrección operativa de observaciones.** El esquema admite revisiones y las pruebas insertan correcciones mediante SQL, verificando inmutabilidad y recálculo. No se ha localizado una acción de aplicación, ruta de gestión en `src/routes/api.rs` ni comando en `src/console/` para ejecutarlas. El soporte del esquema no equivale a una operación disponible para el uso de la aplicación.
 4. **Pruebas de concurrencia y fallos.** Las pruebas actuales cubren fencing, rollback, reenvío tras ACK perdido, concurrencia del spool y salida abrupta del proceso local después de persistir. La prueba E2E usa PostgreSQL y HTTP reales, con Recorder de prueba. Falta acreditar carreras del backend entre conexiones independientes y caídas en sus fronteras de commit; no basta con simular secuencialmente leases vencidos.
@@ -47,9 +49,8 @@ Verificación posterior del bloque de reconstrucción de movimientos: 151 prueba
 
 ## Orden de continuación
 
-1. Completar la corrección versionada de la ficha y fecha de origen del lote. La reconstrucción de movimientos con descendientes ya cuenta con pruebas de ambas ramas, procedencias explícitas, ciclos, doble consumo, cantidades, fechas, reintentos, concurrencia optimista y recálculo de ambos contextos. La concurrencia real entre conexiones sigue siendo un trabajo separado.
-2. Resolver los flujos de corrección de evidencia previstos en I2, manteniendo originales y atribución.
-3. Añadir verificación de concurrencia real y fallos del backend en entornos aislados.
-4. Preparar ensayos reproducibles de capacidad y restauración y registrar qué decisiones operativas siguen abiertas.
+1. Resolver los flujos de corrección de evidencia previstos en I2, manteniendo originales y atribución.
+2. Añadir verificación de concurrencia real y fallos del backend en entornos aislados. Las correcciones de producción y ficha ya tienen pruebas de revisiones esperadas y rollback; esto no acredita por sí solo las carreras entre conexiones.
+3. Preparar ensayos reproducibles de capacidad y restauración y registrar qué decisiones operativas siguen abiertas.
 
 El desarrollo no debe declararse terminado por tener el contenedor preparado ni sustituirse por trabajo de despliegue.

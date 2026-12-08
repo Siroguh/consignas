@@ -56,10 +56,13 @@ pub struct Replay {
 }
 
 pub async fn route_revision(lot: i64) -> laravel::Result<i64> {
-    db::query!("SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id = {lot}")
-        .scalar::<i64>()
-        .await?
-        .or_abort(404)
+    db::query!(
+        "SELECT (SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id = {lot})
+        + (SELECT count(*) FROM lot_revisions WHERE lot_id = {lot})"
+    )
+    .scalar::<i64>()
+    .await?
+    .or_abort(404)
 }
 
 pub async fn prepare(lot: i64, movement: i64, correction: &Correction) -> laravel::Result<Replay> {

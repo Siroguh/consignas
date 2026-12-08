@@ -5,7 +5,7 @@ use laravel::time::civil::Date;
 
 use super::ApiToken;
 
-#[model]
+#[model(table = "effective_lots")]
 pub struct Lot {
     pub id: i64,
     pub code: String,
@@ -13,6 +13,8 @@ pub struct Lot {
     pub unit: String,
     pub initial_quantity: Decimal,
     pub command_id: i64,
+    pub revision_id: Option<i64>,
+    pub revision: i32,
 }
 
 pub struct ProductionPolicy;
