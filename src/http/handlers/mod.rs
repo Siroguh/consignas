@@ -39,4 +39,3 @@ pub mod sensor_readings;
 pub mod sensors;
 pub mod source_processing;
 pub mod sources;
-pub mod welcome;
