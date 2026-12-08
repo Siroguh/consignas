@@ -144,19 +144,11 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         .scalar::<Value>().await?.or_abort(500)?;
     let authority: Authority = serde_json::from_value(authority)?;
     let portions = db::query!(
-        "WITH corrections AS (
-            SELECT DISTINCT ON(movement_id) * FROM movement_revisions ORDER BY movement_id,revision DESC
-        ) SELECT p.id,p.lot_id,l.created_on,c.occurred_on AS starts_on,
-            COALESCE(fix.occurred_on,consumed.occurred_on) AS ends_on,p.quantity::text AS quantity,l.unit,p.command_id,
-            consumed.id AS consumed_by,origin.id AS origin_revision_id,fix.id AS ending_revision_id
-        FROM lot_portions p JOIN lots l ON l.id = p.lot_id JOIN production_commands c ON c.id = p.command_id
-        LEFT JOIN portion_consumptions x ON x.portion_id = p.id
-        LEFT JOIN production_commands consumed ON consumed.id = x.command_id
-        LEFT JOIN corrections fix ON fix.movement_id = consumed.id
-        LEFT JOIN corrections origin ON origin.command_id = c.id
-        WHERE p.chamber_id = {chamber} AND c.sealed_at IS NOT NULL AND (
-            c.kind = 'receive' OR (c.kind = 'move' AND NOT EXISTS(SELECT 1 FROM corrections WHERE movement_id = c.id))
-            OR (c.kind = 'correct_movement' AND EXISTS(SELECT 1 FROM corrections WHERE command_id = c.id)))
+        "SELECT p.id,p.lot_id,l.created_on,p.starts_on,p.ends_on,p.quantity::text AS quantity,l.unit,p.command_id,
+            p.consumed_by,p.origin_revision_id,p.ending_revision_id
+        FROM effective_portion_stays p JOIN lots l ON l.id = p.lot_id
+        JOIN production_commands c ON c.id = p.command_id
+        WHERE p.chamber_id = {chamber} AND c.sealed_at IS NOT NULL
         ORDER BY p.lot_id,p.id"
     )
     .select_as::<Portion>()

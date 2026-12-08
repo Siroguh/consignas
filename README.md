@@ -87,6 +87,44 @@ Sensor registration accepts `command_id` (UUID), `source_id`, `entity_key`, `met
 
 Reading queries use a half-open **reception-time** window `[received_from, received_to)`, supplied as RFC3339 timestamps at microsecond precision, so reports with unusable sensor timestamps remain visible. Invalid or reversed windows return `400`; `limit` defaults to 50 and is capped at 100. Each row represents one retained variant, including original state/unit/timestamp, identity, hash, conflict indication and latest observation. Decimal values in observations are JSON strings. A missing observation means no interpretation has been published for that variant. `first_batch_processing` describes the batch that first held that variant, not the status of every later retransmission or compliance evaluation. Sensor processing counts only batches with identified readings for that sensor; source processing also reports unattributed quarantine. Neither transport nor interpretation counts establish historical coverage or healthy sensors.
 
+## Corrections with downstream movements
+
+`GET /api/lots/{lot}/route` returns the complete effective movement graph, its `route_revision`, each movement's current revision/input, and output portions labelled `moved`, `remainder` or `restored`. It requires a management token. The revision is an optimistic-concurrency token, not physical movement order. Routes exceeding 1000 movements return `422` rather than a truncated candidate.
+
+`POST /api/movements/{movement}/revisions` requires production-write permission and accepts `command_id`, `expected_revision`, `status`, `destination_id`, `quantity`, `occurred_on` and `reason`. A `corrected` movement requires a destination and positive exact decimal quantity; `cancelled` requires both to be null. The movement ID always identifies the original movement, even after several corrections.
+
+When a movement has descendants, include the `expected_route_revision` obtained from the route endpoint. Missing/stale route tokens return `409`; they prevent a correction prepared against an older route from silently including new movements. All affected descendants are rebuilt transactionally with their existing definitions unless overridden in `descendants`. Each override includes its original `movement_id`, `expected_revision`, a complete `definition`, and an optional `input` naming an affected movement and output branch:
+
+```json
+{
+  "command_id": "ec8ecbef-0ac8-4d60-9283-4f20bc186af0",
+  "expected_revision": 0,
+  "expected_route_revision": 3,
+  "status": "cancelled",
+  "destination_id": null,
+  "quantity": null,
+  "occurred_on": "2026-12-08",
+  "reason": "Correct the transfer and its downstream provenance",
+  "descendants": [{
+    "movement_id": 102,
+    "expected_revision": 0,
+    "definition": {
+      "status": "corrected",
+      "destination_id": 38,
+      "quantity": "4",
+      "occurred_on": "2026-12-08"
+    },
+    "input": {"movement_id": 101, "branch": "restored"}
+  }]
+}
+```
+
+The example assumes movement `101` is the correction target; all IDs and revisions must come from the actual catalogue and route. An omitted/null descendant `input` retains its existing parent branch. If that branch disappears, specify its replacement explicitly. Two movements cannot consume the same branch; a second movement can instead consume the first one's remainder. There is no automatic merging, FIFO allocation or inferred cross-lot provenance. Cycles, unrelated movements, insufficient quantities, invalid destinations and dates preceding the input's creation reject the entire transaction with `422`. Descendant overrides are limited to 999; correction currently supports lot routes of at most 1000 movements.
+
+The receipt includes `replayed_movements`, their new revisions and labelled output IDs, a shared `root_command_id`, updated current setpoints and the resulting `route_revision`. Intermediate output IDs may already have been consumed by a rebuilt descendant; use `/lots/{lot}/portions` for current leaves. Identical command retries return the original receipt. Original commands, portions, receipts and revisions remain immutable. PostgreSQL also validates that the complete effective graph conserves quantity and provenance; a partial reconstruction cannot commit.
+
+All affected chambers are locked in a fixed order. Optional `reference_choices` selects a reference lot where the oldest remaining dates tie. Current controls are synchronized as of today; previously recorded setpoints retain their original evidence. Historical condition evaluation uses the corrected day-based stays and records new calculations/retractions while preserving original incidents and human actions.
+
 ## Sensor coverage and continuous deviations
 
 Both endpoints require a management bearer token and a half-open **observed-time** window `from`/`to` (RFC3339, microsecond precision, past dates, at most 31 days and 10,000 reports).
@@ -208,7 +246,7 @@ A calendar publication uses `command_id`, `expected_revision` (zero initially), 
 }
 ```
 
-Include the full calendar, including intervals that should remain. Ranges are half-open `[starts_on, ends_on)` in **Europe/Madrid**; a plan ending on December 10 no longer applies that day. Intervals cannot overlap and must reference published versions. Dates use years 1–9999. The terminal location cannot have a plan; archived locations and historical published definitions remain available for historical corrections. Gaps and an empty calendar yield `unassigned`, with no inferred fallback. Publishing a new plan version never silently switches a chamber. Identical retries return the original calendar; reused command content/actor or stale expected revisions return `409`. Invalid calendars return `422`. Every calendar publication records one durable recalculation request in the same transaction; the downstream production/evaluation worker is still to be implemented.
+Include the full calendar, including intervals that should remain. Ranges are half-open `[starts_on, ends_on)` in **Europe/Madrid**; a plan ending on December 10 no longer applies that day. Intervals cannot overlap and must reference published versions. Dates use years 1–9999. The terminal location cannot have a plan; archived locations and historical published definitions remain available for historical corrections. Gaps and an empty calendar yield `unassigned`, with no inferred fallback. Publishing a new plan version never silently switches a chamber. Identical retries return the original calendar; reused command content/actor or stale expected revisions return `409`. Invalid calendars return `422`. Calendar publication records durable recalculation work and synchronizes current production control transactionally. Scheduled `production:sync` and `deviations:process` commands handle subsequent control synchronization and condition evaluation.
 
 Read responses identify the exact calendar revision, interval and plan version used. `next_assignment_boundary` is the next interval start or end in that calendar. Missing/invalid required query dates return `400`; a missing pinned revision returns `404`. The preview also requires a positive `revision`, includes exact nominal limits/rules and stage boundaries, and preserves the supplied origin date when changing plans. The origin date is **day 1**; stages advance on local calendar days, including 23/25-hour daylight-saving days. The final stage has no next stage date. A date before origin is invalid (`400`); a calculated boundary beyond the supported calendar is rejected (`422`). Previews use caller-supplied origin dates and return `basis: natural_setpoint_preview`; they do not establish actual chamber occupancy, the governing lot or a manual consigna currently applied.
 

@@ -455,6 +455,8 @@ async fn movement_corrections_recalculate_both_chambers_and_finalization_ends_ex
         moved["operation_id"].as_i64().unwrap(),
         s.actor,
         &movement_revisions::Correction {
+            expected_route_revision: None,
+            descendants: vec![],
             command_id: str::uuid(),
             expected_revision: 0,
             status: "cancelled".into(),
@@ -494,6 +496,90 @@ async fn movement_corrections_recalculate_both_chambers_and_finalization_ends_ex
     let ended = incidents::show(source).await?;
     assert_eq!(ended["data"]["fact_status"], "ended");
     assert_eq!(ended["data"]["deviation"]["ends_at"], "2026-12-08T23:00:00+00:00");
+    Ok(())
+}
+
+#[laravel::test]
+async fn replaying_an_ancestor_recalculates_historical_stays_and_retracts_descendant_exposure(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, Some("2")).await?;
+    app.travel_to("2026-12-11T12:00:00Z".parse::<Timestamp>()?);
+    let moved = production::move_portion(
+        s.portion,
+        s.actor,
+        &production::Movement {
+            command_id: str::uuid(),
+            quantity: "10".into(),
+            destination_id: s.other,
+            occurred_on: "2026-12-09".parse()?,
+            next_reference_lot_id: None,
+            reason: "Transfer".into(),
+        },
+    )
+    .await?;
+    production::move_portion(
+        moved["moved_portion_id"].as_i64().unwrap(),
+        s.actor,
+        &production::Movement {
+            command_id: str::uuid(),
+            quantity: "10".into(),
+            destination_id: s.terminal,
+            occurred_on: "2026-12-10".parse()?,
+            next_reference_lot_id: None,
+            reason: "Finished".into(),
+        },
+    )
+    .await?;
+    process().await?;
+    let destination = db::query!(
+        "SELECT id FROM incidents WHERE chamber_id = {s.other} AND category = 'measured_deviation' ORDER BY id LIMIT 1"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    let source_id = db::query!("SELECT id FROM incidents WHERE chamber_id = {s.chamber} AND category = 'measured_deviation' ORDER BY id LIMIT 1")
+        .scalar::<i64>().await?.unwrap();
+    let source = incidents::show(source_id).await?;
+    assert_eq!(source["data"]["deviation"]["ends_at"], "2026-12-08T23:00:00+00:00");
+    let before = incidents::show(destination).await?;
+    let run_id = before["data"]["deviation_run_id"].as_i64().unwrap();
+    let original_run = detector::show(run_id).await?;
+    incidents::action(
+        destination,
+        s.actor,
+        str::uuid(),
+        None,
+        None,
+        "Revisión anterior del recorrido.",
+    )
+    .await?;
+    let route = app.get(format!("/api/lots/{}/route", s.lot)).token(&s.token).await;
+    route.assert_ok();
+    let response = app.post(format!("/api/movements/{}/revisions",moved["operation_id"])).token(&s.token).json(json!({
+        "command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route.json()["route_revision"],
+        "status":"corrected","destination_id":s.other,"quantity":"10","occurred_on":"2026-12-10","reason":"Correct arrival day"
+    })).await;
+    response.assert_ok();
+    process().await?;
+    let withdrawn = incidents::show(destination).await?;
+    assert_eq!(withdrawn["data"]["fact_status"], "superseded");
+    assert_eq!(
+        incidents::actions(destination, None, 50).await?["data"][0]["description"],
+        "Revisión anterior del recorrido."
+    );
+    assert_eq!(detector::show(run_id).await?, original_run);
+    let updated = incidents::show(source_id).await?;
+    assert_eq!(updated["data"]["deviation"]["ends_at"], "2026-12-09T23:00:00+00:00");
+    let new_run = detector::show(updated["data"]["deviation_run_id"].as_i64().unwrap()).await?;
+    for revision in response.json()["replayed_movements"].as_array().unwrap() {
+        assert!(
+            new_run["content"]["context"]["authority"]["movement_revision_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&revision["revision_id"])
+        );
+    }
     Ok(())
 }
 

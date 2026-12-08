@@ -1,5 +1,10 @@
 # Laravel for Rust Application
 
+## Deployment
+
+- Current scope: finish development and verify it against `docs/database-plan.es.md`. Deployment and activation are paused by the user; do not resume them without an explicit new instruction to deploy.
+- Never use Visual Studio Code or Home Assistant's Studio Code Server for installation or deployment. Use SSH, supported APIs, or deployment tools.
+
 This is a full-stack Laravel for Rust application with an Inertia + React + TypeScript + Tailwind frontend.
 
 ## Project Layout

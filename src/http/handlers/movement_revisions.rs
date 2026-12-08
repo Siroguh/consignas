@@ -1,4 +1,4 @@
-use crate::actions::movement_revisions::{self, Correction, ReferenceChoice};
+use crate::actions::movement_revisions::{self, Correction, Descendant, ReferenceChoice};
 use crate::models::{ApiToken, ProductionPolicy};
 use laravel::db;
 use laravel::prelude::*;
@@ -13,6 +13,8 @@ pub struct StoreRevision {
     command_id: Uuid,
     #[validate(min_value(0), max_value(2147483646))]
     expected_revision: i32,
+    #[validate(min_value(1))]
+    expected_route_revision: Option<i64>,
     #[validate(one_of("corrected", "cancelled"))]
     status: String,
     #[validate(min_value(1))]
@@ -22,8 +24,11 @@ pub struct StoreRevision {
     #[validate(required, max_length(4096))]
     reason: String,
     #[serde(default)]
-    #[validate(max_items(3))]
+    #[validate(max_items(1000))]
     reference_choices: Vec<ReferenceChoice>,
+    #[serde(default)]
+    #[validate(max_items(999))]
+    descendants: Vec<Descendant>,
 }
 
 pub async fn store(
@@ -37,12 +42,14 @@ pub async fn store(
         &Correction {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
+            expected_route_revision: input.expected_route_revision,
             status: input.status,
             destination_id: input.destination_id,
             quantity: input.quantity,
             occurred_on: input.occurred_on,
             reason: input.reason,
             reference_choices: input.reference_choices,
+            descendants: input.descendants,
         },
     )
     .await

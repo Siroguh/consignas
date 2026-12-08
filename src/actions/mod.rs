@@ -9,6 +9,7 @@ pub mod ingestion;
 pub mod ingestion_processing;
 pub mod ingestion_sources;
 pub mod manual_setpoints;
+pub mod movement_replay;
 pub mod movement_revisions;
 pub mod plan_stages;
 pub mod plans;

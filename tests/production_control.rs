@@ -1005,9 +1005,7 @@ async fn cancelling_a_mistaken_finalization_restores_quantity_and_current_refere
 }
 
 #[laravel::test]
-async fn corrections_reject_consumed_outputs_instead_of_breaking_later_movements(
-    app: Application,
-) -> laravel::Result<()> {
+async fn corrections_with_descendants_require_the_expected_route_revision(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     let first = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
@@ -1263,5 +1261,349 @@ async fn backdated_corrections_preserve_recorded_setpoints_and_use_today_for_cur
             .any(|state| state["cause"] == "movement_corrected" && state["effective_on"] == "2026-12-08")
     );
     assert_eq!(current(&app, &s, s.other).await["state"]["mode"], "empty");
+    Ok(())
+}
+
+#[laravel::test]
+async fn replay_checks_descendant_dates_and_route_reads_require_authentication(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let mut body = reception(s.chamber, "2026-11-20", "10");
+    body["occurred_on"] = json!("2026-12-01");
+    let response = app.post("/api/lots").token(&s.token).json(body).await;
+    response.assert_ok();
+    let lot = response.json();
+    let mut body = movement(s.other, "6");
+    body["occurred_on"] = json!("2026-12-02");
+    let response = app
+        .post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
+        .token(&s.token)
+        .json(body)
+        .await;
+    response.assert_ok();
+    let first = response.json();
+    let mut body = movement(s.terminal, "4");
+    body["occurred_on"] = json!("2026-12-03");
+    let response = app
+        .post(format!("/api/lot-portions/{}/movements", first["moved_portion_id"]))
+        .token(&s.token)
+        .json(body)
+        .await;
+    response.assert_ok();
+    let second = response.json();
+    app.get(format!("/api/lots/{}/route", lot["lot_id"]))
+        .await
+        .assert_status(401);
+    let before = route(&app, &s, &lot).await;
+    let mut body = correction(0, Some(s.other), Some("6"));
+    body["occurred_on"] = json!("2026-12-04");
+    body["expected_route_revision"] = before["route_revision"].clone();
+    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(422);
+    assert_eq!(route(&app, &s, &lot).await, before);
+    body["descendants"] = json!([descendant(&second, Some(s.terminal), Some("4"), Value::Null)]);
+    body["descendants"][0]["definition"]["occurred_on"] = json!("2026-12-05");
+    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    let updated = route(&app, &s, &lot).await;
+    assert_eq!(updated["movements"][0]["occurred_on"], "2026-12-04");
+    assert_eq!(updated["movements"][1]["occurred_on"], "2026-12-05");
+    Ok(())
+}
+
+#[laravel::test]
+async fn database_rejects_an_ancestor_revision_that_leaves_descendants_on_superseded_inputs(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::production_commands as commands;
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let first = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    move_to(&app, &s, &first["moved_portion_id"], s.terminal, "4").await;
+    let before = route(&app, &s, &lot).await;
+    let lot_id = lot["lot_id"].as_i64().unwrap();
+    let input_id = lot["portion_id"].as_i64().unwrap();
+    let movement_id = first["operation_id"].as_i64().unwrap();
+    let rejected: laravel::Result<()> = db::transaction(async |_| {
+        let on = "2026-12-08".parse()?;
+        let command = commands::begin(str::uuid(),s.actor,"correct_movement",on,"Incomplete replay",&json!({})).await?;
+        db::query!("INSERT INTO movement_revisions(movement_id,revision,command_id,status,destination_id,quantity,occurred_on,input_portion_id,root_command_id)
+            VALUES ({movement_id},1,{command},'corrected',{s.other},7,{on},{input_id},{command})").insert().await?;
+        db::query!("INSERT INTO portion_consumptions(portion_id,command_id) SELECT id,{command} FROM lot_portions p
+            WHERE command_id = {movement_id} AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id = p.id)").insert().await?;
+        db::query!("INSERT INTO lot_portions(lot_id,chamber_id,quantity,parent_id,command_id)
+            VALUES ({lot_id},{s.other},7,{input_id},{command}),({lot_id},{s.chamber},3,{input_id},{command})").insert().await?;
+        commands::seal(command,json!({})).await?;
+        db::query!("SET CONSTRAINTS production_route_complete IMMEDIATE").statement().await?;
+        Ok(())
+    }).await;
+    let error = rejected.expect_err("A partial replay must not commit");
+    assert!(
+        error.to_string().contains("Effective movements require coherent"),
+        "Unexpected error: {error}"
+    );
+    assert_eq!(route(&app, &s, &lot).await, before);
+    app.assert_database_count("movement_revisions", 0).await;
+    Ok(())
+}
+
+async fn route(app: &Application, s: &Setup, lot: &Value) -> Value {
+    let response = app
+        .get(format!("/api/lots/{}/route", lot["lot_id"]))
+        .token(&s.token)
+        .await;
+    response.assert_ok();
+    response.json()
+}
+
+fn descendant(moved: &Value, destination: Option<i64>, quantity: Option<&str>, input: Value) -> Value {
+    json!({"movement_id":moved["operation_id"],"expected_revision":0,"input":input,
+        "definition":{"status":if destination.is_some(){"corrected"}else{"cancelled"},
+            "destination_id":destination,"quantity":quantity,"occurred_on":"2026-12-08"}})
+}
+
+#[laravel::test]
+async fn correcting_an_ancestor_replays_both_branches_and_preserves_original_receipts(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let first = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    let second = move_to(&app, &s, &first["moved_portion_id"], s.terminal, "4").await;
+    let third = move_to(&app, &s, &first["remainder_portion_id"], s.terminal, "2").await;
+    let mut body = correction(0, Some(s.other), Some("7"));
+    body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
+    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    let response = app.post(&path).token(&s.token).json(body.clone()).await;
+    response.assert_ok();
+    let result = response.json();
+    assert_eq!(result["replayed_movements"].as_array().unwrap().len(), 3);
+    let retry = app.post(&path).token(&s.token).json(body).await;
+    retry.assert_ok();
+    assert_eq!(retry.json(), result);
+    let lot_id = lot["lot_id"].as_i64().unwrap();
+    let totals = db::query!(
+        "SELECT jsonb_object_agg(chamber_id,total) FROM (
+        SELECT chamber_id,sum(quantity)::text AS total FROM effective_portion_stays
+        WHERE lot_id = {lot_id} AND ends_on IS NULL GROUP BY chamber_id) s"
+    )
+    .scalar::<Value>()
+    .await?
+    .unwrap();
+    assert_eq!(totals[s.chamber.to_string()], "1");
+    assert_eq!(totals[s.other.to_string()], "3");
+    assert_eq!(totals[s.terminal.to_string()], "6");
+    for original in [&first, &second, &third] {
+        let id = original["operation_id"].as_i64().unwrap();
+        assert_eq!(
+            db::query!("SELECT receipt FROM production_commands WHERE id = {id}")
+                .scalar::<Value>()
+                .await?,
+            Some(original.clone())
+        );
+    }
+    let revision = route(&app, &s, &lot).await;
+    assert!(
+        revision["movements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["revision"] == 1)
+    );
+    app.assert_database_count("movement_revisions", 3).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn descendant_quantity_conflicts_roll_back_every_effect_and_allow_an_explicit_correction(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let first = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    let second = move_to(&app, &s, &first["moved_portion_id"], s.terminal, "4").await;
+    let before = route(&app, &s, &lot).await;
+    let mut body = correction(0, Some(s.other), Some("3"));
+    body["expected_route_revision"] = before["route_revision"].clone();
+    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(422);
+    assert_eq!(route(&app, &s, &lot).await, before);
+    app.assert_database_count("movement_revisions", 0).await;
+    body["descendants"] = json!([descendant(&second, Some(s.terminal), Some("2"), Value::Null)]);
+    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    app.get(format!("/api/lots/{}", lot["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("unfinished_quantity", "8");
+    Ok(())
+}
+
+#[laravel::test]
+async fn cancelling_a_split_can_explicitly_reconnect_descendants_without_merging_provenance(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let first = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    let second = move_to(&app, &s, &first["moved_portion_id"], s.terminal, "4").await;
+    let third = move_to(&app, &s, &first["remainder_portion_id"], s.terminal, "2").await;
+    let mut body = correction(0, None, None);
+    body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
+    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(422);
+    body["descendants"] = json!([
+        descendant(
+            &second,
+            Some(s.terminal),
+            Some("4"),
+            json!({"movement_id":first["operation_id"],"branch":"restored"})
+        ),
+        descendant(
+            &third,
+            Some(s.terminal),
+            Some("2"),
+            json!({"movement_id":second["operation_id"],"branch":"remainder"})
+        )
+    ]);
+    let response = app.post(&path).token(&s.token).json(body).await;
+    response.assert_ok();
+    assert_eq!(current(&app, &s, s.other).await["state"]["mode"], "empty");
+    let result = response.json();
+    let replayed = result["replayed_movements"].as_array().unwrap();
+    assert_eq!(replayed[1]["input_portion_id"], replayed[0]["branches"]["restored"]);
+    assert_eq!(replayed[2]["input_portion_id"], replayed[1]["branches"]["remainder"]);
+    app.get(format!("/api/lots/{}", lot["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("unfinished_quantity", "4");
+    Ok(())
+}
+
+#[laravel::test]
+async fn replay_rejects_cycles_double_consumption_foreign_movements_and_stale_routes(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let first = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    let second = move_to(&app, &s, &first["moved_portion_id"], s.terminal, "4").await;
+    let third = move_to(&app, &s, &first["remainder_portion_id"], s.terminal, "2").await;
+    let before = route(&app, &s, &lot).await;
+    let mut body = correction(0, Some(s.other), Some("7"));
+    body["expected_route_revision"] = before["route_revision"].clone();
+    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    body["descendants"] = json!([
+        descendant(
+            &second,
+            Some(s.terminal),
+            Some("4"),
+            json!({"movement_id":third["operation_id"],"branch":"remainder"})
+        ),
+        descendant(
+            &third,
+            Some(s.terminal),
+            Some("2"),
+            json!({"movement_id":second["operation_id"],"branch":"remainder"})
+        )
+    ]);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(422);
+    body["descendants"] = json!([
+        descendant(
+            &second,
+            Some(s.terminal),
+            Some("4"),
+            json!({"movement_id":first["operation_id"],"branch":"moved"})
+        ),
+        descendant(
+            &third,
+            Some(s.terminal),
+            Some("2"),
+            json!({"movement_id":first["operation_id"],"branch":"moved"})
+        )
+    ]);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(422);
+    let other_lot = receive(&app, &s, s.chamber, "2026-12-01", "1").await;
+    let foreign = move_to(&app, &s, &other_lot["portion_id"], s.terminal, "1").await;
+    body["descendants"] = json!([descendant(&foreign, None, None, Value::Null)]);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(422);
+    body["descendants"] = json!([]);
+    body["expected_route_revision"] = json!(1);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(409);
+    body["expected_route_revision"] = before["route_revision"].clone();
+    body["descendants"] = json!([descendant(&second, Some(s.terminal), Some("4"), Value::Null)]);
+    body["descendants"][0]["expected_revision"] = json!(1);
+    app.post(&path).token(&s.token).json(body).await.assert_status(409);
+    assert_eq!(route(&app, &s, &lot).await, before);
+    app.assert_database_count("movement_revisions", 0).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn rebuilt_descendants_can_be_corrected_and_moved_again_using_their_current_inputs(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let first = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    let second = move_to(&app, &s, &first["moved_portion_id"], s.terminal, "4").await;
+    let mut body = correction(0, Some(s.other), Some("7"));
+    body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
+    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    let response = app
+        .post(format!("/api/movements/{}/revisions", second["operation_id"]))
+        .token(&s.token)
+        .json(correction(1, Some(s.terminal), Some("5")))
+        .await;
+    response.assert_ok();
+    let remaining = response.json()["branches"]["remainder"].clone();
+    move_to(&app, &s, &remaining, s.chamber, "1").await;
+    let mut body = correction(1, Some(s.other), Some("8"));
+    body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
+    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    app.get(format!("/api/lots/{}", lot["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("unfinished_quantity", "5");
+    let current = route(&app, &s, &lot).await;
+    assert_eq!(current["movement_count"], 3);
+    let child = current["movements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["movement_id"] == second["operation_id"])
+        .unwrap();
+    assert_eq!(child["revision"], 3);
     Ok(())
 }
