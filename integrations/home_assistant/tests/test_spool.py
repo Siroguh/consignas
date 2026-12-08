@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+
 from custom_components.registros_camaras_v2.protocol import Binding, InvalidReceipt
 from custom_components.registros_camaras_v2.spool import CapacityError, Spool
 
