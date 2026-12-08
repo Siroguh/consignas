@@ -1,0 +1,343 @@
+use laravel::db;
+use laravel::prelude::*;
+use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
+use laravel::validation::invalid;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::production_commands as commands;
+
+#[derive(Serialize)]
+pub struct Note {
+    pub title: String,
+    pub description: String,
+    pub occurred_on: Option<Date>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Snapshot {
+    pub title: String,
+    pub description: String,
+    pub occurred_on: Date,
+    pub status: String,
+    pub fact_status: String,
+    pub ended_on: Option<Date>,
+    pub responsible_actor_id: Option<i64>,
+    pub setpoint_history_id: Option<i64>,
+    pub deviation_run_id: Option<i64>,
+    pub deviation_result_position: Option<i32>,
+    pub recalculation_run_id: Option<i64>,
+    pub lot_ids: Vec<i64>,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Finding {
+    pub lot_id: i64,
+    pub portion_id: i64,
+    pub plan_version_id: i64,
+    pub step_id: i64,
+    pub setpoint_history_id: i64,
+    pub expected_limits: Value,
+    pub applied_limits: Value,
+}
+
+#[derive(Deserialize)]
+pub struct Revision {
+    pub id: i64,
+    pub revision: i32,
+    #[serde(flatten)]
+    pub snapshot: Snapshot,
+}
+
+pub async fn create(lot: i64, actor: i64, key: Uuid, note: &Note) -> laravel::Result<Value> {
+    validate(note)?;
+    let payload = json!({"actor_id":actor,"operation":"incident_create","lot_id":lot,"input":note});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(key, &payload).await? {
+            return Ok(receipt);
+        }
+        db::query!("SELECT id FROM lots WHERE id = {lot}")
+            .scalar::<i64>()
+            .await?
+            .or_abort(404)?;
+        let on = note.occurred_on.unwrap_or(commands::today()?);
+        let command = commands::begin(key, actor, "incident", on, "Anotación de producción", &payload).await?;
+        let now = laravel::now();
+        let id = db::query!(
+            "INSERT INTO incidents(category,origin,actor_id,recorded_at)
+            VALUES ('observation','manual',{actor},{now}) RETURNING id"
+        )
+        .insert_returning_id()
+        .await?
+        .or_abort(500)?;
+        append(
+            id,
+            actor,
+            Some(command),
+            &Snapshot {
+                title: note.title.trim().into(),
+                description: note.description.trim().into(),
+                occurred_on: on,
+                status: "open".into(),
+                fact_status: "recorded".into(),
+                ended_on: None,
+                responsible_actor_id: None,
+                setpoint_history_id: None,
+                deviation_run_id: None,
+                deviation_result_position: None,
+                recalculation_run_id: None,
+                lot_ids: vec![lot],
+                findings: vec![],
+            },
+        )
+        .await?;
+        commands::seal(command, show(id).await?).await
+    })
+    .await
+}
+
+pub async fn edit(id: i64, actor: i64, key: Uuid, expected: Option<i32>, note: &Note) -> laravel::Result<Value> {
+    validate(note)?;
+    let payload = json!({"actor_id":actor,"operation":"incident_edit","incident_id":id,"input":note,"expected_revision":expected});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(key, &payload).await? {
+            return Ok(receipt);
+        }
+        let origin = lock(id).await?;
+        if origin != "manual" {
+            return Err(laravel::abort(409));
+        }
+        let previous = latest(id).await?.or_abort(404)?;
+        check_revision(&previous, expected)?;
+        let mut snapshot = previous.snapshot;
+        snapshot.title = note.title.trim().into();
+        snapshot.description = note.description.trim().into();
+        if let Some(on) = note.occurred_on {
+            snapshot.occurred_on = on;
+        }
+        let command = commands::begin(
+            key,
+            actor,
+            "incident",
+            commands::today()?,
+            "Edición de anotación",
+            &payload,
+        )
+        .await?;
+        append(id, actor, Some(command), &snapshot).await?;
+        commands::seal(command, show(id).await?).await
+    })
+    .await
+}
+
+pub async fn manage(
+    id: i64,
+    actor: i64,
+    key: Uuid,
+    expected: Option<i32>,
+    status: &str,
+    responsible: Option<Option<i64>>,
+) -> laravel::Result<Value> {
+    if !matches!(status, "open" | "following" | "closed") {
+        invalid!(status => "Estado no válido.");
+    }
+    let payload = json!({"actor_id":actor,"operation":"incident_status","incident_id":id,"status":status,"expected_revision":expected,
+        "change_responsible":responsible.is_some(),"responsible_actor_id":responsible.flatten()});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(key, &payload).await? {
+            return Ok(receipt);
+        }
+        lock(id).await?;
+        let previous = latest(id).await?.or_abort(404)?;
+        check_revision(&previous, expected)?;
+        let mut snapshot = previous.snapshot;
+        snapshot.status = status.into();
+        if let Some(responsible) = responsible {
+            if let Some(person) = responsible
+                && db::query!("SELECT id FROM actors WHERE id = {person} AND kind = 'person'")
+                    .scalar::<i64>()
+                    .await?
+                    .is_none()
+            {
+                invalid!(responsible_actor_id => "El responsable no existe.");
+            }
+            snapshot.responsible_actor_id = responsible;
+        }
+        let command = commands::begin(
+            key,
+            actor,
+            "incident",
+            commands::today()?,
+            "Cambio de estado de gestión",
+            &payload,
+        )
+        .await?;
+        append(id, actor, Some(command), &snapshot).await?;
+        commands::seal(command, show(id).await?).await
+    })
+    .await
+}
+
+pub async fn action(
+    id: i64,
+    actor: i64,
+    key: Uuid,
+    action: Option<Uuid>,
+    expected: Option<i32>,
+    description: &str,
+) -> laravel::Result<Value> {
+    if description.trim().is_empty() || description.chars().count() > 10000 {
+        invalid!(description => "Escribe una descripción de hasta 10000 caracteres.");
+    }
+    let payload = json!({"actor_id":actor,"operation":"incident_action","incident_id":id,"action_id":action,
+        "description":description,"expected_revision":expected});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(key, &payload).await? { return Ok(receipt); }
+        lock(id).await?;
+        let previous = if let Some(action) = action {
+            Some(db::query!("SELECT id, revision FROM incident_action_revisions WHERE incident_id = {id} AND action_id = {action}
+                ORDER BY revision DESC LIMIT 1").select_one_as::<ActionRevision>().await?.or_abort(404)?)
+        } else { None };
+        if expected.is_some_and(|expected| previous.as_ref().map_or(0, |row| row.revision) != expected) { return Err(laravel::abort(409)); }
+        let revision = previous.as_ref().map_or(1, |row| row.revision + 1);
+        let previous_id = previous.map(|row| row.id);
+        let action_id = action.unwrap_or_else(str::uuid);
+        let now = laravel::now();
+        let command = commands::begin(key, actor, "incident_action", commands::today()?, "Actuación de incidencia", &payload).await?;
+        db::query!("INSERT INTO incident_action_revisions(incident_id,action_id,revision,previous_id,description,actor_id,recorded_at,command_id)
+            VALUES ({id},{action_id},{revision},{previous_id},{description},{actor},{now},{command})").insert().await?;
+        commands::seal(command, json!({"incident_id":id,"action_id":action_id,"revision":revision,"description":description})).await
+    }).await
+}
+
+pub async fn lock(id: i64) -> laravel::Result<String> {
+    db::query!("SELECT origin FROM incidents WHERE id = {id} FOR UPDATE")
+        .scalar::<String>()
+        .await?
+        .or_abort(404)
+}
+
+pub async fn latest(id: i64) -> laravel::Result<Option<Revision>> {
+    let value = db::query!("SELECT to_jsonb(r) || jsonb_build_object(
+        'lot_ids', (SELECT jsonb_agg(lot_id ORDER BY lot_id) FROM incident_lots WHERE revision_id = r.id),
+        'findings', COALESCE((SELECT jsonb_agg(to_jsonb(f) ORDER BY portion_id) FROM incident_findings f WHERE revision_id = r.id),'[]'::jsonb))
+        FROM incident_revisions r WHERE incident_id = {id} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1")
+        .scalar::<Value>().await?;
+    value.map(serde_json::from_value).transpose().map_err(Into::into)
+}
+
+pub async fn append(id: i64, actor: i64, command: Option<i64>, snapshot: &Snapshot) -> laravel::Result<i64> {
+    let previous = latest(id).await?;
+    let revision = previous.as_ref().map_or(1, |row| row.revision + 1);
+    let previous_id = previous.map(|row| row.id);
+    let now = laravel::now();
+    let target_count = snapshot.lot_ids.len() as i32;
+    let finding_count = snapshot.findings.len() as i32;
+    let revision_id = db::query!("INSERT INTO incident_revisions(incident_id,revision,previous_id,title,description,occurred_on,
+        status,fact_status,ended_on,responsible_actor_id,actor_id,recorded_at,command_id,setpoint_history_id,target_count,finding_count,deviation_run_id,deviation_result_position,recalculation_run_id)
+        VALUES ({id},{revision},{previous_id},{snapshot.title},{snapshot.description},{snapshot.occurred_on},{snapshot.status},
+            {snapshot.fact_status},{snapshot.ended_on},{snapshot.responsible_actor_id},{actor},{now},{command},{snapshot.setpoint_history_id},{target_count},{finding_count},{snapshot.deviation_run_id},{snapshot.deviation_result_position},{snapshot.recalculation_run_id}) RETURNING id")
+        .insert_returning_id().await?.or_abort(500)?;
+    for lot in &snapshot.lot_ids {
+        db::query!("INSERT INTO incident_lots(revision_id,lot_id) VALUES ({revision_id},{lot})")
+            .insert()
+            .await?;
+    }
+    for f in &snapshot.findings {
+        db::query!("INSERT INTO incident_findings(revision_id,lot_id,portion_id,plan_version_id,step_id,setpoint_history_id,expected_limits,applied_limits)
+            VALUES ({revision_id},{f.lot_id},{f.portion_id},{f.plan_version_id},{f.step_id},{f.setpoint_history_id},{f.expected_limits},{f.applied_limits})").insert().await?;
+    }
+    db::query!("UPDATE incident_revisions SET sealed_at = {now} WHERE id = {revision_id}")
+        .update()
+        .await?;
+    Ok(revision_id)
+}
+
+pub async fn show(id: i64) -> laravel::Result<Value> {
+    let data = db::query!("SELECT to_jsonb(i) || (to_jsonb(r)-'id'-'actor_id'-'recorded_at') || jsonb_build_object(
+        'revision_id',r.id,'category_name',c.name,'updated_at',r.recorded_at,'updated_by',r.actor_id,
+        'deviation',(SELECT to_jsonb(d) FROM deviation_results d WHERE d.run_id = r.deviation_run_id AND d.position = r.deviation_result_position),
+        'recalculation_links',COALESCE((SELECT jsonb_agg(to_jsonb(link) ORDER BY link.run_id,link.previous_incident_id,link.next_incident_id)
+            FROM deviation_incident_links link WHERE link.previous_incident_id = i.id OR link.next_incident_id = i.id),'[]'::jsonb),
+        'lots', (SELECT jsonb_agg(jsonb_build_object('id',l.id,'code',l.code) ORDER BY l.id)
+            FROM incident_lots t JOIN lots l ON l.id = t.lot_id WHERE t.revision_id = r.id),
+        'findings',COALESCE((SELECT jsonb_agg(to_jsonb(f) || jsonb_build_object('quantity',p.quantity::text,'unit',l.unit) ORDER BY f.portion_id)
+            FROM incident_findings f JOIN lot_portions p ON p.id = f.portion_id JOIN lots l ON l.id = f.lot_id WHERE f.revision_id = r.id),'[]'::jsonb))
+        FROM incidents i JOIN incident_categories c ON c.code = i.category
+        JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
+        WHERE i.id = {id}").scalar::<Value>().await?.or_abort(404)?;
+    Ok(json!({"data":data}))
+}
+
+pub async fn list(lot: Option<i64>, before: Option<i64>, limit: u32) -> laravel::Result<Value> {
+    let take = i64::from(limit) + 1;
+    let mut data = db::query!("SELECT jsonb_build_object('id',i.id,'category',i.category,'category_name',c.name,'origin',i.origin,
+        'title',r.title,'description',r.description,'occurred_on',r.occurred_on,'status',r.status,'fact_status',r.fact_status,'revision',r.revision,
+        'lots',(SELECT jsonb_agg(jsonb_build_object('id',l.id,'code',l.code) ORDER BY l.id) FROM incident_lots t JOIN lots l ON l.id = t.lot_id WHERE t.revision_id = r.id))
+        FROM incidents i JOIN incident_categories c ON c.code = i.category
+        JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
+        WHERE ({before}::bigint IS NULL OR i.id < {before}) AND ({lot}::bigint IS NULL OR EXISTS(
+            SELECT 1 FROM incident_revisions h JOIN incident_lots t ON t.revision_id = h.id WHERE h.incident_id = i.id AND t.lot_id = {lot}))
+        ORDER BY i.id DESC LIMIT {take}").select_as::<Value>().await?;
+    let more = data.len() > limit as usize;
+    data.truncate(limit as usize);
+    let next = more.then(|| data.last().and_then(|row| row["id"].as_i64())).flatten();
+    Ok(json!({"data":data,"next_before":next}))
+}
+
+pub async fn history(id: i64, before: Option<i32>, limit: u32) -> laravel::Result<Value> {
+    show(id).await?;
+    let take = i64::from(limit) + 1;
+    let mut rows = db::query!("SELECT to_jsonb(r) || jsonb_build_object('actor_name',a.label,
+        'lots',(SELECT jsonb_agg(lot_id ORDER BY lot_id) FROM incident_lots WHERE revision_id = r.id),
+        'findings',COALESCE((SELECT jsonb_agg(to_jsonb(f) ORDER BY portion_id) FROM incident_findings f WHERE revision_id = r.id),'[]'::jsonb))
+        FROM incident_revisions r JOIN actors a ON a.id = r.actor_id
+        WHERE incident_id = {id} AND sealed_at IS NOT NULL AND ({before}::integer IS NULL OR revision < {before})
+        ORDER BY revision DESC LIMIT {take}").select_as::<Value>().await?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next = more
+        .then(|| rows.last().and_then(|row| row["revision"].as_i64()))
+        .flatten();
+    Ok(json!({"data":rows,"next_before":next}))
+}
+
+pub async fn actions(id: i64, before: Option<i64>, limit: u32) -> laravel::Result<Value> {
+    show(id).await?;
+    let take = i64::from(limit) + 1;
+    let mut rows = db::query!("SELECT to_jsonb(r) || jsonb_build_object('actor_name',a.label) FROM incident_action_revisions r JOIN actors a ON a.id = r.actor_id
+        WHERE incident_id = {id} AND ({before}::bigint IS NULL OR r.id < {before}) ORDER BY r.id DESC LIMIT {take}").select_as::<Value>().await?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next = more.then(|| rows.last().and_then(|row| row["id"].as_i64())).flatten();
+    Ok(json!({"data":rows,"next_before":next}))
+}
+
+fn validate(note: &Note) -> laravel::Result<()> {
+    if note.title.trim().is_empty() || note.title.chars().count() > 255 {
+        invalid!(title => "Escribe un título de hasta 255 caracteres.");
+    }
+    if note.description.trim().is_empty() || note.description.chars().count() > 10000 {
+        invalid!(description => "Escribe una descripción de hasta 10000 caracteres.");
+    }
+    let today = commands::today()?;
+    if note.occurred_on.is_some_and(|on| on.year() < 1 || on > today) {
+        invalid!(occurred_on => "La fecha no puede estar en el futuro.");
+    }
+    Ok(())
+}
+
+fn check_revision(previous: &Revision, expected: Option<i32>) -> laravel::Result<()> {
+    if expected.is_some_and(|expected| expected != previous.revision) {
+        return Err(laravel::abort(409));
+    }
+    Ok(())
+}
+
+#[derive(db::FromRow)]
+struct ActionRevision {
+    id: i64,
+    revision: i32,
+}

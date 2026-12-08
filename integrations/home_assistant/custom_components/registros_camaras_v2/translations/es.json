@@ -1,0 +1,39 @@
+{
+    "title": "Registros Cámaras · Captura v2",
+    "config": {
+        "step": {
+            "user": {
+                "title": "Conectar con la aplicación nueva",
+                "description": "Introduce la URL y la clave de la aplicación Laravel, no las de Home Assistant. Los sensores y la época deben estar dados de alta en la aplicación.",
+                "data": { "url": "URL HTTPS de la aplicación", "api_key": "Clave de la aplicación" }
+            },
+            "reconfigure": {
+                "title": "Actualizar conexión",
+                "description": "Puedes renovar la clave y cambiar los sensores. El destino y la época quedan vinculados a los datos pendientes.",
+                "data": { "url": "URL HTTPS de la aplicación", "api_key": "Nueva clave (vacío conserva la actual)" }
+            },
+            "reauth_confirm": {
+                "title": "Renovar clave",
+                "data": { "api_key": "Nueva clave de la aplicación" }
+            },
+            "sensors": {
+                "title": "Seleccionar sensores",
+                "description": "Se guardará cada reporte de los sensores elegidos, incluso cuando repita el valor.",
+                "data": { "epoch_key": "Época registrada", "entities": "Sensores físicos" }
+            }
+        },
+        "error": {
+            "invalid_address": "Introduce una URL HTTPS válida, sin credenciales ni parámetros.",
+            "invalid_auth": "La aplicación rechazó la clave.",
+            "cannot_connect": "No se pudo consultar el catálogo de la aplicación. Comprueba conexión, fuente y época.",
+            "invalid_selection": "Selecciona una época y sensores que estén dados de alta."
+        },
+        "abort": {
+            "already_configured": "Esta fuente ya está configurada.",
+            "destination_bound": "No se puede cambiar el destino, fuente o época de datos ya capturados.",
+            "no_sensors": "Da de alta los sensores físicos en la aplicación antes de conectar.",
+            "reconfigure_successful": "Configuración actualizada.",
+            "reauth_successful": "Clave actualizada."
+        }
+    }
+}

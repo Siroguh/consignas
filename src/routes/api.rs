@@ -1,8 +1,144 @@
+use laravel::auth::Authenticate;
+use laravel::http::middleware::LimitBody;
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::http::{
+    guards::{ApiTokens, HomeAssistantToken},
+    handlers::{
+        capture_events, chamber_plan_previews, chamber_plan_revision_assignments, chamber_plan_revisions,
+        chamber_plans, chamber_sensors, chamber_setpoint_history, chamber_setpoints, chambers, deviation_runs,
+        history_pages, incident_actions, incident_management, incident_revisions, incidents, ingestion_batches,
+        ingestion_sources, lot_incidents, lot_portions, lot_trace, lots, manual_setpoint_withdrawals, manual_setpoints,
+        movement_revisions, plan_versions, plans, portion_movements, sensor_archives, sensor_changes, sensor_coverage,
+        sensor_deviations, sensor_mapping_revisions, sensor_processing, sensor_readings, sensors, source_processing,
+        sources,
+    },
+};
+
 pub fn routes(route: &mut Router) {
     route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
+
+    route
+        .post("/ingestion/batches", ingestion_batches::store)
+        .middleware(Authenticate::via::<HomeAssistantToken>())
+        .middleware(LimitBody::megabytes(1));
+
+    route
+        .get("/ingestion/source", ingestion_sources::show)
+        .middleware(Authenticate::via::<HomeAssistantToken>());
+
+    route
+        .post("/ingestion/history-pages", history_pages::store)
+        .middleware(Authenticate::via::<HomeAssistantToken>())
+        .middleware(LimitBody::megabytes(1));
+    route
+        .post("/ingestion/capture-events", capture_events::store)
+        .middleware(Authenticate::via::<HomeAssistantToken>())
+        .middleware(LimitBody::megabytes(1));
+
+    route.middleware(Authenticate::via::<ApiTokens>()).group(|route| {
+        route.get("/deviation-runs/{run}", deviation_runs::show);
+        route.get("/chambers/{chamber}/deviation-runs", deviation_runs::index);
+        route.get("/lots", lots::index);
+        route.get("/lots/{lot}", lots::show);
+        route.get("/lots/{lot}/portions", lot_portions::index);
+        route.get("/lots/{lot}/trace", lot_trace::show);
+        route.get("/incidents", incidents::index);
+        route.get("/incidents/{incident}", incidents::show);
+        route
+            .post("/incidents", incidents::store)
+            .middleware(LimitBody::megabytes(1));
+        route
+            .patch("/incidents/{incident}", incidents::update)
+            .middleware(LimitBody::megabytes(1));
+        route.get("/lots/{lot}/incidents", lot_incidents::index);
+        route
+            .post("/lots/{lot}/incidents", lot_incidents::store)
+            .middleware(LimitBody::megabytes(1));
+        route.get("/incidents/{incident}/revisions", incident_revisions::index);
+        route
+            .patch("/incidents/{incident}/management", incident_management::update)
+            .middleware(LimitBody::megabytes(1));
+        route.get("/incidents/{incident}/actions", incident_actions::index);
+        route
+            .post("/incidents/{incident}/actions", incident_actions::store)
+            .middleware(LimitBody::megabytes(1));
+        route
+            .patch("/incidents/{incident}/actions/{action}", incident_actions::update)
+            .middleware(LimitBody::megabytes(1));
+        route.get("/movements/{movement}/revisions", movement_revisions::index);
+        route
+            .post("/movements/{movement}/revisions", movement_revisions::store)
+            .middleware(LimitBody::megabytes(1));
+        route.post("/lots", lots::store).middleware(LimitBody::megabytes(1));
+        route
+            .post("/lot-portions/{portion}/movements", portion_movements::store)
+            .middleware(LimitBody::megabytes(1));
+        route.get("/chambers/{chamber}/setpoint", chamber_setpoints::show);
+        route.get("/chambers/{chamber}/setpoint-history", chamber_setpoint_history::index);
+        route.get("/chambers/{chamber}/manual-setpoints", manual_setpoints::index);
+        route
+            .post("/chambers/{chamber}/manual-setpoints", manual_setpoints::store)
+            .middleware(LimitBody::megabytes(1));
+        route
+            .post(
+                "/chambers/{chamber}/manual-setpoint-withdrawals",
+                manual_setpoint_withdrawals::store,
+            )
+            .middleware(LimitBody::megabytes(1));
+        route.get("/plans", plans::index);
+        route.get("/plans/{plan}", plans::show);
+        route.post("/plans", plans::store).middleware(LimitBody::megabytes(1));
+        route.get("/plans/{plan}/versions", plan_versions::index);
+        route.get("/plans/{plan}/versions/{revision}", plan_versions::show);
+        route
+            .post("/plans/{plan}/versions", plan_versions::store)
+            .middleware(LimitBody::megabytes(1));
+        route.get("/chambers", chambers::index);
+        route.get("/chambers/{chamber}", chambers::show);
+        route.get("/chambers/{chamber}/sensors", chamber_sensors::index);
+        route.get("/chambers/{chamber}/plan", chamber_plans::show);
+        route.get("/chambers/{chamber}/plan-revisions", chamber_plan_revisions::index);
+        route.get(
+            "/chambers/{chamber}/plan-revisions/{revision}",
+            chamber_plan_revisions::show,
+        );
+        route.get(
+            "/chambers/{chamber}/plan-revisions/{revision}/plan",
+            chamber_plan_revision_assignments::show,
+        );
+        route.get("/chambers/{chamber}/plan-previews", chamber_plan_previews::show);
+        route
+            .post("/chambers/{chamber}/plan-revisions", chamber_plan_revisions::store)
+            .middleware(LimitBody::megabytes(1));
+        route.get("/sensors", sensors::index);
+        route
+            .post("/sensors", sensors::store)
+            .middleware(LimitBody::megabytes(1));
+        route
+            .patch("/sensors/{sensor}", sensors::update)
+            .middleware(LimitBody::megabytes(1));
+        route
+            .post("/sensors/{sensor}/archive", sensor_archives::store)
+            .middleware(LimitBody::megabytes(1));
+        route
+            .delete("/sensors/{sensor}/archive", sensor_archives::destroy)
+            .middleware(LimitBody::megabytes(1));
+        route.get("/sensors/{sensor}/changes", sensor_changes::index);
+        route.get("/sensors/{sensor}/readings", sensor_readings::index);
+        route.get("/sensors/{sensor}/coverage", sensor_coverage::show);
+        route.get("/sensors/{sensor}/deviations", sensor_deviations::show);
+        route.get("/sensors/{sensor}/processing", sensor_processing::show);
+        route.get("/sources", sources::index);
+        route.get("/sources/{source}/processing", source_processing::show);
+        route.get("/sensors/{sensor}", sensors::show);
+        route.get("/sensors/{sensor}/mappings", sensor_mapping_revisions::index);
+        route.get("/sensors/{sensor}/mappings/{revision}", sensor_mapping_revisions::show);
+        route
+            .post("/sensors/{sensor}/mappings", sensor_mapping_revisions::store)
+            .middleware(LimitBody::megabytes(1));
+    });
 
     route.fallback(async || laravel::abort(404));
 }

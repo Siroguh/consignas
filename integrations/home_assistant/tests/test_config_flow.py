@@ -1,0 +1,112 @@
+from copy import deepcopy
+from unittest.mock import AsyncMock, patch
+
+from homeassistant.data_entry_flow import FlowResultType
+
+from custom_components.registros_camaras_v2.const import DOMAIN
+from custom_components.registros_camaras_v2.transport import TransportError
+
+from .conftest import BINDING, CATALOGUE, TOKEN
+
+
+async def test_pairing_uses_server_source_and_selected_sensors(hass):
+    with (
+        patch(
+            "custom_components.registros_camaras_v2.transport.Client.catalogue",
+            new=AsyncMock(return_value=CATALOGUE),
+        ),
+        patch("custom_components.registros_camaras_v2.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": "user"},
+            data={
+                "url": BINDING.url + "/",
+                "api_key": TOKEN,
+            },
+        )
+        assert result["step_id"] == "sensors"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "epoch_key": "epoch-1",
+                "entities": ["sensor.temperature"],
+            },
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"]["source_id"] == 42
+        assert result["data"]["url"] == BINDING.url
+        assert result["data"]["entities"] == ["sensor.temperature"]
+        await hass.async_block_till_done()
+
+
+async def test_invalid_key_leaves_configuration_open(hass):
+    with patch(
+        "custom_components.registros_camaras_v2.transport.Client.catalogue",
+        new=AsyncMock(side_effect=TransportError("authentication_rejected", auth=True)),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": "user"},
+            data={
+                "url": BINDING.url,
+                "api_key": TOKEN,
+            },
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": "invalid_auth"}
+
+
+async def test_reconfiguration_cannot_redirect_pending_data(hass, entry):
+    with patch(
+        "custom_components.registros_camaras_v2.transport.Client.catalogue", new=AsyncMock()
+    ) as client:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={
+                "source": "reconfigure",
+                "entry_id": entry.entry_id,
+            },
+            data={"url": "https://different.example.test", "api_key": TOKEN},
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "destination_bound"
+        client.assert_not_called()
+
+
+async def test_source_cannot_change_when_renewing_a_token(hass, entry):
+    other = deepcopy(CATALOGUE)
+    other["source_id"] = 999
+    with patch(
+        "custom_components.registros_camaras_v2.transport.Client.catalogue",
+        new=AsyncMock(return_value=other),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={
+                "source": "reconfigure",
+                "entry_id": entry.entry_id,
+            },
+            data={"url": BINDING.url, "api_key": TOKEN},
+        )
+        assert result["reason"] == "destination_bound"
+
+
+async def test_old_integration_outputs_cannot_be_capture_inputs(hass, entity_registry):
+    entity_registry.async_get_or_create(
+        "sensor", "registros_camaras", "setpoint", suggested_object_id="temperature"
+    )
+    with patch(
+        "custom_components.registros_camaras_v2.transport.Client.catalogue",
+        new=AsyncMock(return_value=CATALOGUE),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": "user"},
+            data={
+                "url": BINDING.url,
+                "api_key": TOKEN,
+            },
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "no_sensors"

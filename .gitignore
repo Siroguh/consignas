@@ -14,4 +14,13 @@
 
 # Local environment
 .env
+.env.testing
+/.local/
 /.cargo/config.local.toml
+
+# Home Assistant integration development
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+/integrations/home_assistant/.venv/
+/integrations/home_assistant/dist/

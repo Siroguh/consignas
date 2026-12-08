@@ -1,0 +1,12 @@
+{
+    "domain": "registros_camaras_v2",
+    "name": "Registros Cámaras · Captura v2",
+    "codeowners": ["@Siroguh"],
+    "config_flow": true,
+    "documentation": "https://github.com/Siroguh",
+    "integration_type": "service",
+    "iot_class": "local_push",
+    "requirements": [],
+    "after_dependencies": ["recorder"],
+    "version": "0.2.0"
+}

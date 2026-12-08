@@ -1,0 +1,53 @@
+name: registros-camaras2-production
+
+x-application: &application
+    image: ${APP_IMAGE:-registros-camaras2:local}
+    build: .
+    environment:
+        APP_ENV: production
+        APP_DEBUG: 'false'
+        APP_NAME: Registros Cámaras
+        APP_URL: ${APP_URL:?Set the public HTTPS application URL}
+        APP_KEY: ${APP_KEY:?Set an independent production application key}
+        DATABASE_URL: ${DATABASE_URL:?Set the external PostgreSQL URL with TLS}
+        DB_CONNECTION: postgres
+        DB_MAX_CONNECTIONS: '5'
+        HA_INGEST_SOURCE_ID: ${HA_INGEST_SOURCE_ID:?Enroll the Home Assistant source}
+        HA_INGEST_TOKEN_SHA256: ${HA_INGEST_TOKEN_SHA256:?Set the ingestion credential digest}
+        CACHE_STORE: database
+        SESSION_DRIVER: database
+        QUEUE_CONNECTION: database
+        LOG_CHANNEL: stderr
+        LOG_LEVEL: info
+    volumes:
+        - storage:/app/storage
+    stop_grace_period: 30s
+
+services:
+    migrate:
+        <<: *application
+        command: [migrate, --force]
+        restart: 'no'
+    api:
+        <<: *application
+        restart: unless-stopped
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+        ports:
+            - '${API_BIND:-127.0.0.1:8000}:8000'
+        healthcheck:
+            test: [CMD, curl, --fail, --silent, http://127.0.0.1:8000/up]
+            interval: 30s
+            timeout: 5s
+            retries: 3
+    scheduler:
+        <<: *application
+        command: ['schedule:work']
+        restart: unless-stopped
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+
+volumes:
+    storage:

@@ -1,0 +1,14 @@
+.git
+.agents
+.cargo
+.env*
+.local
+target
+node_modules
+storage
+integrations
+docs
+tests
+public/build
+public/hot
+bootstrap/ssr

@@ -1,0 +1,34 @@
+use laravel::auth::policy;
+use laravel::model::model;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde_json::Value;
+
+use super::ApiToken;
+
+#[model]
+pub struct Plan {
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+    pub created_at: Timestamp,
+    pub actor_id: i64,
+    pub reason: String,
+    pub command_id: Uuid,
+    #[serde(skip)]
+    pub command_payload: Value,
+    pub archived_at: Option<Timestamp>,
+}
+
+pub struct PlanPolicy;
+
+#[policy]
+impl PlanPolicy {
+    pub fn read(token: &ApiToken) -> bool {
+        token.revoked_at.is_none() && token.expires_at > laravel::now().timestamp()
+    }
+
+    pub fn write(token: &ApiToken) -> bool {
+        token.can_write_plans && token.revoked_at.is_none() && token.expires_at > laravel::now().timestamp()
+    }
+}

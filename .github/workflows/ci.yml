@@ -55,6 +55,30 @@ jobs:
             - name: Test
               run: cargo test
 
+    home-assistant:
+        name: Home Assistant integration
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: integrations/home_assistant
+        steps:
+            - uses: actions/checkout@v7
+            - uses: astral-sh/setup-uv@v7
+              with:
+                  version: '0.13.12'
+                  python-version: '3.14'
+                  enable-cache: true
+                  cache-dependency-glob: integrations/home_assistant/uv.lock
+            - run: uv sync --frozen --group dev
+            - run: uv run ruff check .
+            - run: uv run ruff format --check .
+            - run: uv run pytest -q
+            - run: uv run python package.py
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: registros-camaras-v2-home-assistant
+                  path: integrations/home_assistant/dist/registros_camaras_v2.zip
+
     frontend:
         name: Frontend
         runs-on: ubuntu-latest

@@ -1,0 +1,332 @@
+{
+    "format_version": 1,
+    "exported_at": "2026-12-08T13:27:06Z",
+    "origin": "https://registros.villarroya.app/database",
+    "source_url": "https://home.villarroya.org",
+    "assignments": [
+        {
+            "id": "f8324112-1fc7-4c79-a97a-903d301f8079",
+            "chamber_code": "villarroya-01-01-102",
+            "entity_key": "sensor.camara_102_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666052118,
+            "history_from_ms": 0
+        },
+        {
+            "id": "c01a53e5-92b7-4770-a3df-e5681d216a73",
+            "chamber_code": "villarroya-01-01-102",
+            "entity_key": "sensor.camara_102_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666052369,
+            "history_from_ms": 0
+        },
+        {
+            "id": "6a1ca2cd-a9ea-4105-aaf4-79520139f224",
+            "chamber_code": "villarroya-01-01-104",
+            "entity_key": "sensor.secadero_104_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666052670,
+            "history_from_ms": 0
+        },
+        {
+            "id": "587cdadd-e66a-40da-8dd9-677a095e2d35",
+            "chamber_code": "villarroya-01-01-104",
+            "entity_key": "sensor.secadero_104_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666053443,
+            "history_from_ms": 0
+        },
+        {
+            "id": "156453db-356f-4612-a893-bf55f8e51581",
+            "chamber_code": "villarroya-01-01-108",
+            "entity_key": "sensor.camara_108_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666053653,
+            "history_from_ms": 0
+        },
+        {
+            "id": "470110e7-4ef9-450e-85b7-990a410b6709",
+            "chamber_code": "villarroya-01-01-108",
+            "entity_key": "sensor.camara_108_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666053968,
+            "history_from_ms": 0
+        },
+        {
+            "id": "fee69597-f195-4df4-b56a-724c0daf42b7",
+            "chamber_code": "villarroya-01-01-303",
+            "entity_key": "sensor.camara_303_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666130877,
+            "history_from_ms": 0
+        },
+        {
+            "id": "3fc5eccb-6cdf-4ee7-94c8-88c053c6427b",
+            "chamber_code": "villarroya-01-01-303",
+            "entity_key": "sensor.camara_303_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666131097,
+            "history_from_ms": 0
+        },
+        {
+            "id": "ea66e24f-a124-4929-bc94-5676751ce32f",
+            "chamber_code": "villarroya-01-01-309",
+            "entity_key": "sensor.camara_309_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666131310,
+            "history_from_ms": 0
+        },
+        {
+            "id": "bd5ba736-75e7-4a68-8771-522b5442f012",
+            "chamber_code": "villarroya-01-01-309",
+            "entity_key": "sensor.camara_309_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666131533,
+            "history_from_ms": 0
+        },
+        {
+            "id": "291bc0bc-d1cf-48a1-b592-3cd66e63d924",
+            "chamber_code": "villarroya-01-01-310",
+            "entity_key": "sensor.secadero_310_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666131716,
+            "history_from_ms": 0
+        },
+        {
+            "id": "538341a7-044a-477f-97f2-e76dc28d5209",
+            "chamber_code": "villarroya-01-01-310",
+            "entity_key": "sensor.secadero_310_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666131951,
+            "history_from_ms": 0
+        },
+        {
+            "id": "ec9e3537-38e4-441c-8ce2-5f9abe0e1b35",
+            "chamber_code": "villarroya-01-01-311",
+            "entity_key": "sensor.secadero_311_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666571581,
+            "history_from_ms": 0
+        },
+        {
+            "id": "94275aec-4871-46e6-a621-60f0ef2b9450",
+            "chamber_code": "villarroya-01-01-311",
+            "entity_key": "sensor.secadero_311_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666572009,
+            "history_from_ms": 0
+        },
+        {
+            "id": "82acba14-295a-4e06-8810-7afc56689598",
+            "chamber_code": "villarroya-01-01-403",
+            "entity_key": "sensor.camara_403_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666572583,
+            "history_from_ms": 0
+        },
+        {
+            "id": "9f187f61-3034-4ce9-8c06-f8f9ffe76979",
+            "chamber_code": "villarroya-01-01-403",
+            "entity_key": "sensor.camara_403_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666572991,
+            "history_from_ms": 0
+        },
+        {
+            "id": "519c6a56-4e4e-475d-a4d9-926b8020287e",
+            "chamber_code": "villarroya-01-01-404",
+            "entity_key": "sensor.camara_404_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666573573,
+            "history_from_ms": 0
+        },
+        {
+            "id": "b124d3c2-18c2-44b1-babb-5b325d5ffc49",
+            "chamber_code": "villarroya-01-01-404",
+            "entity_key": "sensor.camara_404_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666573815,
+            "history_from_ms": 0
+        },
+        {
+            "id": "947ae177-b1d8-4c19-b572-127066ccb590",
+            "chamber_code": "villarroya-01-01-405",
+            "entity_key": "sensor.camara_405_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666574647,
+            "history_from_ms": 0
+        },
+        {
+            "id": "825e39fd-2c5e-4bde-9375-e0e04d890fe2",
+            "chamber_code": "villarroya-01-01-405",
+            "entity_key": "sensor.camara_405_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666575166,
+            "history_from_ms": 0
+        },
+        {
+            "id": "f87f7a30-75f4-42b4-93d3-8f863a5e4c27",
+            "chamber_code": "villarroya-01-01-406",
+            "entity_key": "sensor.camara_406_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666576086,
+            "history_from_ms": 0
+        },
+        {
+            "id": "504aef98-ddb9-4a46-b726-ce3ac1cbf13f",
+            "chamber_code": "villarroya-01-01-406",
+            "entity_key": "sensor.camara_406_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666576547,
+            "history_from_ms": 0
+        },
+        {
+            "id": "f2e09d47-2536-4f3e-9657-2fa540d812fc",
+            "chamber_code": "villarroya-01-01-407",
+            "entity_key": "sensor.secadero_407_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796666576834,
+            "history_from_ms": 0
+        },
+        {
+            "id": "2f08f237-503f-4457-ab3b-4beb28fa4f78",
+            "chamber_code": "villarroya-01-01-407",
+            "entity_key": "sensor.secadero_407_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796666577116,
+            "history_from_ms": 0
+        },
+        {
+            "id": "e5ef9dd2-15e4-4860-9b96-48741606eeb8",
+            "chamber_code": "villarroya-01-01-408",
+            "entity_key": "sensor.camara_408_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796667260438,
+            "history_from_ms": 0
+        },
+        {
+            "id": "c7b07ed1-8907-4166-a115-209c109ca50b",
+            "chamber_code": "villarroya-01-01-408",
+            "entity_key": "sensor.camara_408_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796667260831,
+            "history_from_ms": 0
+        },
+        {
+            "id": "ca6ff23d-75be-4f60-a4e4-4a2d4aef7fa9",
+            "chamber_code": "villarroya-01-01-409",
+            "entity_key": "sensor.camara_409_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796667261060,
+            "history_from_ms": 0
+        },
+        {
+            "id": "d5b06708-a4f4-4177-ab02-0ed24ab4f2de",
+            "chamber_code": "villarroya-01-01-409",
+            "entity_key": "sensor.camara_409_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796667261293,
+            "history_from_ms": 0
+        },
+        {
+            "id": "bc35dd62-5189-4fac-b872-17d4b2cd97e5",
+            "chamber_code": "villarroya-01-01-410",
+            "entity_key": "sensor.camara_410_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796667261497,
+            "history_from_ms": 0
+        },
+        {
+            "id": "2ffdfebd-8eff-4e20-a76a-217264f550d7",
+            "chamber_code": "villarroya-01-01-410",
+            "entity_key": "sensor.camara_410_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796667261690,
+            "history_from_ms": 0
+        },
+        {
+            "id": "eb1b0610-2039-45ba-8807-291d196c6f22",
+            "chamber_code": "villarroya-01-01-411",
+            "entity_key": "sensor.camara_411_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796667262454,
+            "history_from_ms": 0
+        },
+        {
+            "id": "36ddcbca-bdbf-4d1b-860f-f7629e585e6e",
+            "chamber_code": "villarroya-01-01-411",
+            "entity_key": "sensor.camara_411_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796667262914,
+            "history_from_ms": 0
+        },
+        {
+            "id": "fc4a7815-a598-4f2d-88d0-e73e2bd4c5c2",
+            "chamber_code": "villarroya-01-01-413",
+            "entity_key": "sensor.camara_413_1_temperature",
+            "metric": "temperature",
+            "position": 1,
+            "starts_at_ms": 1796667263188,
+            "history_from_ms": 0
+        },
+        {
+            "id": "6393688a-2581-4996-8fe8-55e6f9fbd47f",
+            "chamber_code": "villarroya-01-01-413",
+            "entity_key": "sensor.camara_413_1_humidity",
+            "metric": "humidity",
+            "position": 1,
+            "starts_at_ms": 1796667263380,
+            "history_from_ms": 0
+        },
+        {
+            "id": "ba10b42c-33de-42de-a532-25d61c3b5ad6",
+            "chamber_code": "villarroya-01-01-413",
+            "entity_key": "sensor.camara_413_2_temperature",
+            "metric": "temperature",
+            "position": 2,
+            "starts_at_ms": 1796667263655,
+            "history_from_ms": 0
+        },
+        {
+            "id": "4b2a6161-33bd-4b24-a542-3ccb784c78c1",
+            "chamber_code": "villarroya-01-01-413",
+            "entity_key": "sensor.camara_413_2_humidity",
+            "metric": "humidity",
+            "position": 2,
+            "starts_at_ms": 1796667264182,
+            "history_from_ms": 0
+        }
+    ]
+}
