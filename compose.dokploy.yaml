@@ -28,7 +28,11 @@ services:
             - storage:/app/storage
         stop_grace_period: 30s
         healthcheck:
-            test: [CMD, curl, --fail, --silent, http://127.0.0.1:8000/up]
+            test:
+                - CMD-SHELL
+                - >-
+                    host=$${APP_URL#*://};
+                    exec curl --fail --silent --header "Host: $${host%%/*}" http://127.0.0.1:8000/up
             interval: 30s
             timeout: 5s
             retries: 3
