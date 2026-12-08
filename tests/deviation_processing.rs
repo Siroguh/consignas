@@ -204,6 +204,144 @@ async fn temperature_incident(s: &Setup) -> laravel::Result<Value> {
 }
 
 #[laravel::test]
+async fn operational_observation_corrections_retract_exposure_with_exact_version_references(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, None).await?;
+    let (_, token) = api_tokens::issue(s.actor, "Evidence review", true, false, false, 30).await?;
+    readings(&s, Some("12")).await?;
+    process().await?;
+    let incident = temperature_incident(&s).await?;
+    let incident_id = incident["id"].as_i64().unwrap();
+    let old_run_id = incident["deviation_run_id"].as_i64().unwrap();
+    let old_run = detector::show(old_run_id).await?;
+    incidents::manage(incident_id, s.actor, str::uuid(), None, "closed", Some(Some(s.actor))).await?;
+    incidents::action(
+        incident_id,
+        s.actor,
+        str::uuid(),
+        None,
+        None,
+        "Se conserva la investigación original.",
+    )
+    .await?;
+    app.travel(1.minutes());
+    let claim = detector::claim().await?.unwrap();
+    let prepared = detector::prepare(&claim).await?;
+    let variants = db::query!("SELECT jsonb_build_object('id',v.id,'observed_at',v.observed_at) FROM reading_variants v JOIN readings r ON r.id = v.reading_id
+        WHERE r.sensor_id = {s.temperature} ORDER BY v.id").select_as::<Value>().await?;
+    let mut observation_ids = Vec::new();
+    for variant in variants {
+        let response = app.post(format!("/api/reading-variants/{}/observations",variant["id"])).token(&token).json(json!({
+            "command_id":str::uuid(),"expected_revision":1,"reason":"Correct documented scale interpretation",
+            "interpretation":{"value_status":"numeric","numeric_value":"6","unit":"°C","observed_at":variant["observed_at"],
+                "parse_error":null,"quality":"recorded","excluded":false}
+        })).await;
+        response.assert_ok();
+        observation_ids.push(response.json()["id"].as_i64().unwrap());
+    }
+    assert_eq!(detector::publish(&claim, &prepared).await?, detector::Outcome::Stale);
+    process().await?;
+    let run = db::query!("SELECT id FROM deviation_runs WHERE chamber_id = {s.chamber} ORDER BY id DESC LIMIT 1")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    for id in observation_ids {
+        app.assert_database_has("deviation_run_references", json!({"run_id":run,"observation_id":id}))
+            .await;
+    }
+    let retracted = incidents::show(incident_id).await?;
+    assert_eq!(retracted["data"]["fact_status"], "superseded");
+    assert_eq!(retracted["data"]["status"], "closed");
+    assert_eq!(
+        incidents::actions(incident_id, None, 50).await?["data"][0]["description"],
+        "Se conserva la investigación original."
+    );
+    assert_eq!(detector::show(old_run_id).await?, old_run);
+    Ok(())
+}
+
+#[laravel::test]
+async fn identity_resolution_recalculates_exposure_and_revocation_keeps_all_prior_evidence(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, Some("1")).await?;
+    let (_, token) = api_tokens::issue(s.actor, "Identity review", true, false, false, 30).await?;
+    readings(&s, Some("6")).await?;
+    let mut recovered = report("temperature", "recorder-copy", "12", "2026-12-07T23:00:00Z".parse()?);
+    recovered["namespace"] = json!("ha-recorder-v1");
+    receive(&s, vec![recovered]).await?;
+    process().await?;
+    let incident = temperature_incident(&s).await?;
+    let incident_id = incident["id"].as_i64().unwrap();
+    let old_run_id = incident["deviation_run_id"].as_i64().unwrap();
+    let old_run = detector::show(old_run_id).await?;
+    incidents::action(
+        incident_id,
+        s.actor,
+        str::uuid(),
+        None,
+        None,
+        "Contraste de las dos vías de captura.",
+    )
+    .await?;
+    let original =
+        db::query!("SELECT id FROM readings WHERE sensor_id = {s.temperature} AND source_event_key = 'temperature-0'")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
+    let duplicate =
+        db::query!("SELECT id FROM readings WHERE sensor_id = {s.temperature} AND source_event_key = 'recorder-copy'")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
+    app.travel(1.minutes());
+    let claim = detector::claim().await?.unwrap();
+    let prepared = detector::prepare(&claim).await?;
+    let path = format!("/api/sensors/{}/identity-resolutions", s.temperature);
+    let mut input = json!({"command_id":str::uuid(),"left_reading_id":original.min(duplicate),"right_reading_id":original.max(duplicate),
+        "expected_revision":0,"expected_left_variant_count":1,"expected_right_variant_count":1,
+        "decision":"equivalent","canonical_reading_id":original,"reason":"Resolve duplicated delivery","evidence":"Original event matched in the capture journal"});
+    let response = app.post(&path).token(&token).json(input.clone()).await;
+    response.assert_ok();
+    let resolution = response.json()["id"].as_i64().unwrap();
+    assert_eq!(detector::publish(&claim, &prepared).await?, detector::Outcome::Stale);
+    process().await?;
+    assert_eq!(incidents::show(incident_id).await?["data"]["fact_status"], "superseded");
+    let run = db::query!("SELECT id FROM deviation_runs WHERE chamber_id = {s.chamber} ORDER BY id DESC LIMIT 1")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.assert_database_has(
+        "deviation_run_references",
+        json!({"run_id":run,"identity_resolution_id":resolution}),
+    )
+    .await;
+    let resolved_run = detector::show(run).await?;
+    input["command_id"] = json!(str::uuid());
+    input["expected_revision"] = json!(1);
+    input["decision"] = json!("revoked");
+    input["canonical_reading_id"] = Value::Null;
+    let revoked = app.post(&path).token(&token).json(input).await;
+    revoked.assert_ok();
+    process().await?;
+    let renewed = temperature_incident(&s).await?;
+    let renewed_run = renewed["deviation_run_id"].as_i64().unwrap();
+    app.assert_database_has(
+        "deviation_run_references",
+        json!({"run_id":renewed_run,"identity_resolution_id":revoked.json()["id"]}),
+    )
+    .await;
+    assert_eq!(
+        incidents::actions(incident_id, None, 50).await?["data"][0]["description"],
+        "Contraste de las dos vías de captura."
+    );
+    assert_eq!(detector::show(old_run_id).await?, old_run);
+    assert_eq!(detector::show(run).await?, resolved_run);
+    Ok(())
+}
+
+#[laravel::test]
 async fn missing_readings_create_an_attributed_incident_and_sealed_evidence_after_eight_hours(
     app: Application,
 ) -> laravel::Result<()> {
@@ -231,7 +369,7 @@ async fn missing_readings_create_an_attributed_incident_and_sealed_evidence_afte
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("policy_version", "natural-plan-all-sensors-missing-outside-v1");
+        .assert_json_path("policy_version", "natural-plan-all-sensors-reviewed-evidence-v2");
     app.get(format!("/api/deviation-runs/{run}"))
         .header("Accept", "application/json")
         .await

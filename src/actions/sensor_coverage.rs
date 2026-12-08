@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::models::Sensor;
 
-pub const POLICY_VERSION: &str = "observed-time-one-hour-v1";
+pub const POLICY_VERSION: &str = "observed-time-one-hour-reviewed-evidence-v2";
 pub const MAX_SILENCE_SECONDS: i64 = 3600;
 const MAX_REPORTS: usize = 10_000;
 const MAX_WINDOW_MICROSECONDS: i128 = 31 * 24 * 3600 * 1_000_000;
@@ -29,6 +29,8 @@ pub struct Coverage {
     pub unplaced_report_count: i64,
     unplaced_report_scope: &'static str,
     pub intervals: Vec<Interval>,
+    pub retained_evidence: Vec<Evidence>,
+    pub identity_resolution_ids: Vec<i64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -44,7 +46,7 @@ pub struct Interval {
     pub evidence: Vec<Evidence>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Evidence {
     pub reading_id: i64,
     pub variant_id: i64,
@@ -67,30 +69,46 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
         .map_err(|_| laravel::abort(422))?;
     let take = (MAX_REPORTS + 1) as i64;
     let data = db::query!(
-        "WITH candidates AS (
+        "WITH RECURSIVE time_candidates AS (
             SELECT v.id FROM reading_variants v JOIN readings r ON r.id = v.reading_id
             WHERE r.sensor_id = {sensor.id} AND (v.observed_at IS NULL OR (v.observed_at >= {lookback} AND v.observed_at < {to}))
             UNION
             SELECT o.variant_id FROM observation_versions o JOIN readings r ON r.id = o.reading_id
             WHERE r.sensor_id = {sensor.id} AND (o.observed_at IS NULL OR (o.observed_at >= {lookback} AND o.observed_at < {to}))
+        ), identity_pairs AS MATERIALIZED (
+            SELECT * FROM current_report_identity_resolutions WHERE sensor_id = {sensor.id}
+        ), related_readings(id) AS (
+            SELECT origin.reading_id FROM time_candidates c JOIN reading_variants origin ON origin.id = c.id
+            UNION
+            SELECT CASE WHEN d.left_reading_id = p.id THEN d.right_reading_id ELSE d.left_reading_id END
+            FROM related_readings p JOIN identity_pairs d ON p.id IN (d.left_reading_id,d.right_reading_id)
+        ), candidates AS (
+            SELECT v.id FROM reading_variants v WHERE v.reading_id IN (SELECT id FROM related_readings)
         ), evidence AS MATERIALIZED (
             SELECT r.id AS reading_id, v.id AS variant_id, o.id AS observation_id,
                 CASE WHEN o.id IS NULL THEN v.observed_at ELSE o.observed_at END AS observed_at,
-                o.value_status, o.numeric_value::text AS numeric_value, o.unit,
-                EXISTS(SELECT 1 FROM reading_variants other WHERE other.reading_id = r.id AND other.id <> v.id) AS conflicted
+                o.value_status, o.numeric_value::text AS numeric_value, o.unit,o.quality,COALESCE(o.excluded,false) AS excluded,
+                EXISTS(SELECT 1 FROM effective_report_identity_resolutions d WHERE d.duplicate_reading_id = r.id AND d.applicable) AS duplicate,
+                EXISTS(SELECT 1 FROM reading_variants other LEFT JOIN LATERAL (
+                    SELECT excluded FROM observation_versions WHERE variant_id = other.id ORDER BY revision DESC LIMIT 1) reviewed ON true
+                    WHERE other.reading_id = r.id AND other.id <> v.id AND NOT COALESCE(reviewed.excluded,false)) AS conflicted
             FROM candidates c JOIN reading_variants v ON v.id = c.id JOIN readings r ON r.id = v.reading_id
-            LEFT JOIN LATERAL (SELECT id, observed_at, value_status, numeric_value, unit
+            LEFT JOIN LATERAL (SELECT id, observed_at, value_status, numeric_value, unit,quality,excluded
                 FROM observation_versions WHERE variant_id = v.id ORDER BY revision DESC LIMIT 1) o ON true
             WHERE r.sensor_id = {sensor.id}
         ), windowed AS (
-            SELECT * FROM evidence WHERE observed_at >= {lookback} AND observed_at < {to}
+            SELECT * FROM evidence WHERE observed_at >= {lookback} AND observed_at < {to} AND NOT excluded AND NOT duplicate
             ORDER BY observed_at, variant_id LIMIT {take}
         )
-        SELECT jsonb_build_object('unplaced_report_count', (SELECT count(*) FROM evidence WHERE observed_at IS NULL),
+        SELECT jsonb_build_object('unplaced_report_count', (SELECT count(*) FROM evidence WHERE observed_at IS NULL AND NOT excluded AND NOT duplicate),
+            'retained_evidence',COALESCE((SELECT jsonb_agg(jsonb_build_object('reading_id',e.reading_id,'variant_id',e.variant_id,'observation_id',e.observation_id) ORDER BY e.variant_id)
+                FROM (SELECT * FROM evidence ORDER BY variant_id LIMIT {take}) e),'[]'::jsonb),
+            'identity_resolution_ids',COALESCE((SELECT jsonb_agg(id ORDER BY id) FROM identity_pairs
+                WHERE left_reading_id IN (SELECT id FROM related_readings)),'[]'::jsonb),
             'reports', COALESCE((SELECT jsonb_agg(to_jsonb(w) ORDER BY observed_at, variant_id) FROM windowed w), '[]'::jsonb))"
     ).scalar::<Value>().await?.or_abort(500)?;
     let input: Input = serde_json::from_value(data)?;
-    if input.reports.len() > MAX_REPORTS {
+    if input.reports.len() > MAX_REPORTS || input.retained_evidence.len() > MAX_REPORTS {
         invalid!(from => "Too many reports for one coverage calculation; choose a shorter interval.");
     }
     let intervals = intervals(&input.reports, &sensor.metric, from, to)?;
@@ -119,6 +137,8 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
         unplaced_report_count: input.unplaced_report_count,
         unplaced_report_scope: "sensor_history",
         intervals,
+        retained_evidence: input.retained_evidence,
+        identity_resolution_ids: input.identity_resolution_ids,
     })
 }
 
@@ -155,6 +175,9 @@ fn missing_reason(group: &[Report], metric: &str) -> Option<&'static str> {
     }
     if group.iter().any(|report| report.observation_id.is_none()) {
         return Some("pending_interpretation");
+    }
+    if group.iter().any(|report| report.quality.as_deref() == Some("disputed")) {
+        return Some("disputed_observation");
     }
     for (status, reason) in [
         ("unavailable", "unavailable"),
@@ -215,6 +238,8 @@ fn interval(from: Timestamp, to: Timestamp, reports: &[Report], reason: Option<&
 struct Input {
     reports: Vec<Report>,
     unplaced_report_count: i64,
+    retained_evidence: Vec<Evidence>,
+    identity_resolution_ids: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -227,4 +252,5 @@ struct Report {
     numeric_value: Option<Decimal>,
     unit: Option<String>,
     conflicted: bool,
+    quality: Option<String>,
 }

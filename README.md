@@ -87,6 +87,69 @@ Sensor registration accepts `command_id` (UUID), `source_id`, `entity_key`, `met
 
 Reading queries use a half-open **reception-time** window `[received_from, received_to)`, supplied as RFC3339 timestamps at microsecond precision, so reports with unusable sensor timestamps remain visible. Invalid or reversed windows return `400`; `limit` defaults to 50 and is capped at 100. Each row represents one retained variant, including original state/unit/timestamp, identity, hash, conflict indication and latest observation. Decimal values in observations are JSON strings. A missing observation means no interpretation has been published for that variant. `first_batch_processing` describes the batch that first held that variant, not the status of every later retransmission or compliance evaluation. Sensor processing counts only batches with identified readings for that sensor; source processing also reports unattributed quarantine. Neither transport nor interpretation counts establish historical coverage or healthy sensors.
 
+## Observation corrections and report identity review
+
+These operations require a credential with `can_write_catalogue`; reads use the usual API read permission. The actor is always taken from that credential. They append attributed evidence and invalidate deviation calculations in the same transaction. Custody receipts, report identities, raw payloads and earlier interpretations remain immutable.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/reading-variants/{variant}/observations` | Publish a complete corrected interpretation |
+| GET | `/api/reading-variants/{variant}/observations?before=…&limit=50` | Interpretation history, newest revision first |
+| GET | `/api/reading-variants/{variant}/observations/{revision}` | Exact immutable interpretation |
+| POST | `/api/sensors/{sensor}/identity-resolutions` | Declare or revoke an explicitly evidenced equivalence |
+| GET | `/api/sensors/{sensor}/identity-resolutions?reading_id=…&before=…&limit=50` | Resolution history, newest ID first, with current applicability |
+| GET | `/api/report-identity-resolutions/{resolution}` | Exact immutable decision |
+
+Example observation correction:
+
+```json
+{
+  "command_id": "dd829d36-96a1-4e97-8b10-a916859f7803",
+  "expected_revision": 1,
+  "reason": "Correct the interpretation using the original sensor record",
+  "interpretation": {
+    "value_status": "numeric",
+    "numeric_value": "5.25",
+    "unit": "°C",
+    "observed_at": "2026-12-08T09:00:00Z",
+    "parse_error": null,
+    "quality": "recorded",
+    "excluded": false
+  }
+}
+```
+
+The initial interpretation is revision 1. A correction requires it to exist and uses its latest revision as `expected_revision`. `numeric_value` is an exact decimal string, present only for `numeric`; other statuses are `unknown`, `unavailable` and `invalid`. Only `invalid` requires a nonempty `parse_error`. An unknown timestamp is `null`; known timestamps must have microsecond precision. A correction supplies the complete interpretation, so omitted nullable fields become null. Units are recorded explicitly, without automatic conversion. Quality is `recorded` or `disputed`; neither numeric parsing nor `recorded` bypasses unit, timestamp or conflict checks.
+
+An excluded variant stops contributing a reading or interrupting a preceding usable reading; it cannot extend that preceding reading beyond its one-hour expiry. Disputed, non-excluded observations contribute missing coverage. Multiple non-excluded variants of one identity remain conflicting, even when their interpreted numbers happen to agree. Resolving that conflict requires explicitly excluding the rejected variants. A later correction can restore an excluded variant. New variants remain independently reviewable.
+
+Example identity resolution (the pair is ordered by reading ID, which has no temporal meaning):
+
+```json
+{
+  "command_id": "269a27a9-a66c-4a2d-b27d-13440d31d94d",
+  "left_reading_id": 120,
+  "right_reading_id": 148,
+  "expected_revision": 0,
+  "expected_left_variant_count": 1,
+  "expected_right_variant_count": 1,
+  "decision": "equivalent",
+  "canonical_reading_id": 120,
+  "reason": "Reconcile live and recovered delivery",
+  "evidence": "Capture journal identifies both deliveries as the same original report"
+}
+```
+
+Both readings must belong to this sensor. `canonical_reading_id` explicitly selects the representative, without changing its observations or granting usable quality. The other reading remains in custody and in calculation references but does not independently supply coverage. Equivalences can form chains with one unambiguous representative; cycles and multiple outgoing choices are rejected. Revoking a pair requires its latest expected revision, `decision: "revoked"` and `canonical_reading_id: null`; it restores separate evaluation unless another retained equivalence still links those reports. No equivalence is inferred from matching time/value.
+
+Read `variant_count` from the sensor readings endpoint before publishing. The counts bind the decision to reviewed evidence. An exact retransmission does not change them; a new variant at either endpoint suspends that pair's applicability until it is explicitly reviewed again. History distinguishes `is_current` from `applicable`. Identity review is independent of later observation interpretation; the chosen representative still undergoes all coverage checks.
+
+Sensor readings accept an optional `reading_id` filter within their reception-time window. `conflicted` describes retained custody variants; `effective_conflicted` describes the remaining non-excluded variants. The response includes current quality/exclusion, attribution and the outgoing identity decision, if any.
+
+Stale revisions or variant counts return `409`; invalid decisions/interpretations return `422`. Retrying the same command returns the original immutable response, even after later revisions. Observation keys are scoped to a variant; identity-resolution keys to a sensor. Reusing a key with a different normalized payload or actor returns `409`.
+
+Coverage exposes `retained_evidence` and `identity_resolution_ids`, including excluded, relocated and linked evidence needed to justify the result. A coverage calculation is bounded to 10,000 retained variants; related identity evidence counts toward that bound. The evaluation worker partitions time windows when possible. Sealed calculations pin typed observation and identity-resolution references; changed inputs fence stale workers and recalculate affected history without erasing prior calculations or human incident actions. Policy versions are `observed-time-one-hour-reviewed-evidence-v2` and `natural-plan-all-sensors-reviewed-evidence-v2`.
+
 ## Versioned lot profiles and origin dates
 
 Lot reads return the current `code`, `created_on`, `revision` (zero for the original reception) and nullable `revision_id`. The original `lots` record and reception receipt remain immutable. Profile corrections edit the code and origin date; quantities and units remain part of the production evidence.

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{chamber_plans, plan_stages, sensor_coverage};
 use crate::models::Sensor;
 
-pub const POLICY: &str = "natural-plan-all-sensors-missing-outside-v1";
+pub const POLICY: &str = "natural-plan-all-sensors-reviewed-evidence-v2";
 
 #[derive(Serialize)]
 pub struct Context {
@@ -39,6 +39,7 @@ pub struct Stream {
     pub rule: Rule,
     pub intervals: Vec<Interval>,
     pub open_at_end: bool,
+    pub evidence_references: BTreeSet<(&'static str, i64)>,
 }
 
 #[derive(Serialize)]
@@ -105,6 +106,7 @@ struct Mapping {
 struct Coverage {
     intervals: Vec<sensor_coverage::Interval>,
     unplaced_report_count: i64,
+    references: BTreeSet<(&'static str, i64)>,
 }
 
 async fn coverage(sensor: &Sensor, from: Timestamp, to: Timestamp) -> laravel::Result<Coverage> {
@@ -112,12 +114,22 @@ async fn coverage(sensor: &Sensor, from: Timestamp, to: Timestamp) -> laravel::R
     let mut result = Coverage {
         intervals: vec![],
         unplaced_report_count: 0,
+        references: BTreeSet::new(),
     };
     while let Some((from, to)) = pending.pop() {
         match sensor_coverage::calculate(sensor, from, to).await {
             Ok(part) => {
                 result.unplaced_report_count = result.unplaced_report_count.max(part.unplaced_report_count);
                 result.intervals.extend(part.intervals);
+                for evidence in part.retained_evidence {
+                    result.references.insert(("variant_id", evidence.variant_id));
+                    if let Some(id) = evidence.observation_id {
+                        result.references.insert(("observation_id", id));
+                    }
+                }
+                for id in part.identity_resolution_ids {
+                    result.references.insert(("identity_resolution_id", id));
+                }
             }
             Err(error)
                 if error.status().as_u16() == 422 && to.as_nanosecond() - from.as_nanosecond() > 1_000_000_000 =>
@@ -240,6 +252,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         {
             if let Entry::Vacant(entry) = coverage.entry(mapping.sensor_id) {
                 let samples = self::coverage(&sensors[&mapping.sensor_id], from, to).await?;
+                result.references.extend(&samples.references);
                 entry.insert(samples);
             }
         }
@@ -265,6 +278,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                     rule,
                     intervals: vec![],
                     open_at_end: false,
+                    evidence_references: BTreeSet::new(),
                 });
                 let selected: Vec<_> = mappings
                     .iter()
@@ -272,6 +286,9 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                     .collect();
                 let mut boundaries = BTreeSet::from([from, to]);
                 for mapping in &selected {
+                    stream
+                        .evidence_references
+                        .extend(&coverage[&mapping.sensor_id].references);
                     boundaries.insert(mapping.starts_at.max(from));
                     boundaries.insert(mapping.ends_at.unwrap_or(to).min(to));
                     for interval in &coverage[&mapping.sensor_id].intervals {

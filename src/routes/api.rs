@@ -10,9 +10,10 @@ use crate::http::{
         chamber_plans, chamber_sensors, chamber_setpoint_history, chamber_setpoints, chambers, deviation_runs,
         history_pages, incident_actions, incident_management, incident_revisions, incidents, ingestion_batches,
         ingestion_sources, lot_incidents, lot_portions, lot_revisions, lot_routes, lot_trace, lots,
-        manual_setpoint_withdrawals, manual_setpoints, movement_revisions, plan_versions, plans, portion_movements,
-        sensor_archives, sensor_changes, sensor_coverage, sensor_deviations, sensor_mapping_revisions,
-        sensor_processing, sensor_readings, sensors, source_processing, sources,
+        manual_setpoint_withdrawals, manual_setpoints, movement_revisions, observation_versions, plan_versions, plans,
+        portion_movements, report_identity_resolutions, sensor_archives, sensor_changes, sensor_coverage,
+        sensor_deviations, sensor_mapping_revisions, sensor_processing, sensor_readings, sensors, source_processing,
+        sources,
     },
 };
 
@@ -133,6 +134,28 @@ pub fn routes(route: &mut Router) {
             .middleware(LimitBody::megabytes(1));
         route.get("/sensors/{sensor}/changes", sensor_changes::index);
         route.get("/sensors/{sensor}/readings", sensor_readings::index);
+        route.get("/reading-variants/{variant}/observations", observation_versions::index);
+        route.get(
+            "/reading-variants/{variant}/observations/{revision}",
+            observation_versions::show,
+        );
+        route
+            .post("/reading-variants/{variant}/observations", observation_versions::store)
+            .middleware(LimitBody::megabytes(1));
+        route.get(
+            "/sensors/{sensor}/identity-resolutions",
+            report_identity_resolutions::index,
+        );
+        route
+            .post(
+                "/sensors/{sensor}/identity-resolutions",
+                report_identity_resolutions::store,
+            )
+            .middleware(LimitBody::megabytes(1));
+        route.get(
+            "/report-identity-resolutions/{resolution}",
+            report_identity_resolutions::show,
+        );
         route.get("/sensors/{sensor}/coverage", sensor_coverage::show);
         route.get("/sensors/{sensor}/deviations", sensor_deviations::show);
         route.get("/sensors/{sensor}/processing", sensor_processing::show);

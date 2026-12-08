@@ -197,6 +197,9 @@ Al sellar una página se comprueba que todos sus batches estén sellados y sean 
 - Un timestamp inválido permanece desconocido. La interpretación inicial se crea una vez por variante; reenvíos y reintentos no generan versiones adicionales ni sustituyen correcciones posteriores. Variantes distintas conservan interpretaciones separadas.
 - Los items en cuarentena dejan el batch `blocked` y explican el motivo, mientras las interpretaciones disponibles quedan guardadas. Los fallos técnicos reprograman a un minuto; una caída antes de registrar el fallo se recupera mediante el lease.
 - El estado de procesamiento del batch acredita interpretación de la evidencia recibida, no evaluación de desviaciones, resolución de incidencias ni emisión de informes.
+- Una corrección operativa conserva autor, motivo e interpretación anterior; puede rectificar valor, unidad o instante observado, declarar calidad disputada o excluir una variante del cálculo. La exclusión no borra evidencia ni prolonga la cobertura de otra lectura más allá de su caducidad; puede revocarse mediante otra revisión. Las variantes no excluidas de una identidad contradictoria mantienen la disputa.
+- La equivalencia entre identidades exige evidencia explícita y selección atribuida del reporte representativo. No concede calidad de medición ni crea una lectura nueva. Su revocación conserva la decisión anterior y restaura la evaluación independiente que corresponda. Una variante recibida después de revisar la equivalencia requiere revisar de nuevo esa decisión antes de seguir aplicándola.
+- Cada recálculo fija las revisiones de interpretación y resolución utilizadas, incluida la evidencia que justifica exclusiones. Una rectificación puede retirar o volver a detectar un hecho, sin borrar cálculos anteriores ni actuaciones humanas.
 
 ### 5.3 Planes, lotes y aplicación de consignas — I3
 
