@@ -55,13 +55,15 @@ pub async fn update(
     Valid(input): Valid<super::plan_versions::UpdateVersion>,
 ) -> laravel::Result<Json<Value>> {
     let expected_edit = input.expected_edit_revision;
-    plans::edit(
+    let expected_editable = input.expected_editable;
+    plans::edit_checked(
         plan.id,
         input.expected_revision,
         token.actor_id,
         expected_edit,
         &input.publication(),
         true,
+        expected_editable,
     )
     .await
     .map(Json)

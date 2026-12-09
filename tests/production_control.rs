@@ -862,6 +862,248 @@ async fn an_older_transferred_portion_takes_over_an_occupied_destination(app: Ap
     Ok(())
 }
 
+async fn movement_patch(app: &Application, s: &Setup, moved: &Value) -> Value {
+    let response = app
+        .get(format!("/api/movements/{}", moved["operation_id"]))
+        .token(&s.token)
+        .await;
+    response.assert_ok();
+    let current = response.json();
+    json!({"command_id":str::uuid(),"expected_revision":current["data"]["revision"],
+        "expected_route_revision":current["route_revision"],"reason":"Correct recorded movement"})
+}
+
+#[laravel::test]
+async fn partial_movement_edits_keep_omitted_values_and_replay_before_resolving_current_state(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let moved = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    let path = format!("/api/movements/{}", moved["operation_id"]);
+    app.get(format!("{path}/revisions?limit=1"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.revision", 0)
+        .assert_json_path("data.0.receipt", moved.clone())
+        .assert_json_path("next_before", Value::Null);
+    let mut input = movement_patch(&app, &s, &moved).await;
+    input["quantity"] = json!("4");
+    let first = app.patch(&path).token(&s.token).json(input.clone()).await;
+    first.assert_ok().assert_json_path("revision", 1);
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.quantity", "4")
+        .assert_json_path("data.destination_id", s.other)
+        .assert_json_path("data.occurred_on", "2026-12-08")
+        .assert_json_path("data.lot_created_on", "2026-11-20")
+        .assert_json_path("data.input_portion_id", lot["portion_id"].clone());
+    let mut next = movement_patch(&app, &s, &moved).await;
+    next["destination_id"] = json!(s.terminal);
+    app.patch(&path).token(&s.token).json(next).await.assert_ok();
+    app.patch(&path)
+        .token(&s.token)
+        .json(input.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(first.json());
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.quantity", "4")
+        .assert_json_path("data.destination_id", s.terminal)
+        .assert_json_path("data.revision", 2);
+    input["destination_id"] = Value::Null;
+    app.patch(&path).token(&s.token).json(input).await.assert_status(409);
+    app.get(format!("{path}/revisions?limit=1&before=1"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.quantity", "6")
+        .assert_json_path("data.0.actor_id", s.actor)
+        .assert_json_path("data.0.receipt", moved);
+    app.get(format!("/api/lots/{}", lot["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("unfinished_quantity", "6");
+    app.assert_database_count("movement_revisions", 2).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn partial_cancellation_normalizes_fields_restores_stock_and_requires_explicit_reactivation(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    receive(&app, &s, s.chamber, "2026-12-07", "5").await;
+    let moved = move_to(&app, &s, &lot["portion_id"], s.terminal, "10").await;
+    apply(&app, &s).await;
+    let path = format!("/api/movements/{}", moved["operation_id"]);
+    let mut input = movement_patch(&app, &s, &moved).await;
+    input["status"] = json!("cancelled");
+    input["destination_id"] = json!(s.terminal);
+    input["quantity"] = json!("10");
+    let cancelled = app.patch(&path).token(&s.token).json(input.clone()).await;
+    cancelled.assert_ok().assert_json_path("status", "cancelled");
+    let effective = app.get(&path).token(&s.token).await;
+    effective
+        .assert_ok()
+        .assert_json_path("data.destination_id", Value::Null)
+        .assert_json_path("data.quantity", Value::Null)
+        .assert_json_path("data.occurred_on", "2026-12-08")
+        .assert_json_count_at("data.outputs", 1)
+        .assert_json_path("data.outputs.0.branch", "restored")
+        .assert_json_path("data.outputs.0.quantity", "10")
+        .assert_json_path("data.outputs.0.chamber_id", s.chamber);
+    assert_eq!(
+        current(&app, &s, s.chamber).await["state"]["reference_lot_id"],
+        lot["lot_id"]
+    );
+    assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "automatic");
+    app.get(format!("/api/lots/{}", lot["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("finished", false)
+        .assert_json_path("unfinished_quantity", "10");
+    let mut reactivate = movement_patch(&app, &s, &moved).await;
+    reactivate["status"] = json!("corrected");
+    app.patch(&path)
+        .token(&s.token)
+        .json(reactivate.clone())
+        .await
+        .assert_status(422);
+    reactivate["destination_id"] = json!(s.other);
+    reactivate["quantity"] = json!("3");
+    app.patch(&path).token(&s.token).json(reactivate).await.assert_ok();
+    app.patch(&path)
+        .token(&s.token)
+        .json(input)
+        .await
+        .assert_ok()
+        .assert_exact_json(cancelled.json());
+    app.assert_database_count("movement_revisions", 2).await;
+    app.get(format!("{path}/revisions?limit=1&before=1"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.destination_id", s.terminal)
+        .assert_json_path("data.0.receipt", moved);
+    Ok(())
+}
+
+#[laravel::test]
+async fn partial_movement_edits_validate_permissions_fields_and_both_revision_tokens(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let moved = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    let path = format!("/api/movements/{}", moved["operation_id"]);
+    let mut input = movement_patch(&app, &s, &moved).await;
+    input["quantity"] = json!("4");
+    let (_, read) = api_tokens::issue(s.actor, "Read", false, false, false, 365).await?;
+    app.get(&path).await.assert_status(401);
+    app.get(&path).token(&read).await.assert_ok();
+    app.get("/api/movements/9223372036854775807")
+        .token(&read)
+        .await
+        .assert_status(404);
+    app.patch(&path).json(input.clone()).await.assert_status(401);
+    app.patch(&path)
+        .token(&read)
+        .json(input.clone())
+        .await
+        .assert_status(403);
+    for (field, value) in [
+        ("quantity", Value::Null),
+        ("quantity", json!("2.5")),
+        ("destination_id", Value::Null),
+        ("occurred_on", Value::Null),
+        ("occurred_on", json!("2026-12-09")),
+        ("actor_id", json!(s.actor)),
+        ("status", json!("finished")),
+    ] {
+        let mut bad = input.clone();
+        bad[field] = value;
+        app.patch(&path).token(&s.token).json(bad).await.assert_status(422);
+    }
+    let mut empty = input.clone();
+    empty.as_object_mut().unwrap().remove("quantity");
+    app.patch(&path).token(&s.token).json(empty).await.assert_status(422);
+    let mut stale = input.clone();
+    stale["expected_revision"] = json!(1);
+    app.patch(&path).token(&s.token).json(stale).await.assert_status(409);
+    let mut missing = input.clone();
+    missing.as_object_mut().unwrap().remove("expected_route_revision");
+    app.patch(&path).token(&s.token).json(missing).await.assert_status(422);
+    move_to(&app, &s, &moved["remainder_portion_id"], s.terminal, "4").await;
+    app.patch(&path).token(&s.token).json(input).await.assert_status(409);
+    app.assert_database_count("movement_revisions", 0).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn partial_ancestor_edits_replay_descendants_atomically_and_preserve_provenance(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let moved = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
+    let child = move_to(&app, &s, &moved["moved_portion_id"], s.terminal, "4").await;
+    let path = format!("/api/movements/{}", moved["operation_id"]);
+    let before = route(&app, &s, &lot).await;
+    let mut input = movement_patch(&app, &s, &moved).await;
+    input["quantity"] = json!("3");
+    app.patch(&path)
+        .token(&s.token)
+        .json(input.clone())
+        .await
+        .assert_status(422);
+    assert_eq!(route(&app, &s, &lot).await, before);
+    app.assert_database_count("movement_revisions", 0).await;
+    input["descendants"] = json!([descendant(&child, Some(s.terminal), Some("2"), Value::Null)]);
+    let edited = app.patch(&path).token(&s.token).json(input).await;
+    edited.assert_ok().assert_json_count_at("replayed_movements", 2);
+    let receipt = edited.json();
+    app.get(format!("/api/movements/{}", child["operation_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.quantity", "2")
+        .assert_json_path("data.revision", 1)
+        .assert_json_path("data.input_portion_id", receipt["branches"]["moved"].clone());
+    let lot_id = lot["lot_id"].as_i64().unwrap();
+    assert_eq!(
+        db::query!(
+            "SELECT sum(quantity)::text FROM effective_portion_stays WHERE lot_id = {lot_id} AND ends_on IS NULL"
+        )
+        .scalar::<String>()
+        .await?
+        .as_deref(),
+        Some("10")
+    );
+    app.get(format!("/api/lots/{lot_id}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("unfinished_quantity", "8")
+        .assert_json_path("data.created_on", "2026-11-20");
+    app.get(format!("/api/movements/{}/revisions?before=1", child["operation_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.receipt", child);
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
 fn correction(revision: i32, destination: Option<i64>, quantity: Option<&str>) -> Value {
     json!({"command_id":str::uuid(),"expected_revision":revision,"reason":"Correct the recorded movement",
         "status":if destination.is_some(){"corrected"}else{"cancelled"},"destination_id":destination,
@@ -1150,6 +1392,14 @@ async fn cancelling_a_mistaken_finalization_restores_quantity_and_current_refere
         .await
         .assert_ok()
         .assert_json_path("data.0.status", "cancelled")
+        .assert_json_path("next_before", 1);
+    app.get(format!("{path}?limit=1&before=1"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.revision", 0)
+        .assert_json_path("data.0.quantity", "10")
+        .assert_json_path("data.0.receipt", moved)
         .assert_json_path("next_before", Value::Null);
     Ok(())
 }

@@ -23,3 +23,8 @@ pub async fn index(
     }
     Ok(Json(sources.paginate(filters.per_page).await?))
 }
+
+pub async fn show(Authenticated(token): Authenticated<ApiToken>, source: Source) -> laravel::Result<Json<Source>> {
+    token.authorize(CataloguePolicy::read, ()).await?;
+    Ok(Json(source))
+}

@@ -305,10 +305,39 @@ pub async fn history(id: i64, before: Option<i32>, limit: u32) -> laravel::Resul
 }
 
 pub async fn actions(id: i64, before: Option<i64>, limit: u32) -> laravel::Result<Value> {
+    action_rows(id, None, before, limit, false).await
+}
+
+pub async fn current_actions(id: i64, action: Option<Uuid>, before: Option<i64>, limit: u32) -> laravel::Result<Value> {
+    action_rows(id, action, before, limit, true).await
+}
+
+pub async fn action_history(id: i64, action: Uuid, before: Option<i64>, limit: u32) -> laravel::Result<Value> {
+    action_rows(id, Some(action), before, limit, false).await
+}
+
+async fn action_rows(
+    id: i64,
+    action: Option<Uuid>,
+    before: Option<i64>,
+    limit: u32,
+    current: bool,
+) -> laravel::Result<Value> {
     show(id).await?;
+    if let Some(action) = action {
+        db::query!(
+            "SELECT id FROM incident_action_revisions WHERE incident_id = {id} AND action_id = {action} LIMIT 1"
+        )
+        .scalar::<i64>()
+        .await?
+        .or_abort(404)?;
+    }
     let take = i64::from(limit) + 1;
     let mut rows = db::query!("SELECT to_jsonb(r) || jsonb_build_object('actor_name',a.label) FROM incident_action_revisions r JOIN actors a ON a.id = r.actor_id
-        WHERE incident_id = {id} AND ({before}::bigint IS NULL OR r.id < {before}) ORDER BY r.id DESC LIMIT {take}").select_as::<Value>().await?;
+        WHERE r.incident_id = {id} AND ({action}::uuid IS NULL OR r.action_id = {action})
+        AND (NOT {current} OR NOT EXISTS (SELECT 1 FROM incident_action_revisions newer
+            WHERE newer.incident_id = r.incident_id AND newer.action_id = r.action_id AND newer.revision > r.revision))
+        AND ({before}::bigint IS NULL OR r.id < {before}) ORDER BY r.id DESC LIMIT {take}").select_as::<Value>().await?;
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     let next = more.then(|| rows.last().and_then(|row| row["id"].as_i64())).flatten();

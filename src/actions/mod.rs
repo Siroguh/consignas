@@ -1,6 +1,7 @@
 pub mod api_tokens;
 pub mod chamber_control;
 pub mod chamber_plans;
+pub mod chambers;
 pub mod deviation_context;
 pub mod deviation_episodes;
 pub mod deviation_processing;

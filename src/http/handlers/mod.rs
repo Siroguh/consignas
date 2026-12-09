@@ -1,4 +1,6 @@
 pub mod capture_events;
+pub mod chamber_archives;
+pub mod chamber_changes;
 pub mod chamber_plan_previews;
 pub mod chamber_plan_revision_assignments;
 pub mod chamber_plan_revisions;
@@ -24,6 +26,7 @@ pub mod lots;
 pub mod manual_setpoint_withdrawals;
 pub mod manual_setpoints;
 pub mod movement_revisions;
+pub mod movements;
 pub mod observation_versions;
 pub mod plan_edits;
 pub mod plan_versions;

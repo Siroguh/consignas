@@ -492,3 +492,104 @@ async fn completed_lots_keep_correctable_profiles_and_revision_evidence_is_immut
     app.assert_database_count("lot_revisions", 1).await;
     Ok(())
 }
+
+#[laravel::test]
+async fn partial_lot_edits_preserve_omitted_fields_and_replay_the_original_payload_after_later_edits(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, "2026-12-01").await;
+    move_to(&app, &s, &lot["portion_id"], s.other, "4").await;
+    let applied = manual(&app, &s, s.chamber).await;
+    let path = format!("/api/lots/{}", lot["lot_id"]);
+    let mut rename = body(&app, &s, &lot, "2026-12-01").await;
+    rename.as_object_mut().unwrap().remove("created_on");
+    let first = app.patch(&path).token(&s.token).json(rename.clone()).await;
+    first.assert_ok().assert_json_path("data.created_on", "2026-12-01");
+    assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "manual");
+
+    let mut origin = body(&app, &s, &lot, "2026-11-20").await;
+    origin.as_object_mut().unwrap().remove("code");
+    app.patch(&path)
+        .token(&s.token)
+        .json(origin)
+        .await
+        .assert_ok()
+        .assert_json_path("data.code", "CORRECTED")
+        .assert_json_path("data.revision", 2);
+    app.patch(&path)
+        .token(&s.token)
+        .json(rename.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(first.json());
+    let latest = app.get(&path).token(&s.token).await;
+    latest.assert_ok().assert_json_path("data.created_on", "2026-11-20");
+    assert_eq!(latest.json()["route_revision"], json!(4));
+    for chamber in [s.chamber, s.other] {
+        let state = current(&app, &s, chamber).await;
+        assert_eq!(state["state"]["mode"], "automatic");
+        assert_eq!(state["state"]["applied"]["temperature_min"], "20");
+    }
+    app.assert_database_has(
+        "manual_setpoint_endings",
+        json!({
+            "manual_id":applied["state"]["active_manual_id"],"cause":"stage_changed"
+        }),
+    )
+    .await;
+    rename["created_on"] = json!("2026-12-01");
+    app.patch(&path).token(&s.token).json(rename).await.assert_status(409);
+    app.assert_database_count("lot_revisions", 2).await;
+    app.assert_database_count("lot_portions", 3).await;
+    app.get(format!("{path}/revisions/0"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("code", "ORIGINAL")
+        .assert_json_path("created_on", "2026-12-01");
+    Ok(())
+}
+
+#[laravel::test]
+async fn partial_lot_edits_enforce_permissions_presence_and_both_revision_tokens(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, "2026-12-01").await;
+    let path = format!("/api/lots/{}", lot["lot_id"]);
+    let mut input = body(&app, &s, &lot, "2026-12-01").await;
+    input.as_object_mut().unwrap().remove("created_on");
+    let (_, read) = api_tokens::issue(s.actor, "Read", false, false, false, 365).await?;
+    app.patch(&path).json(input.clone()).await.assert_status(401);
+    app.patch(&path)
+        .token(&read)
+        .json(input.clone())
+        .await
+        .assert_status(403);
+    for (field, value) in [
+        ("code", Value::Null),
+        ("created_on", Value::Null),
+        ("created_on", json!("2026-12-06")),
+        ("quantity", json!("20")),
+        ("actor_id", json!(s.actor)),
+    ] {
+        let mut bad = input.clone();
+        bad[field] = value;
+        app.patch(&path).token(&s.token).json(bad).await.assert_status(422);
+    }
+    let mut empty = input.clone();
+    empty.as_object_mut().unwrap().remove("code");
+    app.patch(&path).token(&s.token).json(empty).await.assert_status(422);
+    let mut stale_lot = input.clone();
+    stale_lot["expected_revision"] = json!(1);
+    app.patch(&path)
+        .token(&s.token)
+        .json(stale_lot)
+        .await
+        .assert_status(409);
+    move_to(&app, &s, &lot["portion_id"], s.other, "4").await;
+    app.patch(&path).token(&s.token).json(input).await.assert_status(409);
+    app.assert_database_count("lot_revisions", 0).await;
+    Ok(())
+}

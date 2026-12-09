@@ -58,6 +58,8 @@ pub struct StoreVersion {
     command_id: Uuid,
     #[validate(min_value(0), max_value(2147483646))]
     expected_revision: i32,
+    #[validate(min_value(0), max_value(2147483646))]
+    expected_edit_revision: Option<i32>,
     #[validate(required, max_length(255))]
     title: String,
     #[validate(required, max_length(4096))]
@@ -71,7 +73,7 @@ pub async fn store(
     plan: Plan,
     Valid(input): Valid<StoreVersion>,
 ) -> laravel::Result<Json<Value>> {
-    let id = plans::publish(
+    let id = plans::publish_checked(
         plan.id,
         token.actor_id,
         &Publication {
@@ -81,6 +83,7 @@ pub async fn store(
             reason: input.reason,
             steps: input.steps,
         },
+        input.expected_edit_revision,
     )
     .await?;
     plans::snapshot(plan.id, id).await.map(Json)
@@ -95,6 +98,7 @@ pub struct UpdateVersion {
     pub expected_revision: i32,
     #[validate(min_value(0), max_value(2147483646))]
     pub expected_edit_revision: i32,
+    pub expected_editable: Option<bool>,
     #[validate(required, max_length(255))]
     pub title: String,
     #[validate(required, max_length(4096))]
@@ -121,13 +125,15 @@ pub async fn update(
     Valid(input): Valid<UpdateVersion>,
 ) -> laravel::Result<Json<Value>> {
     let expected_edit = input.expected_edit_revision;
-    plans::edit(
+    let expected_editable = input.expected_editable;
+    plans::edit_checked(
         plan,
         revision,
         token.actor_id,
         expected_edit,
         &input.publication(),
         false,
+        expected_editable,
     )
     .await
     .map(Json)

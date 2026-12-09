@@ -33,8 +33,12 @@ pub async fn show(
         .filter(crate::models::Plan::chamber_id.eq(chamber.id))
         .first()
         .await?;
-    let version = if let (Some(plan), Some(version)) = (&plan, assignment.plan_version_id) {
-        Some(crate::actions::plans::snapshot(plan.id, version).await?)
+    let version = if let Some(version) = assignment.plan_version_id {
+        let owner = laravel::db::query!("SELECT plan_id FROM plan_versions WHERE id={version}")
+            .scalar::<i64>()
+            .await?
+            .or_abort(404)?;
+        Some(crate::actions::plans::snapshot(owner, version).await?)
     } else {
         None
     };
@@ -49,7 +53,11 @@ pub async fn show(
 pub struct StorePlan {
     command_id: laravel::str::Uuid,
     #[validate(min_value(1))]
-    source_plan_id: i64,
+    source_plan_id: Option<i64>,
+    #[validate(max_length(255))]
+    title: Option<String>,
+    #[validate(min_items(1), max_items(1000))]
+    steps: Option<Vec<crate::actions::plans::Step>>,
     #[validate(required, max_length(4096))]
     reason: String,
 }
@@ -59,15 +67,29 @@ pub async fn store(
     chamber: Chamber,
     Valid(input): Valid<StorePlan>,
 ) -> laravel::Result<Json<Value>> {
-    crate::actions::plans::copy_to_chamber(
-        chamber.id,
-        input.source_plan_id,
-        token.actor_id,
-        input.command_id,
-        &input.reason,
-    )
-    .await
-    .map(Json)
+    match (input.source_plan_id, input.title, input.steps) {
+        (Some(source), None, None) => {
+            crate::actions::plans::copy_to_chamber(chamber.id, source, token.actor_id, input.command_id, &input.reason)
+                .await
+                .map(Json)
+        }
+        (None, Some(title), Some(steps)) => crate::actions::plans::create_for_chamber(
+            chamber.id,
+            token.actor_id,
+            &crate::actions::plans::Publication {
+                command_id: input.command_id,
+                expected_revision: 0,
+                title,
+                reason: input.reason,
+                steps,
+            },
+        )
+        .await
+        .map(Json),
+        _ => {
+            laravel::validation::invalid!(source_plan_id => "Choose either a source plan or a complete new definition (title and steps).")
+        }
+    }
 }
 
 pub(super) async fn resolved(chamber: i64, revision: Option<i32>, on: Date) -> laravel::Result<Value> {

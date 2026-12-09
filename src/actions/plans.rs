@@ -2,6 +2,7 @@ use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -116,8 +117,23 @@ async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) 
 }
 
 pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Result<i64> {
+    publish_checked(plan, actor, input, None).await
+}
+
+pub async fn publish_checked(
+    plan: i64,
+    actor: i64,
+    input: &Publication,
+    expected_edit_revision: Option<i32>,
+) -> laravel::Result<i64> {
     validate(input)?;
-    let payload = json!({"actor_id": actor, "publication": input});
+    if expected_edit_revision.is_some_and(|revision| revision < 0) {
+        return Err(laravel::abort(422));
+    }
+    let mut payload = json!({"actor_id": actor, "publication": input});
+    if let Some(revision) = expected_edit_revision {
+        payload["expected_edit_revision"] = json!(revision);
+    }
     db::transaction(async |_| {
         let chamber = lock_chamber(plan).await?;
         let archived = db::query!("SELECT archived_at IS NOT NULL FROM plans WHERE id = {plan} FOR UPDATE")
@@ -139,16 +155,17 @@ pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Res
             return Err(laravel::abort(409));
         }
         let previous =
-            db::query!("SELECT id, revision FROM plan_versions WHERE plan_id = {plan} ORDER BY revision DESC LIMIT 1")
+            db::query!("SELECT id, revision, edit_revision FROM plan_versions WHERE plan_id = {plan} ORDER BY revision DESC LIMIT 1")
                 .select_one_as::<Previous>()
                 .await?;
-        if previous.as_ref().map_or(0, |row| row.revision) != input.expected_revision {
+        if previous.as_ref().map_or(0, |row| row.revision) != input.expected_revision
+            || previous.as_ref().map_or(0, |row| row.edit_revision) != expected_edit_revision.unwrap_or(0) {
             return Err(laravel::abort(409));
         }
         let previous_id = previous.map(|row| row.id);
         let revision = input.expected_revision + 1;
         let step_count = input.steps.len() as i32;
-        let now = laravel::now();
+        let now = Timestamp::from_microsecond(laravel::now().timestamp().as_microsecond())?;
         let id = db::query!(
             "INSERT INTO plan_versions(plan_id, revision, previous_id, command_id, command_payload,
                 actor_id, recorded_at, reason, title, temperature_unit, humidity_unit, step_count)
@@ -163,7 +180,7 @@ pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Res
             .update()
             .await?;
         if let Some(chamber) = chamber {
-            super::chamber_plans::activate(chamber, id, actor, input.command_id, &input.reason).await?;
+            super::chamber_plans::activate(chamber, id, actor, input.command_id, &input.reason, now).await?;
         }
         Ok(id)
     })
@@ -201,7 +218,11 @@ pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
             'previous_id', v.previous_id, 'command_id', v.command_id, 'actor_id', v.actor_id,
             'recorded_at', v.recorded_at, 'published_at', v.published_at, 'reason', v.reason, 'title', v.title,
             'temperature_unit', v.temperature_unit, 'humidity_unit', v.humidity_unit,
-            'edit_revision', v.edit_revision, 'used_at', v.used_at, 'editable', v.used_at IS NULL,
+            'edit_revision', v.edit_revision, 'used_at', v.used_at, 'editable',
+                v.used_at IS NULL AND p.archived_at IS NULL
+                AND NOT EXISTS(SELECT 1 FROM plan_versions newer WHERE newer.plan_id=v.plan_id AND newer.revision>v.revision)
+                AND NOT EXISTS(SELECT 1 FROM chamber_plan_intervals i JOIN chamber_plan_revisions r ON r.id=i.revision_id
+                    WHERE i.plan_version_id=v.id AND p.chamber_id IS DISTINCT FROM r.chamber_id),
             'steps', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'position', s.position, 'name', s.name,
                 'duration_days', s.duration_days, 'end_condition', s.end_condition,
                 'temperature_min', s.temperature_min::text, 'temperature_max', s.temperature_max::text,
@@ -211,7 +232,8 @@ pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
                     'duration_hours', r.duration_hours::text, 'window_hours', r.window_hours::text) ORDER BY r.position)
                     FROM plan_deviation_rules r WHERE r.step_id = s.id)) ORDER BY s.position)
                 FROM plan_steps s WHERE s.version_id = v.id))
-         FROM plan_versions v WHERE v.id = {id} AND v.plan_id = {plan} AND v.published_at IS NOT NULL"
+         FROM plan_versions v JOIN plans p ON p.id=v.plan_id
+         WHERE v.id = {id} AND v.plan_id = {plan} AND v.published_at IS NOT NULL"
     ).scalar::<Value>().await?.or_abort(404)
 }
 
@@ -251,19 +273,59 @@ pub async fn copy_to_chamber(
     reason: &str,
 ) -> laravel::Result<Value> {
     let payload = json!({"actor_id":actor,"source_plan_id":source,"chamber_id":chamber,"reason":reason});
+    create_owned(chamber, actor, command, reason, &payload, Some(source), None).await
+}
+
+pub async fn create_for_chamber(chamber: i64, actor: i64, input: &Publication) -> laravel::Result<Value> {
+    validate(input)?;
+    if input.expected_revision != 0 {
+        return Err(laravel::abort(422));
+    }
+    let payload = json!({"actor_id":actor,"chamber_id":chamber,"publication":input});
+    create_owned(
+        chamber,
+        actor,
+        input.command_id,
+        &input.reason,
+        &payload,
+        None,
+        Some(input),
+    )
+    .await
+}
+
+async fn create_owned(
+    chamber: i64,
+    actor: i64,
+    command: Uuid,
+    reason: &str,
+    payload: &Value,
+    source: Option<i64>,
+    definition: Option<&Publication>,
+) -> laravel::Result<Value> {
     db::transaction(async |_| {
         super::chamber_control::lock(chamber).await?;
         if let Some(stored)=db::query!("SELECT e.command_payload,e.receipt FROM plan_edits e JOIN plans p ON p.id=e.plan_id WHERE p.chamber_id={chamber} AND e.command_id={command}").select_one_as::<EditReceipt>().await? {
-            if stored.command_payload!=payload { return Err(laravel::abort(409)); }
+            if &stored.command_payload!=payload { return Err(laravel::abort(409)); }
             return Ok(stored.receipt);
         }
         let room = crate::models::Chamber::find_or_fail(chamber).await?;
         if room.kind != "chamber" || room.archived_at.is_some() { invalid!(chamber => "Choose an active production chamber."); }
-        let source_version = db::query!("SELECT id FROM plan_versions WHERE plan_id={source} AND published_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar::<i64>().await?.or_abort(422)?;
-        let definition = snapshot(source, source_version).await?;
-        let plan = register_owned(actor, &Registration { command_id: command, code: room.code, name: room.name, reason: reason.into() }, Some(chamber)).await?;
-        let version = publish(plan.id, actor, &Publication { command_id: command, expected_revision: 0,
-            title: "Versión 1".into(), reason: reason.into(), steps: steps_from_snapshot(&definition)? }).await?;
+        if db::query!("SELECT EXISTS(SELECT 1 FROM plans WHERE chamber_id={chamber})").scalar::<bool>().await?.unwrap_or(false) {
+            return Err(laravel::abort(409));
+        }
+        let publication = if let Some(source) = source {
+            let source_version = db::query!("SELECT v.id FROM plan_versions v JOIN plans p ON p.id=v.plan_id
+                WHERE v.plan_id={source} AND v.published_at IS NOT NULL AND p.archived_at IS NULL ORDER BY v.revision DESC LIMIT 1")
+                .scalar::<i64>().await?.or_abort(422)?;
+            let snapshot = snapshot(source, source_version).await?;
+            Publication { command_id: command, expected_revision: 0, title: "Versión 1".into(),
+                reason: reason.into(), steps: steps_from_snapshot(&snapshot)? }
+        } else {
+            definition.cloned().or_abort(422)?
+        };
+        let plan = register_owned(actor, &Registration { command_id: command, code: format!("chamber:{chamber}"), name: room.name, reason: reason.into() }, Some(chamber)).await?;
+        let version = publish(plan.id, actor, &publication).await?;
         let receipt=snapshot(plan.id, version).await?;
         let now=laravel::now();
         db::query!("INSERT INTO plan_edits(plan_id,version_id,command_id,command_payload,actor_id,recorded_at,reason,before_content,receipt)
@@ -280,8 +342,23 @@ pub async fn edit(
     input: &Publication,
     replace_used: bool,
 ) -> laravel::Result<Value> {
+    edit_checked(plan, revision, actor, expected_edit, input, replace_used, None).await
+}
+
+pub async fn edit_checked(
+    plan: i64,
+    revision: i32,
+    actor: i64,
+    expected_edit: i32,
+    input: &Publication,
+    replace_used: bool,
+    expected_editable: Option<bool>,
+) -> laravel::Result<Value> {
     validate(input)?;
-    let payload = json!({"actor_id":actor,"revision":revision,"expected_edit_revision":expected_edit,"input":input,"replace_used":replace_used});
+    let mut payload = json!({"actor_id":actor,"revision":revision,"expected_edit_revision":expected_edit,"input":input,"replace_used":replace_used});
+    if let Some(editable) = expected_editable {
+        payload["expected_editable"] = json!(editable);
+    }
     db::transaction(async |_| {
         lock_chamber(plan).await?;
         let archived = db::query!("SELECT archived_at IS NOT NULL FROM plans WHERE id={plan} FOR UPDATE").scalar::<bool>().await?.or_abort(404)?;
@@ -292,12 +369,13 @@ pub async fn edit(
         let version = db::query!("SELECT id FROM plan_versions WHERE plan_id={plan} AND revision={revision} AND published_at IS NOT NULL FOR UPDATE").scalar::<i64>().await?.or_abort(404)?;
         let before = snapshot(plan, version).await?;
         let current = db::query!("SELECT max(revision) FROM plan_versions WHERE plan_id={plan}").scalar::<i32>().await?.or_abort(404)?;
-        if archived || before["edit_revision"].as_i64() != Some(i64::from(expected_edit)) || input.expected_revision != current || revision != current {
+        if archived || before["edit_revision"].as_i64() != Some(i64::from(expected_edit)) || input.expected_revision != current || revision != current
+            || expected_editable.is_some_and(|editable| before["editable"].as_bool() != Some(editable)) {
             return Err(laravel::abort(409));
         }
-        let version = if !before["used_at"].is_null() {
+        let version = if before["editable"] != true {
             if !replace_used { return Err(laravel::abort(409)); }
-            publish(plan, actor, input).await?
+            publish_checked(plan, actor, input, Some(expected_edit)).await?
         } else {
             db::query!("UPDATE plan_versions SET editing=true WHERE id={version}").update().await?;
             db::query!("DELETE FROM plan_deviation_rules WHERE version_id={version}").delete().await?;
@@ -426,6 +504,7 @@ fn decimal(value: &str, field: &str) -> laravel::Result<Decimal> {
 struct Previous {
     id: i64,
     revision: i32,
+    edit_revision: i32,
 }
 
 #[derive(db::FromRow)]

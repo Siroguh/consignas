@@ -47,6 +47,9 @@ pub fn resources(route: &mut Router) {
     route.get("/chambers/{chamber}/deviation-runs", deviation_runs::index);
     route.get("/lots", lots::index);
     route.get("/lots/{lot}", lots::show);
+    route
+        .patch("/lots/{lot}", lots::update)
+        .middleware(LimitBody::megabytes(1));
     route.get("/lots/{lot}/portions", lot_portions::index);
     route.get("/lots/{lot}/trace", lot_trace::show);
     route.get("/lots/{lot}/route", lot_routes::show);
@@ -79,6 +82,10 @@ pub fn resources(route: &mut Router) {
         .patch("/incidents/{incident}/actions/{action}", incident_actions::update)
         .middleware(LimitBody::megabytes(1));
     route.get("/movements/{movement}/revisions", movement_revisions::index);
+    route.get("/movements/{movement}", crate::http::handlers::movements::show);
+    route
+        .patch("/movements/{movement}", crate::http::handlers::movements::update)
+        .middleware(LimitBody::megabytes(1));
     route
         .post("/movements/{movement}/revisions", movement_revisions::store)
         .middleware(LimitBody::megabytes(1));
@@ -115,6 +122,28 @@ pub fn resources(route: &mut Router) {
         .middleware(LimitBody::megabytes(1));
     route.get("/chambers", chambers::index);
     route.get("/chambers/{chamber}", chambers::show);
+    route
+        .post("/chambers", chambers::store)
+        .middleware(LimitBody::megabytes(1));
+    route
+        .patch("/chambers/{chamber}", chambers::update)
+        .middleware(LimitBody::megabytes(1));
+    route.get(
+        "/chambers/{chamber}/changes",
+        crate::http::handlers::chamber_changes::index,
+    );
+    route
+        .post(
+            "/chambers/{chamber}/archive",
+            crate::http::handlers::chamber_archives::store,
+        )
+        .middleware(LimitBody::megabytes(1));
+    route
+        .delete(
+            "/chambers/{chamber}/archive",
+            crate::http::handlers::chamber_archives::destroy,
+        )
+        .middleware(LimitBody::megabytes(1));
     route.get("/chambers/{chamber}/sensors", chamber_sensors::index);
     route.get("/chambers/{chamber}/plan", chamber_plans::show);
     route
@@ -174,6 +203,7 @@ pub fn resources(route: &mut Router) {
     route.get("/sensors/{sensor}/deviations", sensor_deviations::show);
     route.get("/sensors/{sensor}/processing", sensor_processing::show);
     route.get("/sources", sources::index);
+    route.get("/sources/{source}", sources::show);
     route.get("/sources/{source}/processing", source_processing::show);
     route.get("/sensors/{sensor}", sensors::show);
     route.get("/sensors/{sensor}/mappings", sensor_mapping_revisions::index);

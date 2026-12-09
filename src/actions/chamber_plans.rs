@@ -33,9 +33,6 @@ pub async fn publish(chamber: i64, actor: i64, input: &Revision) -> laravel::Res
         if kind == "terminal" {
             invalid!(chamber => "A terminal destination cannot apply a chamber plan.");
         }
-        if db::query!("SELECT EXISTS(SELECT 1 FROM plans WHERE chamber_id={chamber})").scalar::<bool>().await?.unwrap_or(false) {
-            invalid!(chamber => "This chamber has its own plan. Modify or publish its version instead of assigning a calendar.");
-        }
         if let Some(stored) = db::query!(
             "SELECT id, command_payload FROM chamber_plan_revisions
              WHERE chamber_id = {chamber} AND command_id = {input.command_id} AND sealed_at IS NOT NULL"
@@ -44,6 +41,9 @@ pub async fn publish(chamber: i64, actor: i64, input: &Revision) -> laravel::Res
                 return Err(laravel::abort(409));
             }
             return Ok(stored.id);
+        }
+        if db::query!("SELECT EXISTS(SELECT 1 FROM plans WHERE chamber_id={chamber})").scalar::<bool>().await?.unwrap_or(false) {
+            invalid!(chamber => "This chamber has its own plan. Modify or publish its version instead of assigning a calendar.");
         }
         let previous = db::query!(
             "SELECT id, revision FROM chamber_plan_revisions WHERE chamber_id = {chamber} AND sealed_at IS NOT NULL
@@ -55,10 +55,11 @@ pub async fn publish(chamber: i64, actor: i64, input: &Revision) -> laravel::Res
         let versions: Vec<_> = input.intervals.iter().map(|interval| interval.plan_version_id).collect();
         let unavailable = db::query!(
             "SELECT EXISTS (SELECT 1 FROM jsonb_array_elements_text({versions}::jsonb) i(id)
-             LEFT JOIN plan_versions v ON v.id = i.id::bigint WHERE v.id IS NULL OR v.published_at IS NULL)"
+             LEFT JOIN plan_versions v ON v.id = i.id::bigint LEFT JOIN plans p ON p.id=v.plan_id
+             WHERE v.id IS NULL OR v.published_at IS NULL OR p.chamber_id IS NOT NULL)"
         ).scalar::<bool>().await?.unwrap_or(true);
         if unavailable {
-            invalid!(intervals => "All intervals must reference an existing published plan version.");
+            invalid!(intervals => "All intervals must reference a published template version; chamber-owned versions cannot be assigned.");
         }
         let previous_id = previous.map(|row| row.id);
         let revision = input.expected_revision + 1;
@@ -86,8 +87,14 @@ pub async fn publish(chamber: i64, actor: i64, input: &Revision) -> laravel::Res
     }).await
 }
 
-pub async fn activate(chamber: i64, version: i64, actor: i64, command: Uuid, reason: &str) -> laravel::Result<()> {
-    let now = Timestamp::from_microsecond(laravel::now().timestamp().as_microsecond())?;
+pub async fn activate(
+    chamber: i64,
+    version: i64,
+    actor: i64,
+    command: Uuid,
+    reason: &str,
+    now: Timestamp,
+) -> laravel::Result<()> {
     let on = now.in_tz(super::plan_stages::TIMEZONE)?.date();
     let previous = db::query!("SELECT id,revision FROM chamber_plan_revisions WHERE chamber_id={chamber} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1").select_one_as::<Previous>().await?;
     let revision = previous.as_ref().map_or(1, |p| p.revision + 1);

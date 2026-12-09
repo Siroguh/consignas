@@ -167,7 +167,11 @@ async fn eight_hour_defaults_can_be_replaced_by_explicit_rules_without_changing_
         .token(&token)
         .await
         .assert_ok()
-        .assert_exact_json(original.json());
+        .assert_exact_json({
+            let mut historical = original.json();
+            historical["editable"] = json!(false);
+            historical
+        });
     Ok(())
 }
 
@@ -193,7 +197,11 @@ async fn publication_retries_and_corrections_preserve_predecessors_and_history(
         .json(first.clone())
         .await
         .assert_ok()
-        .assert_exact_json(original.json());
+        .assert_exact_json({
+            let mut historical = original.json();
+            historical["editable"] = json!(false);
+            historical
+        });
     app.post(&path)
         .token(&token)
         .json(publication(1))
@@ -443,6 +451,18 @@ async fn unfinished_publications_cannot_commit_and_archived_plans_reject_new_ver
     db::query!("UPDATE plans SET archived_at = CURRENT_TIMESTAMP WHERE id = {id}")
         .update()
         .await?;
+    app.get(format!("{path}/1"))
+        .token(&token)
+        .await
+        .assert_ok()
+        .assert_json_path("editable", false);
+    let mut edit = publication(1);
+    edit["expected_edit_revision"] = json!(0);
+    app.patch(format!("{path}/1"))
+        .token(&token)
+        .json(edit)
+        .await
+        .assert_status(409);
     app.post(&path)
         .token(&token)
         .json(publication(1))
@@ -453,7 +473,11 @@ async fn unfinished_publications_cannot_commit_and_archived_plans_reject_new_ver
         .json(input)
         .await
         .assert_ok()
-        .assert_exact_json(published.json());
+        .assert_exact_json({
+            let mut archived = published.json();
+            archived["editable"] = json!(false);
+            archived
+        });
     app.get("/api/plans")
         .token(&token)
         .await

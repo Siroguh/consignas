@@ -3,9 +3,11 @@ use laravel::pagination::Paginator;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
+use laravel::validation::Sometimes;
 use serde_json::{Value, json};
 
 use crate::actions::production::{self, Reception};
+use crate::actions::{lot_revisions, movement_replay, movement_revisions::ReferenceChoice};
 use crate::models::{ApiToken, Lot, ProductionPolicy};
 
 #[laravel::query]
@@ -31,7 +33,8 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, lot: Lot) -> la
         WHERE p.lot_id = {lot.id} AND c.kind <> 'terminal' AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id = p.id)")
         .scalar::<String>().await?.or_abort(500)?;
     Ok(Json(
-        json!({"data": lot, "unfinished_quantity": remaining, "finished": remaining == "0"}),
+        json!({"data": lot, "unfinished_quantity": remaining, "finished": remaining == "0",
+            "route_revision": movement_replay::route_revision(lot.id).await?}),
     ))
 }
 
@@ -68,6 +71,47 @@ pub async fn store(
             chamber_id: input.chamber_id,
             occurred_on: input.occurred_on,
             reason: input.reason,
+        },
+    )
+    .await
+    .map(Json)
+}
+
+#[laravel::input]
+#[validate(authorize(ProductionPolicy::write))]
+#[serde(deny_unknown_fields)]
+pub struct UpdateLot {
+    command_id: Uuid,
+    #[validate(min_value(0), max_value(2147483646))]
+    expected_revision: i32,
+    #[validate(min_value(1))]
+    expected_route_revision: i64,
+    #[validate(required, max_length(255))]
+    code: Sometimes<String>,
+    created_on: Sometimes<Date>,
+    #[validate(required, max_length(4096))]
+    reason: String,
+    #[serde(default)]
+    #[validate(max_items(1000))]
+    reference_choices: Vec<ReferenceChoice>,
+}
+
+pub async fn update(
+    Authenticated(token): Authenticated<ApiToken>,
+    lot: Lot,
+    Valid(input): Valid<UpdateLot>,
+) -> laravel::Result<Json<Value>> {
+    lot_revisions::patch(
+        lot.id,
+        token.actor_id,
+        lot_revisions::Patch {
+            command_id: input.command_id,
+            expected_revision: input.expected_revision,
+            expected_route_revision: input.expected_route_revision,
+            code: input.code,
+            created_on: input.created_on,
+            reason: input.reason,
+            reference_choices: input.reference_choices,
         },
     )
     .await

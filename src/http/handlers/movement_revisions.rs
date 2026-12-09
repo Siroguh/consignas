@@ -76,9 +76,18 @@ pub async fn index(
         .await?
         .or_abort(404)?;
     let take = i64::from(filters.limit) + 1;
-    let mut data = db::query!("SELECT to_jsonb(r) || jsonb_build_object('quantity',r.quantity::text,'actor_id',c.actor_id,
-        'recorded_at',c.recorded_at,'reason',c.reason,'receipt',c.receipt) FROM movement_revisions r JOIN production_commands c ON c.id = r.command_id
-        WHERE r.movement_id = {movement} AND ({filters.before}::integer IS NULL OR r.revision < {filters.before})
+    let mut data = db::query!("WITH versions AS (
+        SELECT NULL::bigint AS id,m.id AS movement_id,0 AS revision,NULL::bigint AS previous_id,m.id AS command_id,
+            'corrected'::text AS status,(m.payload->'input'->>'destination_id')::bigint AS destination_id,
+            (m.payload->'input'->>'quantity')::numeric AS quantity,m.occurred_on,x.portion_id AS input_portion_id,
+            NULL::bigint AS root_command_id
+        FROM production_commands m JOIN portion_consumptions x ON x.command_id = m.id
+        WHERE m.id = {movement} AND m.kind = 'move'
+        UNION ALL SELECT id,movement_id,revision,previous_id,command_id,status,destination_id,quantity,
+            occurred_on,input_portion_id,root_command_id FROM movement_revisions WHERE movement_id = {movement}
+    ) SELECT to_jsonb(r) || jsonb_build_object('quantity',r.quantity::text,'actor_id',c.actor_id,
+        'recorded_at',c.recorded_at,'reason',c.reason,'receipt',c.receipt) FROM versions r JOIN production_commands c ON c.id = r.command_id
+        WHERE c.sealed_at IS NOT NULL AND ({filters.before}::integer IS NULL OR r.revision < {filters.before})
         ORDER BY r.revision DESC LIMIT {take}").select_as::<Value>().await?;
     let more = data.len() > filters.limit as usize;
     data.truncate(filters.limit as usize);

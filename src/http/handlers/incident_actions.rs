@@ -1,5 +1,5 @@
 use crate::actions::incidents;
-use crate::http::{commands, handlers::incidents::Filters};
+use crate::http::commands;
 use crate::models::{ApiToken, ProductionPolicy};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -14,13 +14,32 @@ pub struct StoreAction {
     pub description: String,
 }
 
+#[laravel::query]
+pub struct Filters {
+    #[validate(one_of("current", "history"))]
+    pub view: Option<String>,
+    pub action_id: Option<Uuid>,
+    #[validate(min_value(1))]
+    pub before: Option<i64>,
+    #[default = 50]
+    #[validate(min_value(1), max_value(100))]
+    pub limit: u32,
+}
+
 pub async fn index(
     Authenticated(token): Authenticated<ApiToken>,
     Params(id): Params<i64>,
     Query(filters): Query<Filters>,
 ) -> laravel::Result<Json<Value>> {
     token.authorize(ProductionPolicy::read, ()).await?;
-    incidents::actions(id, filters.before, filters.limit).await.map(Json)
+    let rows = if filters.view.as_deref() == Some("current") {
+        incidents::current_actions(id, filters.action_id, filters.before, filters.limit).await?
+    } else if let Some(action) = filters.action_id {
+        incidents::action_history(id, action, filters.before, filters.limit).await?
+    } else {
+        incidents::actions(id, filters.before, filters.limit).await?
+    };
+    Ok(Json(rows))
 }
 
 pub async fn store(

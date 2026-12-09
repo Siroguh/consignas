@@ -271,3 +271,244 @@ async fn incident_api_enforces_permissions_validates_simple_fields_and_rejects_s
     app.assert_database_count("incidents", 1).await;
     Ok(())
 }
+
+#[laravel::test]
+async fn current_actions_paginate_latest_revisions_without_resurrecting_old_text(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let incident = create(&app, &s).await;
+    let path = format!("/api/incidents/{}/actions", incident["id"]);
+    let first = app
+        .post(&path)
+        .token(&s.token)
+        .json(json!({"description":"Primera original"}))
+        .await;
+    first.assert_ok();
+    let first_id = first.json()["action_id"].as_str().unwrap().to_string();
+    let second = app
+        .post(&path)
+        .token(&s.token)
+        .json(json!({"description":"Segunda original"}))
+        .await;
+    second.assert_ok();
+    let second_id = second.json()["action_id"].as_str().unwrap().to_string();
+    for (revision, description) in [(1, "Primera corregida"), (2, "Primera definitiva")] {
+        app.patch(format!("{path}/{first_id}"))
+            .token(&s.token)
+            .header("If-Match", revision.to_string())
+            .json(json!({"description":description}))
+            .await
+            .assert_ok();
+    }
+    app.post(&path)
+        .token(&s.token)
+        .json(json!({"description":"Tercera"}))
+        .await
+        .assert_ok();
+    app.patch(format!("{path}/{second_id}"))
+        .token(&s.token)
+        .json(json!({"description":"Segunda definitiva"}))
+        .await
+        .assert_ok();
+
+    let page = app.get(format!("{path}?view=current&limit=2")).token(&s.token).await;
+    page.assert_ok()
+        .assert_json_count_at("data", 2)
+        .assert_json_path("data.0.description", "Segunda definitiva")
+        .assert_json_path("data.1.description", "Tercera");
+    let cursor = page.json()["next_before"].as_i64().unwrap();
+    let last = app
+        .get(format!("{path}?view=current&limit=2&before={cursor}"))
+        .token(&s.token)
+        .await;
+    last.assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.action_id", first_id.clone())
+        .assert_json_path("data.0.description", "Primera definitiva")
+        .assert_json_path("data.0.revision", 3)
+        .assert_json_path("next_before", Value::Null);
+    let last_id = last.json()["data"][0]["id"].as_i64().unwrap();
+    app.get(format!("{path}?view=current&before={last_id}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+
+    let history = app
+        .get(format!("{path}?action_id={first_id}&limit=1"))
+        .token(&s.token)
+        .await;
+    history
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.revision", 3);
+    let cursor = history.json()["next_before"].as_i64().unwrap();
+    let older = app
+        .get(format!("{path}?view=history&action_id={first_id}&before={cursor}"))
+        .token(&s.token)
+        .await;
+    older
+        .assert_ok()
+        .assert_json_count_at("data", 2)
+        .assert_json_path("data.0.description", "Primera corregida")
+        .assert_json_path("data.1.description", "Primera original")
+        .assert_json_path("data.1.actor_id", s.actor)
+        .assert_json_path("next_before", Value::Null);
+    assert_eq!(history.json()["data"][0]["previous_id"], older.json()["data"][0]["id"]);
+    assert_ne!(
+        history.json()["data"][0]["command_id"],
+        older.json()["data"][0]["command_id"]
+    );
+    app.get(format!("{path}?view=current&action_id={first_id}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.revision", 3);
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 6);
+    app.assert_database_count("incident_revisions", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn action_views_enforce_read_access_and_scope_history_to_its_incident(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let incident = create(&app, &s).await;
+    let path = format!("/api/incidents/{}/actions", incident["id"]);
+    let action = app
+        .post(&path)
+        .token(&s.token)
+        .json(json!({"description":"Comprobación"}))
+        .await;
+    action.assert_ok();
+    let action_id = action.json()["action_id"].as_str().unwrap().to_string();
+    let (_, reader) = api_tokens::issue(s.actor, "Lector actuaciones", false, false, false, 30).await?;
+    for query in ["view=current".to_string(), format!("action_id={action_id}")] {
+        app.get(format!("{path}?{query}"))
+            .header("Accept", "application/json")
+            .await
+            .assert_status(401);
+        app.get(format!("{path}?{query}"))
+            .token(&reader)
+            .await
+            .assert_ok()
+            .assert_json_count_at("data", 1);
+    }
+    app.post(&path)
+        .token(&reader)
+        .json(json!({"description":"No autorizado"}))
+        .await
+        .assert_status(403);
+    app.patch(format!("{path}/{action_id}"))
+        .token(&reader)
+        .json(json!({"description":"No autorizado"}))
+        .await
+        .assert_status(403);
+    let other = create(&app, &s).await;
+    app.get(format!("/api/incidents/{}/actions?action_id={action_id}", other["id"]))
+        .token(&reader)
+        .await
+        .assert_status(404);
+    app.get(format!("{path}?view=current&action_id={}", str::uuid()))
+        .token(&reader)
+        .await
+        .assert_status(404);
+    app.get("/api/incidents/9223372036854775807/actions?view=current")
+        .token(&reader)
+        .await
+        .assert_status(404);
+    app.assert_database_count("incident_action_revisions", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn action_corrections_replay_receipts_detect_stale_edits_and_record_the_correcting_actor(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let incident = create(&app, &s).await;
+    let path = format!("/api/incidents/{}/actions", incident["id"]);
+    let key = str::uuid().to_string();
+    let original = json!({"description":"Primera comprobación"});
+    let first = app
+        .post(&path)
+        .token(&s.token)
+        .header("Idempotency-Key", &key)
+        .json(original.clone())
+        .await;
+    first.assert_ok();
+    app.post(&path)
+        .token(&s.token)
+        .header("Idempotency-Key", &key)
+        .json(original)
+        .await
+        .assert_ok()
+        .assert_exact_json(first.json());
+    let actor = db::query!("INSERT INTO actors(kind,label) VALUES ('person','Corrector') RETURNING id")
+        .insert_returning_id()
+        .await?
+        .unwrap();
+    let (_, editor) = api_tokens::issue(actor, "Correcciones", false, false, true, 30).await?;
+    let action_id = first.json()["action_id"].as_str().unwrap().to_string();
+    let edit_path = format!("{path}/{action_id}");
+    let edit_key = str::uuid().to_string();
+    let corrected = json!({"description":"Comprobación corregida"});
+    let edit = app
+        .patch(&edit_path)
+        .token(&editor)
+        .header("Idempotency-Key", &edit_key)
+        .header("If-Match", "1")
+        .json(corrected.clone())
+        .await;
+    edit.assert_ok().assert_json_path("revision", 2);
+    app.patch(&edit_path)
+        .token(&editor)
+        .header("Idempotency-Key", &edit_key)
+        .header("If-Match", "1")
+        .json(corrected.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(edit.json());
+    app.patch(&edit_path)
+        .token(&editor)
+        .header("If-Match", "1")
+        .json(corrected.clone())
+        .await
+        .assert_status(409);
+    app.patch(&edit_path)
+        .token(&editor)
+        .header("Idempotency-Key", &edit_key)
+        .header("If-Match", "1")
+        .json(json!({"description":"Contenido distinto"}))
+        .await
+        .assert_status(409);
+    app.patch(&edit_path)
+        .token(&s.token)
+        .header("Idempotency-Key", &edit_key)
+        .header("If-Match", "1")
+        .json(corrected)
+        .await
+        .assert_status(409);
+    app.get(format!("{path}?view=current"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.actor_id", actor)
+        .assert_json_path("data.0.revision", 2);
+    app.get(format!("{path}?action_id={action_id}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2)
+        .assert_json_path("data.1.actor_id", s.actor)
+        .assert_json_path("data.1.description", "Primera comprobación");
+    app.assert_database_count("incident_action_revisions", 2).await;
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}

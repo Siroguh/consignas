@@ -9,6 +9,8 @@ pub struct Chamber {
     #[default]
     pub kind: String,
     #[default]
+    pub catalogue_revision: i32,
+    #[default]
     pub created_at: Timestamp,
     pub archived_at: Option<Timestamp>,
 }

@@ -4,7 +4,7 @@ use laravel::db;
 use laravel::prelude::*;
 use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
-use laravel::validation::invalid;
+use laravel::validation::{Sometimes, invalid};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -23,6 +23,19 @@ pub struct Correction {
     pub reason: String,
     pub reference_choices: Vec<ReferenceChoice>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub descendants: Vec<Descendant>,
+}
+
+pub struct Patch {
+    pub command_id: Uuid,
+    pub expected_revision: i32,
+    pub expected_route_revision: i64,
+    pub status: Sometimes<String>,
+    pub destination_id: Sometimes<Option<i64>>,
+    pub quantity: Sometimes<Option<String>>,
+    pub occurred_on: Sometimes<Date>,
+    pub reason: String,
+    pub reference_choices: Vec<ReferenceChoice>,
     pub descendants: Vec<Descendant>,
 }
 
@@ -99,7 +112,84 @@ impl Correction {
     }
 }
 
+pub async fn patch(movement: i64, actor: i64, input: Patch) -> laravel::Result<Value> {
+    let mut fields = json!({"command_id":input.command_id,"expected_revision":input.expected_revision,
+        "expected_route_revision":input.expected_route_revision,"reason":input.reason,
+        "reference_choices":input.reference_choices,"descendants":input.descendants});
+    if let Some(status) = input.status.present() {
+        fields["status"] = json!(status);
+    }
+    if let Some(destination) = input.destination_id.present() {
+        fields["destination_id"] = json!(destination);
+    }
+    if let Some(quantity) = input.quantity.present() {
+        fields["quantity"] = json!(quantity);
+    }
+    if let Some(occurred_on) = input.occurred_on.present() {
+        fields["occurred_on"] = json!(occurred_on);
+    }
+    let payload = json!({"actor_id":actor,"operation":"patch_movement","movement_id":movement,"input":fields});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
+            return Ok(receipt);
+        }
+        if input.status.is_missing() && input.destination_id.is_missing() && input.quantity.is_missing()
+            && input.occurred_on.is_missing() && input.descendants.is_empty()
+        {
+            invalid!(status => "Supply a movement field or descendant correction.");
+        }
+        let lot = lock(movement).await?;
+        let current = db::query!("SELECT movement_id,input_portion_id,command_id,revision_id,revision,status,
+            destination_id,quantity::text AS quantity,occurred_on FROM effective_movements WHERE movement_id = {movement}")
+            .select_one_as::<replay::Movement>().await?.or_abort(404)?;
+        let status = input.status.present().cloned().unwrap_or(current.status);
+        let (destination_id, quantity) = if status == "cancelled" {
+            (None, None)
+        } else {
+            (input.destination_id.present().copied().unwrap_or(current.destination_id),
+                input.quantity.present().cloned().unwrap_or(current.quantity))
+        };
+        let correction = Correction {
+            command_id: input.command_id,
+            expected_revision: input.expected_revision,
+            expected_route_revision: Some(input.expected_route_revision),
+            status,
+            destination_id,
+            quantity,
+            occurred_on: input.occurred_on.present().copied().unwrap_or(current.occurred_on),
+            reason: input.reason,
+            reference_choices: input.reference_choices,
+            descendants: input.descendants,
+        };
+        apply(lot, movement, actor, &correction, &payload).await
+    }).await
+}
+
 pub async fn publish(movement: i64, actor: i64, input: &Correction) -> laravel::Result<Value> {
+    let payload = json!({"actor_id":actor,"operation":"correct_movement","movement_id":movement,"input":input});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
+            return Ok(receipt);
+        }
+        let lot = lock(movement).await?;
+        apply(lot, movement, actor, input, &payload).await
+    })
+    .await
+}
+
+async fn lock(movement: i64) -> laravel::Result<i64> {
+    let lot = db::query!("SELECT lot_id FROM effective_movements WHERE movement_id = {movement}")
+        .scalar::<i64>()
+        .await?
+        .or_abort(404)?;
+    db::query!("SELECT id FROM lots WHERE id = {lot} FOR NO KEY UPDATE")
+        .scalar::<i64>()
+        .await?
+        .or_abort(404)?;
+    Ok(lot)
+}
+
+async fn apply(lot: i64, movement: i64, actor: i64, input: &Correction, payload: &Value) -> laravel::Result<Value> {
     input.definition().validate()?;
     if !(0..i32::MAX).contains(&input.expected_revision)
         || input.descendants.len() > 999
@@ -107,69 +197,93 @@ pub async fn publish(movement: i64, actor: i64, input: &Correction) -> laravel::
     {
         return Err(laravel::abort(422));
     }
-    let payload = json!({"actor_id":actor,"operation":"correct_movement","movement_id":movement,"input":input});
-    db::transaction(async |_| {
-        if let Some(receipt) = commands::replay(input.command_id, &payload).await? { return Ok(receipt); }
-        let lot = db::query!("SELECT lot_id FROM effective_movements WHERE movement_id = {movement}").scalar::<i64>().await?.or_abort(404)?;
-        db::query!("SELECT id FROM lots WHERE id = {lot} FOR NO KEY UPDATE").scalar::<i64>().await?.or_abort(404)?;
-        let plan = replay::prepare(lot, movement, input).await?;
-        let mut choices = BTreeMap::new();
-        for choice in &input.reference_choices {
-            if !plan.chambers.contains(&choice.chamber_id) || choices.insert(choice.chamber_id, choice.lot_id).is_some() {
-                invalid!(reference_choices => "Choose at most one reference for each affected chamber.");
-            }
+    let plan = replay::prepare(lot, movement, input).await?;
+    let mut choices = BTreeMap::new();
+    for choice in &input.reference_choices {
+        if !plan.chambers.contains(&choice.chamber_id) || choices.insert(choice.chamber_id, choice.lot_id).is_some() {
+            invalid!(reference_choices => "Choose at most one reference for each affected chamber.");
         }
-        let today = commands::today()?;
-        for chamber in &plan.chambers {
-            control::lock(*chamber).await?;
-            control::sync(*chamber, today, actor, "synchronized", None).await?;
-        }
-        let root = commands::begin(input.command_id, actor, "correct_movement", input.occurred_on, &input.reason, &payload).await?;
-        let mut rebuilt = BTreeMap::new();
-        let mut receipts = Vec::new();
-        for step in &plan.steps {
-            let command = if step.previous.movement_id == movement { root } else {
-                commands::begin(str::uuid(), actor, "correct_movement", step.definition.occurred_on, &input.reason,
+    }
+    let today = commands::today()?;
+    for chamber in &plan.chambers {
+        control::lock(*chamber).await?;
+        control::sync(*chamber, today, actor, "synchronized", None).await?;
+    }
+    let root = commands::begin(
+        input.command_id,
+        actor,
+        "correct_movement",
+        input.occurred_on,
+        &input.reason,
+        payload,
+    )
+    .await?;
+    let mut rebuilt = BTreeMap::new();
+    let mut receipts = Vec::new();
+    for step in &plan.steps {
+        let command = if step.previous.movement_id == movement {
+            root
+        } else {
+            commands::begin(str::uuid(), actor, "correct_movement", step.definition.occurred_on, &input.reason,
                     &json!({"operation":"replay_movement","root_command_id":root,"movement_id":step.previous.movement_id,"definition":step.definition})).await?
-            };
-            let source = match &step.input {
-                replay::Input::Existing(portion) => portion.id,
-                replay::Input::Rebuilt(reference) => *rebuilt.get(&(reference.movement_id, reference.branch.to_owned())).or_abort(500)?,
-            };
-            let previous = &step.previous;
-            let definition = &step.definition;
-            let revision = previous.revision + 1;
-            let quantity = definition.quantity.as_deref().map(|q| commands::decimal(q, "quantity")).transpose()?;
-            let id = db::query!("INSERT INTO movement_revisions(movement_id,revision,previous_id,command_id,status,destination_id,quantity,occurred_on,input_portion_id,root_command_id)
+        };
+        let source = match &step.input {
+            replay::Input::Existing(portion) => portion.id,
+            replay::Input::Rebuilt(reference) => *rebuilt
+                .get(&(reference.movement_id, reference.branch.to_owned()))
+                .or_abort(500)?,
+        };
+        let previous = &step.previous;
+        let definition = &step.definition;
+        let revision = previous.revision + 1;
+        let quantity = definition
+            .quantity
+            .as_deref()
+            .map(|q| commands::decimal(q, "quantity"))
+            .transpose()?;
+        let id = db::query!("INSERT INTO movement_revisions(movement_id,revision,previous_id,command_id,status,destination_id,quantity,occurred_on,input_portion_id,root_command_id)
                 VALUES ({previous.movement_id},{revision},{previous.revision_id},{command},{definition.status},{definition.destination_id},{quantity},{definition.occurred_on},{source},{root}) RETURNING id")
                 .insert_returning_id().await?.or_abort(500)?;
-            db::query!("INSERT INTO portion_consumptions(portion_id,command_id)
+        db::query!(
+            "INSERT INTO portion_consumptions(portion_id,command_id)
                 SELECT id,{command} FROM lot_portions WHERE (command_id = {previous.command_id} OR id = {source})
-                AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id = lot_portions.id)").insert().await?;
-            let mut outputs = Vec::new();
-            let mut branches = BTreeMap::new();
-            for output in &step.outputs {
-                let portion = production::output(lot, output.chamber_id, &output.quantity, Some(source), command).await?;
-                rebuilt.insert((previous.movement_id, output.branch.to_owned()), portion);
-                branches.insert(output.branch, portion);
-                outputs.push(portion);
-            }
-            let receipt = json!({"operation_id":command,"root_command_id":root,"movement_id":previous.movement_id,"revision_id":id,"revision":revision,
+                AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id = lot_portions.id)"
+        )
+        .insert()
+        .await?;
+        let mut outputs = Vec::new();
+        let mut branches = BTreeMap::new();
+        for output in &step.outputs {
+            let portion = production::output(lot, output.chamber_id, &output.quantity, Some(source), command).await?;
+            rebuilt.insert((previous.movement_id, output.branch.to_owned()), portion);
+            branches.insert(output.branch, portion);
+            outputs.push(portion);
+        }
+        let receipt = json!({"operation_id":command,"root_command_id":root,"movement_id":previous.movement_id,"revision_id":id,"revision":revision,
                 "previous_id":previous.revision_id,"status":definition.status,"lot_id":lot,"input_portion_id":source,"portion_ids":outputs,"branches":branches});
-            if command != root { commands::seal(command, receipt.clone()).await?; }
-            receipts.push(receipt);
+        if command != root {
+            commands::seal(command, receipt.clone()).await?;
         }
-        db::query!("SELECT validate_lot_route({lot})").statement().await?;
-        let mut setpoints = Vec::new();
-        for chamber in &plan.chambers {
-            production::reselect(*chamber, today, actor, root, choices.get(chamber).copied(), "reference_replaced").await?;
-            setpoints.push(control::sync(*chamber, today, actor, "movement_corrected", Some(root)).await?);
-            db::query!("UPDATE chamber_controls SET last_operation_on = GREATEST(last_operation_on, {today}) WHERE chamber_id = {chamber}").update().await?;
-        }
-        let mut receipt = receipts.first().cloned().or_abort(500)?;
-        receipt["setpoints"] = json!(setpoints);
-        receipt["replayed_movements"] = json!(receipts);
-        receipt["route_revision"] = json!(replay::route_revision(lot).await?);
-        commands::seal(root, receipt).await
-    }).await
+        receipts.push(receipt);
+    }
+    db::query!("SELECT validate_lot_route({lot})").statement().await?;
+    let mut setpoints = Vec::new();
+    for chamber in &plan.chambers {
+        production::reselect(
+            *chamber,
+            today,
+            actor,
+            root,
+            choices.get(chamber).copied(),
+            "reference_replaced",
+        )
+        .await?;
+        setpoints.push(control::sync(*chamber, today, actor, "movement_corrected", Some(root)).await?);
+        db::query!("UPDATE chamber_controls SET last_operation_on = GREATEST(last_operation_on, {today}) WHERE chamber_id = {chamber}").update().await?;
+    }
+    let mut receipt = receipts.first().cloned().or_abort(500)?;
+    receipt["setpoints"] = json!(setpoints);
+    receipt["replayed_movements"] = json!(receipts);
+    receipt["route_revision"] = json!(replay::route_revision(lot).await?);
+    commands::seal(root, receipt).await
 }
