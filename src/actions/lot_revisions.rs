@@ -105,7 +105,7 @@ pub async fn publish(lot: i64, actor: i64, input: &Correction) -> laravel::Resul
                     .select_one_as::<ManualAnchor>()
                     .await?
                     .or_abort(500)?;
-                let stage = plan_stages::resolve(anchor.plan_version_id, input.created_on, today).await?;
+                let stage = plan_stages::apply(anchor.plan_version_id, input.created_on, today).await?;
                 if stage.definition["id"].as_i64() != Some(anchor.step_id) {
                     control::end_manual(*chamber, manual, today, actor, "stage_changed", Some(command)).await?;
                 }

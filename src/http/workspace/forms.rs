@@ -69,7 +69,7 @@ fn field(name: &str, label: &str, kind: &str) -> Field {
         "limit" | "per_page" => {
             constraints.max = Some("100".into());
         }
-        "expected_revision" => {
+        "expected_revision" | "expected_edit_revision" => {
             constraints.min = Some("0".into());
             constraints.max = Some("2147483646".into());
         }
@@ -330,6 +330,16 @@ pub fn schema(name: &str) -> Vec<Field> {
             field("name", "Nombre del sensor", "text"),
             reason(),
         ],
+        "chamber_plan" => vec![
+            command(),
+            field("source_plan_id", "Copiar el plan de", "lookup"),
+            reason(),
+        ],
+        "plan_edit" | "version_edit" => {
+            let mut fields = schema("version");
+            fields.insert(2, field("expected_edit_revision", "Edición actual", "number").value(0));
+            fields
+        }
         "version" => {
             let rules = group("rules", "Reglas de desviación", "list", vec![choice("metric", "Magnitud", &[("temperature","Temperatura"),("humidity","Humedad")]),choice("mode", "Cómputo", &[("continuous","Continuo"),("cumulative","Acumulado")]),field("permitted_below", "Tolerancia por debajo", "decimal").value("0"),field("permitted_above", "Tolerancia por encima", "decimal").value("0"),field("duration_hours", "Duración (horas)", "decimal").value("8"),field("window_hours", "Ventana acumulada (horas)", "decimal").optional()]).optional().help("Si se deja vacío se aplican las reglas predeterminadas del backend: ocho horas continuas para cada magnitud.");
             let mut step = vec![
@@ -581,8 +591,10 @@ pub async fn fields(op: &Operation, params: &BTreeMap<String, String>) -> larave
         let defaults = super::form_values::load(op, params).await?;
         fill(&mut fields, &defaults);
         for field in &mut fields {
-            if matches!(field.name.as_str(), "expected_revision" | "expected_route_revision")
-                && op.schema != "resolution"
+            if matches!(
+                field.name.as_str(),
+                "expected_revision" | "expected_route_revision" | "expected_edit_revision"
+            ) && op.schema != "resolution"
             {
                 field.kind = "hidden".into();
             }
@@ -683,6 +695,7 @@ pub async fn options(name: &str) -> laravel::Result<Vec<Value>> {
         "chamber" | "chamber_id" | "destination_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',code || ' · ' || name) FROM chambers ORDER BY code,id").select_as().await?,
         "lot" | "lot_id" | "next_reference_lot_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',code) FROM lots ORDER BY code,id").select_as().await?,
         "plan" => db::query!("SELECT jsonb_build_object('value',id::text,'label',code || ' · ' || name) FROM plans ORDER BY code,id").select_as().await?,
+        "source_plan_id" => db::query!("SELECT jsonb_build_object('value',p.id::text,'label',p.name) FROM plans p WHERE p.archived_at IS NULL AND EXISTS(SELECT 1 FROM plan_versions v WHERE v.plan_id=p.id AND v.published_at IS NOT NULL) ORDER BY p.name,p.id").select_as().await?,
         "plan_version_id" => db::query!("SELECT jsonb_build_object('value',v.id::text,'label',p.code || ' · v' || v.revision || ' · ' || v.title) FROM plan_versions v JOIN plans p ON p.id=v.plan_id WHERE v.published_at IS NOT NULL ORDER BY p.code,v.revision DESC").select_as().await?,
         "sensor" => db::query!("SELECT jsonb_build_object('value',id::text,'label',name || ' · ' || entity_key) FROM sensors ORDER BY name,id").select_as().await?,
         "source" | "source_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',name) FROM sources ORDER BY name,id").select_as().await?,
@@ -699,7 +712,7 @@ async fn current_revision(op: &Operation, params: &BTreeMap<String, String>) -> 
         .and_then(|(_, v)| v.parse::<i64>().ok())
         .unwrap_or(0);
     let result = match op.schema {
-        "version" => {
+        "version" | "plan_edit" | "version_edit" => {
             db::query!("SELECT COALESCE(max(revision),0)::bigint FROM plan_versions WHERE plan_id={id}")
                 .scalar()
                 .await?

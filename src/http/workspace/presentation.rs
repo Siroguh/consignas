@@ -73,6 +73,12 @@ pub fn label(key: &str) -> String {
         "route_revision" => "Revisión del recorrido",
         "current_revision" => "Revisión actual",
         "published_at" => "Publicado el",
+        "used_at" => "Primer uso registrado",
+        "editable" => "Se puede editar sin crear versión",
+        "edit_revision" => "Edición",
+        "before_content" => "Contenido anterior",
+        "receipt" => "Resultado guardado",
+        "current_version" => "Versión vigente",
         "position" => "Posición",
         "certainty" => "Certeza",
         "evidence_note" => "Evidencia",
@@ -243,7 +249,8 @@ pub fn links(op: &Operation, params: &BTreeMap<String, String>) -> Vec<Value> {
     operations::all()
         .into_iter()
         .filter(|other| {
-            other.id != op.id
+            !other.legacy_calendar()
+                && other.id != op.id
                 && other
                     .path
                     .starts_with(op.path.split('/').take(2).collect::<Vec<_>>().join("/").as_str())

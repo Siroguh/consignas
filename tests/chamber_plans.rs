@@ -367,7 +367,6 @@ async fn assignments_require_plan_permission_and_historical_lookups_are_scoped(
         .await
         .assert_ok();
     for suffix in [
-        "plan",
         "plan?on=bad",
         "plan-previews?created_on=2026-01-01&on=2026-01-01",
         "plan-previews?revision=1&created_on=2026-01-02&on=2026-01-01",

@@ -17,9 +17,14 @@ pub async fn load(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
         "lot_revision" => db::query!("SELECT to_jsonb(l) || jsonb_build_object('expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id={id})+(SELECT count(*) FROM lot_revisions WHERE lot_id={id})) FROM effective_lots l WHERE id={id}").scalar().await?,
         "movement_revision" => db::query!("SELECT to_jsonb(m) || jsonb_build_object('quantity',m.quantity::text,'expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id=m.lot_id)+(SELECT count(*) FROM lot_revisions WHERE lot_id=m.lot_id)) FROM effective_movements m WHERE movement_id={id}").scalar().await?,
         "movement" => db::query!("SELECT jsonb_build_object('quantity',quantity::text) FROM lot_portions WHERE id={id}").scalar().await?,
-        "version" => {
-            let version = db::query!("SELECT id FROM plan_versions WHERE plan_id={id} AND published_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar::<i64>().await?;
-            if let Some(version) = version { Some(crate::actions::plans::snapshot(id,version).await?) } else {None}
+        "version" | "plan_edit" | "version_edit" => {
+            let requested=params.get("revision").and_then(|v|v.parse::<i32>().ok());
+            let version = db::query!("SELECT id FROM plan_versions WHERE plan_id={id} AND ({requested}::integer IS NULL OR revision={requested}) AND published_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar::<i64>().await?;
+            if let Some(version) = version {
+                let mut value=crate::actions::plans::snapshot(id,version).await?;
+                value["expected_edit_revision"]=value["edit_revision"].clone();
+                Some(value)
+            } else {None}
         }
         "calendar" => {
             let revision = db::query!("SELECT revision FROM chamber_plan_revisions WHERE chamber_id={id} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar::<i32>().await?;

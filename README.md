@@ -31,4 +31,16 @@ Las cuentas se crean mediante `cargo run -- users:create correo nombre --passwor
 
 Los formularios y las listas se definen en el backend. Las horas de los reportes y asignaciones de sensores se introducen en UTC; las fechas de producción conservan el calendario Europe/Madrid. La importación técnica recibe archivos originales sin reconstruir sus bytes.
 
+### Plan propio de cada cámara
+
+En **Cámaras → Plan de la cámara**, se consulta la tabla vigente y se accede a **Modificar y aplicar plan**. Al guardar, el backend edita una versión sin uso o publica una nueva si ya fue utilizada. El cambio entra en vigor inmediatamente para los lotes presentes, conservando su antigüedad y el historial anterior.
+
+- `POST /api/chambers/{chamber}/plan`: copia de forma independiente la última versión de `source_plan_id`, con `command_id` y `reason`; crea el plan con el nombre de la cámara y lo aplica. Una cámara solo puede tener un plan propio.
+- `GET /api/chambers/{chamber}/plan`: consulta el plan y la versión vigentes; `at` permite consultar un instante ISO 8601 exacto, o `on` una fecha. No se combinan ambos filtros.
+- `PATCH /api/plans/{plan}`: modifica y aplica la definición completa (`title`, `steps`, `reason`, `command_id`, `expected_revision`, `expected_edit_revision`). Si ya tiene uso, publica una nueva versión.
+- `PATCH /api/plans/{plan}/versions/{revision}`: edita exclusivamente la versión actual sin uso, con el mismo cuerpo. Devuelve `409` si ya se utilizó o la revisión está desactualizada.
+- `POST /api/plans/{plan}/versions`: publica una nueva versión; para planes de cámara, la aplica automáticamente. Las versiones y las cámaras se consultan con sus endpoints habituales.
+
+Las temperaturas y humedades son cadenas decimales exactas. Solo el último paso tiene `duration_days: null`, hasta finalizar el lote. Las escrituras requieren permiso de planes; los cambios son transaccionales y las repeticiones de edición/copia con el mismo `command_id` y contenido devuelven su recibo original.
+
 El diseño utiliza la base publicada en [vercel.com/design.md](https://vercel.com/design.md), conservada sin cambios en `public/assets/vercel-brand.css`. Los cambios de UI se verifican primero en local; su despliegue requiere autorización posterior.

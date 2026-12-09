@@ -112,6 +112,14 @@ pub async fn present_resource(mut request: Request, next: Next) -> laravel::Resu
         return Ok(Redirect::to(destination).into_response());
     }
     let content = presentation::content(&data, &path);
+    if data.get("current_version").is_some() {
+        let plan = if data.get("plan").is_some() {
+            data["plan"].clone()
+        } else {
+            data["data"].clone()
+        };
+        return Ok(inertia::render("Plan",props! { plan, version => data["current_version"].clone(), chamber_id => data["chamber_id"].clone(), content }).into_response());
+    }
     let summary = presentation::summary(&data);
     let links = presentation::links(&op, &params);
     let pagination = presentation::pagination(&data, &path, &query);

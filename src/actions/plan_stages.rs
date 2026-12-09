@@ -16,6 +16,14 @@ pub struct Stage {
     pub definition: Value,
 }
 
+pub async fn apply(version: i64, created_on: Date, on: Date) -> laravel::Result<Stage> {
+    let now = laravel::now();
+    db::query!("UPDATE plan_versions SET used_at={now} WHERE id={version} AND used_at IS NULL")
+        .update()
+        .await?;
+    resolve(version, created_on, on).await
+}
+
 pub async fn resolve(version: i64, created_on: Date, on: Date) -> laravel::Result<Stage> {
     if created_on.year() < 1 || on < created_on {
         return Err(laravel::abort(400));

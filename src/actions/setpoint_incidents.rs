@@ -36,7 +36,7 @@ pub async fn sync(
         .select_as::<Portion>()
         .await?;
         for portion in portions {
-            let stage = plan_stages::resolve(version, portion.created_on, on).await?;
+            let stage = plan_stages::apply(version, portion.created_on, on).await?;
             let natural = chamber_control::limits(&stage.definition);
             if outside(&state["applied"], &natural)? {
                 let scope = if manual_changes_plan {

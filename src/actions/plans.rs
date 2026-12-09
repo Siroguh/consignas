@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::models::Plan;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Registration {
     pub command_id: Uuid,
     pub code: String,
@@ -16,7 +16,7 @@ pub struct Registration {
     pub reason: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Publication {
     pub command_id: Uuid,
     pub expected_revision: i32,
@@ -26,7 +26,7 @@ pub struct Publication {
 }
 
 #[laravel::input]
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     #[validate(required, max_length(255))]
@@ -43,7 +43,7 @@ pub struct Step {
 }
 
 #[laravel::input]
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviationRule {
     #[validate(one_of("temperature", "humidity"))]
@@ -76,6 +76,10 @@ fn default_rules() -> Vec<DeviationRule> {
 }
 
 pub async fn register(actor: i64, input: &Registration) -> laravel::Result<Plan> {
+    register_owned(actor, input, None).await
+}
+
+async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) -> laravel::Result<Plan> {
     if input.code.trim().is_empty()
         || input.code.len() > 100
         || input.name.trim().is_empty()
@@ -85,12 +89,12 @@ pub async fn register(actor: i64, input: &Registration) -> laravel::Result<Plan>
     {
         return Err(laravel::abort(422));
     }
-    let payload = json!({"actor_id": actor, "input": input});
+    let payload = json!({"actor_id": actor, "input": input, "chamber_id": chamber});
     let now = laravel::now();
     db::transaction(async |_| {
         let id = db::query!(
-            "INSERT INTO plans(code, name, created_at, actor_id, reason, command_id, command_payload)
-             VALUES ({input.code}, {input.name}, {now}, {actor}, {input.reason}, {input.command_id}, {payload})
+            "INSERT INTO plans(code, name, created_at, actor_id, reason, command_id, command_payload, chamber_id)
+             VALUES ({input.code}, {input.name}, {now}, {actor}, {input.reason}, {input.command_id}, {payload}, {chamber})
              ON CONFLICT DO NOTHING RETURNING id"
         )
         .insert_returning_id()
@@ -115,11 +119,17 @@ pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Res
     validate(input)?;
     let payload = json!({"actor_id": actor, "publication": input});
     db::transaction(async |_| {
+        let chamber = lock_chamber(plan).await?;
         let archived = db::query!("SELECT archived_at IS NOT NULL FROM plans WHERE id = {plan} FOR UPDATE")
-            .scalar::<bool>().await?.or_abort(404)?;
+            .scalar::<bool>()
+            .await?
+            .or_abort(404)?;
         if let Some(stored) = db::query!(
             "SELECT id, command_payload FROM plan_versions WHERE plan_id = {plan} AND command_id = {input.command_id}"
-        ).select_one_as::<StoredCommand>().await? {
+        )
+        .select_one_as::<StoredCommand>()
+        .await?
+        {
             if stored.command_payload != payload {
                 return Err(laravel::abort(409));
             }
@@ -128,8 +138,10 @@ pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Res
         if archived {
             return Err(laravel::abort(409));
         }
-        let previous = db::query!("SELECT id, revision FROM plan_versions WHERE plan_id = {plan} ORDER BY revision DESC LIMIT 1")
-            .select_one_as::<Previous>().await?;
+        let previous =
+            db::query!("SELECT id, revision FROM plan_versions WHERE plan_id = {plan} ORDER BY revision DESC LIMIT 1")
+                .select_one_as::<Previous>()
+                .await?;
         if previous.as_ref().map_or(0, |row| row.revision) != input.expected_revision {
             return Err(laravel::abort(409));
         }
@@ -142,29 +154,45 @@ pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Res
                 actor_id, recorded_at, reason, title, temperature_unit, humidity_unit, step_count)
              VALUES ({plan}, {revision}, {previous_id}, {input.command_id}, {payload}, {actor}, {now},
                 {input.reason}, {input.title}, '°C', '%', {step_count}) RETURNING id"
-        ).insert_returning_id().await?.or_abort(500)?;
-        for (index, step) in input.steps.iter().enumerate() {
-            let position = (index + 1) as i32;
-            let rule_count = step.rules.len() as i32;
-            let step_id = db::query!(
+        )
+        .insert_returning_id()
+        .await?
+        .or_abort(500)?;
+        insert_steps(id, &input.steps).await?;
+        db::query!("UPDATE plan_versions SET published_at = {now} WHERE id = {id}")
+            .update()
+            .await?;
+        if let Some(chamber) = chamber {
+            super::chamber_plans::activate(chamber, id, actor, input.command_id, &input.reason).await?;
+        }
+        Ok(id)
+    })
+    .await
+}
+
+async fn insert_steps(id: i64, steps: &[Step]) -> laravel::Result<()> {
+    for (index, step) in steps.iter().enumerate() {
+        let position = (index + 1) as i32;
+        let rule_count = step.rules.len() as i32;
+        let step_id = db::query!(
                 "INSERT INTO plan_steps(version_id, position, name, duration_days, temperature_min, temperature_max,
                     humidity_min, humidity_max, rule_count)
                  VALUES ({id}, {position}, {step.name}, {step.duration_days}, {step.temperature_min}::numeric,
                     {step.temperature_max}::numeric, {step.humidity_min}::numeric, {step.humidity_max}::numeric, {rule_count}) RETURNING id"
             ).insert_returning_id().await?.or_abort(500)?;
-            for (index, rule) in step.rules.iter().enumerate() {
-                let position = (index + 1) as i32;
-                db::query!(
-                    "INSERT INTO plan_deviation_rules(version_id, step_id, position, metric, mode,
+        for (index, rule) in step.rules.iter().enumerate() {
+            let position = (index + 1) as i32;
+            db::query!(
+                "INSERT INTO plan_deviation_rules(version_id, step_id, position, metric, mode,
                         permitted_below, permitted_above, duration_hours, window_hours)
                      VALUES ({id}, {step_id}, {position}, {rule.metric}, {rule.mode}, {rule.permitted_below}::numeric,
                         {rule.permitted_above}::numeric, {rule.duration_hours}::numeric, {rule.window_hours}::numeric)"
-                ).insert().await?;
-            }
+            )
+            .insert()
+            .await?;
         }
-        db::query!("UPDATE plan_versions SET published_at = {now} WHERE id = {id}").update().await?;
-        Ok(id)
-    }).await
+    }
+    Ok(())
 }
 
 pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
@@ -173,6 +201,7 @@ pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
             'previous_id', v.previous_id, 'command_id', v.command_id, 'actor_id', v.actor_id,
             'recorded_at', v.recorded_at, 'published_at', v.published_at, 'reason', v.reason, 'title', v.title,
             'temperature_unit', v.temperature_unit, 'humidity_unit', v.humidity_unit,
+            'edit_revision', v.edit_revision, 'used_at', v.used_at, 'editable', v.used_at IS NULL,
             'steps', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'position', s.position, 'name', s.name,
                 'duration_days', s.duration_days, 'end_condition', s.end_condition,
                 'temperature_min', s.temperature_min::text, 'temperature_max', s.temperature_max::text,
@@ -184,6 +213,114 @@ pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
                 FROM plan_steps s WHERE s.version_id = v.id))
          FROM plan_versions v WHERE v.id = {id} AND v.plan_id = {plan} AND v.published_at IS NOT NULL"
     ).scalar::<Value>().await?.or_abort(404)
+}
+
+pub async fn lock_chamber(plan: i64) -> laravel::Result<Option<i64>> {
+    let chamber = db::query!("SELECT chamber_id FROM plans WHERE id={plan}")
+        .scalar::<Option<i64>>()
+        .await?
+        .or_abort(404)?;
+    if let Some(chamber) = chamber {
+        super::chamber_control::lock(chamber).await?;
+    }
+    Ok(chamber)
+}
+
+pub fn steps_from_snapshot(value: &Value) -> laravel::Result<Vec<Step>> {
+    let mut steps = value["steps"].clone();
+    for step in steps.as_array_mut().or_abort(500)? {
+        let object = step.as_object_mut().or_abort(500)?;
+        for key in ["id", "position", "end_condition"] {
+            object.remove(key);
+        }
+        for rule in object["rules"].as_array_mut().or_abort(500)? {
+            let rule = rule.as_object_mut().or_abort(500)?;
+            for key in ["id", "position"] {
+                rule.remove(key);
+            }
+        }
+    }
+    Ok(serde_json::from_value(steps)?)
+}
+
+pub async fn copy_to_chamber(
+    chamber: i64,
+    source: i64,
+    actor: i64,
+    command: Uuid,
+    reason: &str,
+) -> laravel::Result<Value> {
+    let payload = json!({"actor_id":actor,"source_plan_id":source,"chamber_id":chamber,"reason":reason});
+    db::transaction(async |_| {
+        super::chamber_control::lock(chamber).await?;
+        if let Some(stored)=db::query!("SELECT e.command_payload,e.receipt FROM plan_edits e JOIN plans p ON p.id=e.plan_id WHERE p.chamber_id={chamber} AND e.command_id={command}").select_one_as::<EditReceipt>().await? {
+            if stored.command_payload!=payload { return Err(laravel::abort(409)); }
+            return Ok(stored.receipt);
+        }
+        let room = crate::models::Chamber::find_or_fail(chamber).await?;
+        if room.kind != "chamber" || room.archived_at.is_some() { invalid!(chamber => "Choose an active production chamber."); }
+        let source_version = db::query!("SELECT id FROM plan_versions WHERE plan_id={source} AND published_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar::<i64>().await?.or_abort(422)?;
+        let definition = snapshot(source, source_version).await?;
+        let plan = register_owned(actor, &Registration { command_id: command, code: room.code, name: room.name, reason: reason.into() }, Some(chamber)).await?;
+        let version = publish(plan.id, actor, &Publication { command_id: command, expected_revision: 0,
+            title: "Versión 1".into(), reason: reason.into(), steps: steps_from_snapshot(&definition)? }).await?;
+        let receipt=snapshot(plan.id, version).await?;
+        let now=laravel::now();
+        db::query!("INSERT INTO plan_edits(plan_id,version_id,command_id,command_payload,actor_id,recorded_at,reason,before_content,receipt)
+            VALUES({plan.id},{version},{command},{payload},{actor},{now},{reason},'null'::jsonb,{receipt})").insert().await?;
+        Ok(receipt)
+    }).await
+}
+
+pub async fn edit(
+    plan: i64,
+    revision: i32,
+    actor: i64,
+    expected_edit: i32,
+    input: &Publication,
+    replace_used: bool,
+) -> laravel::Result<Value> {
+    validate(input)?;
+    let payload = json!({"actor_id":actor,"revision":revision,"expected_edit_revision":expected_edit,"input":input,"replace_used":replace_used});
+    db::transaction(async |_| {
+        lock_chamber(plan).await?;
+        let archived = db::query!("SELECT archived_at IS NOT NULL FROM plans WHERE id={plan} FOR UPDATE").scalar::<bool>().await?.or_abort(404)?;
+        if let Some(stored) = db::query!("SELECT command_payload,receipt FROM plan_edits WHERE plan_id={plan} AND command_id={input.command_id}").select_one_as::<EditReceipt>().await? {
+            if stored.command_payload != payload { return Err(laravel::abort(409)); }
+            return Ok(stored.receipt);
+        }
+        let version = db::query!("SELECT id FROM plan_versions WHERE plan_id={plan} AND revision={revision} AND published_at IS NOT NULL FOR UPDATE").scalar::<i64>().await?.or_abort(404)?;
+        let before = snapshot(plan, version).await?;
+        let current = db::query!("SELECT max(revision) FROM plan_versions WHERE plan_id={plan}").scalar::<i32>().await?.or_abort(404)?;
+        if archived || before["edit_revision"].as_i64() != Some(i64::from(expected_edit)) || input.expected_revision != current || revision != current {
+            return Err(laravel::abort(409));
+        }
+        let version = if !before["used_at"].is_null() {
+            if !replace_used { return Err(laravel::abort(409)); }
+            publish(plan, actor, input).await?
+        } else {
+            db::query!("UPDATE plan_versions SET editing=true WHERE id={version}").update().await?;
+            db::query!("DELETE FROM plan_deviation_rules WHERE version_id={version}").delete().await?;
+            db::query!("DELETE FROM plan_steps WHERE version_id={version}").delete().await?;
+            insert_steps(version, &input.steps).await?;
+            let count = input.steps.len() as i32;
+            db::query!("UPDATE plan_versions SET title={input.title},reason={input.reason},step_count={count},edit_revision=edit_revision+1,editing=false WHERE id={version}").update().await?;
+            version
+        };
+        let receipt = snapshot(plan,version).await?;
+        let now=laravel::now();
+        db::query!("INSERT INTO plan_edits(plan_id,version_id,command_id,command_payload,actor_id,recorded_at,reason,before_content,receipt)
+            VALUES({plan},{version},{input.command_id},{payload},{actor},{now},{input.reason},{before},{receipt})").insert().await?;
+        Ok(receipt)
+    }).await
+}
+
+#[derive(db::FromRow)]
+struct EditReceipt {
+    #[db(json)]
+    command_payload: Value,
+    #[db(json)]
+    receipt: Value,
 }
 
 fn validate(input: &Publication) -> laravel::Result<()> {

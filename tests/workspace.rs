@@ -230,6 +230,90 @@ async fn sensor_forms_preserve_mapping_precision_and_accept_browser_query_values
     Ok(())
 }
 
+#[laravel::test]
+async fn chamber_plan_ui_copies_displays_and_edits_the_owned_plan(app: Application) -> laravel::Result<()> {
+    use app::actions::plans;
+    use serde_json::Value;
+    let user = operator(true).await?;
+    let actor = user.actor_id.unwrap();
+    let source = plans::register(
+        actor,
+        &plans::Registration {
+            command_id: str::uuid(),
+            code: "template".into(),
+            name: "Template".into(),
+            reason: "Initial".into(),
+        },
+    )
+    .await?;
+    plans::publish(source.id,actor,&plans::Publication { command_id:str::uuid(),expected_revision:0,title:"Version 1".into(),reason:"Initial".into(),steps:serde_json::from_value(json!([{"name":"Final","duration_days":null,"temperature_min":"10","temperature_max":"10","humidity_min":"70","humidity_max":"75"}]))? }).await?;
+    let chamber =
+        db::query!("SELECT id FROM chambers WHERE kind='chamber' AND archived_at IS NULL ORDER BY id LIMIT 1")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
+    app.post(format!("/workspace/chambers/{chamber}/plan"))
+        .acting_as(&user)
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("source_plan_id", source.id.to_string()),
+            ("reason", "Initial copy".into()),
+        ])
+        .await
+        .assert_redirect_to(format!("/workspace/chambers/{chamber}/plan"));
+    let plan = db::query!("SELECT id FROM plans WHERE chamber_id={chamber}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get(format!("/workspace/chambers/{chamber}/plan"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Plan")
+        .equals("plan.id", plan)
+        .equals("version.revision", 1);
+    app.get(format!("/workspace/plans/{plan}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Form")
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|f| f["name"] == "expected_edit_revision" && f["kind"] == "hidden" && f["value"] == 0)
+                && fields.iter().find(|f| f["name"] == "steps").unwrap()["rows"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+                    == 1
+        });
+    app.patch(format!("/workspace/plans/{plan}"))
+        .acting_as(&user)
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("expected_revision", "1".into()),
+            ("expected_edit_revision", "0".into()),
+            ("title", "Corrected".into()),
+            ("reason", "Correct limits".into()),
+            ("steps[0][name]", "Final".into()),
+            ("steps[0][duration_days]", "".into()),
+            ("steps[0][temperature_min]", "11".into()),
+            ("steps[0][temperature_max]", "11".into()),
+            ("steps[0][humidity_min]", "70".into()),
+            ("steps[0][humidity_max]", "75".into()),
+        ])
+        .await
+        .assert_redirect_to(format!("/workspace/plans/{plan}"));
+    app.get(format!("/workspace/plans/{plan}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Plan")
+        .equals("version.steps.0.temperature_min", "11")
+        .equals("version.edit_revision", 1);
+    Ok(())
+}
+
 fn capture_app() -> Application {
     app::testing::configure()
         .with_env("HA_INGEST_SOURCE_ID", "100000")

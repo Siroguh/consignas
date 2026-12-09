@@ -21,6 +21,7 @@ pub async fn account() -> Page {
 pub async fn operations() -> Page {
     let operations: Vec<_> = operations::all()
         .into_iter()
+        .filter(|op| !op.legacy_calendar())
         .map(|op| json!({"title":op.title,"group":op.group,"method":op.method,"href":format!("/operations/{}",op.id)}))
         .collect();
     inertia::render("Operations", props! { operations })
@@ -70,7 +71,18 @@ fn form_description(schema: &str) -> &'static str {
             "Publica el calendario completo de aplicación. Los periodos anteriores se conservan en el historial."
         }
         "mapping" => "Indica todos los periodos de asignación de este sensor. Las fechas y horas se expresan en UTC.",
-        "version" => "Define las etapas en su orden de aplicación. Las versiones publicadas conservan su contenido.",
+        "version" => {
+            "Al publicar, esta versión se aplica inmediatamente a los lotes de la cámara, conservando su antigüedad. El historial anterior se mantiene."
+        }
+        "plan_edit" => {
+            "Los cambios se aplican al guardar. Si la versión ya se utilizó, se crea una nueva y se conserva la anterior. Los lotes mantienen su antigüedad."
+        }
+        "version_edit" => {
+            "Solo se puede editar una versión que todavía no se haya utilizado. Si ya tiene uso, vuelve al plan y elige Modificar y aplicar plan."
+        }
+        "chamber_plan" => {
+            "Crea una copia independiente para esta cámara y la aplica desde este momento. Después podrás modificarla sin afectar al plan de origen."
+        }
         "movement_revision" => {
             "Indica la corrección y, cuando corresponda, cómo quedan los movimientos posteriores. Para cancelar, deja destino y cantidad vacíos."
         }

@@ -369,7 +369,7 @@ async fn missing_readings_create_an_attributed_incident_and_sealed_evidence_afte
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("policy_version", "natural-plan-all-sensors-reviewed-evidence-v2");
+        .assert_json_path("policy_version", "natural-plan-effective-instant-v3");
     app.get(format!("/api/deviation-runs/{run}"))
         .header("Accept", "application/json")
         .await

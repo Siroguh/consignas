@@ -25,6 +25,7 @@ pub mod manual_setpoint_withdrawals;
 pub mod manual_setpoints;
 pub mod movement_revisions;
 pub mod observation_versions;
+pub mod plan_edits;
 pub mod plan_versions;
 pub mod plans;
 pub mod portion_movements;

@@ -100,9 +100,16 @@ pub fn resources(route: &mut Router) {
         .middleware(LimitBody::megabytes(1));
     route.get("/plans", plans::index);
     route.get("/plans/{plan}", plans::show);
+    route.get("/plans/{plan}/edits", crate::http::handlers::plan_edits::index);
     route.post("/plans", plans::store).middleware(LimitBody::megabytes(1));
+    route
+        .patch("/plans/{plan}", plans::update)
+        .middleware(LimitBody::megabytes(1));
     route.get("/plans/{plan}/versions", plan_versions::index);
     route.get("/plans/{plan}/versions/{revision}", plan_versions::show);
+    route
+        .patch("/plans/{plan}/versions/{revision}", plan_versions::update)
+        .middleware(LimitBody::megabytes(1));
     route
         .post("/plans/{plan}/versions", plan_versions::store)
         .middleware(LimitBody::megabytes(1));
@@ -110,6 +117,9 @@ pub fn resources(route: &mut Router) {
     route.get("/chambers/{chamber}", chambers::show);
     route.get("/chambers/{chamber}/sensors", chamber_sensors::index);
     route.get("/chambers/{chamber}/plan", chamber_plans::show);
+    route
+        .post("/chambers/{chamber}/plan", chamber_plans::store)
+        .middleware(LimitBody::megabytes(1));
     route.get("/chambers/{chamber}/plan-revisions", chamber_plan_revisions::index);
     route.get(
         "/chambers/{chamber}/plan-revisions/{revision}",

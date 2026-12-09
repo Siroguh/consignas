@@ -12,6 +12,9 @@ pub struct Operation {
 }
 
 impl Operation {
+    pub fn legacy_calendar(&self) -> bool {
+        self.path.contains("/plan-revisions") || self.path.ends_with("/plan-previews")
+    }
     pub fn form_suffix(&self) -> &'static str {
         match self.method {
             "patch" => "/edit",
@@ -147,12 +150,40 @@ pub fn all() -> Vec<Operation> {
         ("get", "/chambers/{chamber}", "Ficha de la cámara", "Cámaras", ""),
         (
             "get",
+            "/plans/{plan}/edits",
+            "Historial de modificaciones",
+            "Planes",
+            "before",
+        ),
+        (
+            "get",
             "/chambers/{chamber}/sensors",
             "Sensores de la cámara",
             "Cámaras",
             "chamber_sensors",
         ),
-        ("get", "/chambers/{chamber}/plan", "Plan aplicado", "Cámaras", "on"),
+        ("get", "/chambers/{chamber}/plan", "Plan de la cámara", "Cámaras", ""),
+        (
+            "post",
+            "/chambers/{chamber}/plan",
+            "Crear plan independiente desde otro",
+            "Cámaras",
+            "chamber_plan",
+        ),
+        (
+            "patch",
+            "/plans/{plan}",
+            "Modificar y aplicar plan",
+            "Planes",
+            "plan_edit",
+        ),
+        (
+            "patch",
+            "/plans/{plan}/versions/{revision}",
+            "Editar versión sin usar",
+            "Planes",
+            "version_edit",
+        ),
         (
             "get",
             "/chambers/{chamber}/plan-revisions",

@@ -49,7 +49,7 @@ pub async fn current(chamber: i64) -> laravel::Result<Value> {
 
 pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Option<i64>) -> laravel::Result<Value> {
     let control = load(chamber).await?;
-    let assignment = chamber_plans::resolve(chamber, None, on).await?;
+    let assignment = chamber_plans::resolve_at(chamber, None, chamber_plans::instant(on)?).await?;
     let reference = if let Some(lot) = control.reference_lot_id {
         db::query!("SELECT created_on,revision_id FROM effective_lots WHERE id = {lot}")
             .select_one_as::<LotOrigin>()
@@ -59,13 +59,13 @@ pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Opti
     };
     let origin = reference.as_ref().map(|lot| lot.created_on);
     let stage = match (assignment.plan_version_id, origin) {
-        (Some(version), Some(origin)) => Some(plan_stages::resolve(version, origin, on).await?),
+        (Some(version), Some(origin)) => Some(plan_stages::apply(version, origin, on).await?),
         _ => None,
     };
     let nominal = stage.as_ref().map(|stage| limits(&stage.definition));
     let mut active = control.active_manual_id;
     if let Some(manual) = active {
-        let expiry = due(manual, assignment.revision_id, on).await?;
+        let expiry = due(manual, assignment.revision_id, assignment.plan_version_id, on).await?;
         if let Some((date, why)) = expiry {
             end_manual(chamber, manual, date, actor, why, command).await?;
             active = None;
@@ -124,7 +124,12 @@ pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Opti
     Ok(json!({"chamber_id": chamber, "revision": revision, "on": on, "state": state}))
 }
 
-async fn due(manual: i64, revision: Option<i64>, on: Date) -> laravel::Result<Option<(Date, &'static str)>> {
+async fn due(
+    manual: i64,
+    revision: Option<i64>,
+    version: Option<i64>,
+    on: Date,
+) -> laravel::Result<Option<(Date, &'static str)>> {
     let row = db::query!(
         "SELECT m.starts_on,m.plan_version_id,
         CASE WHEN h.id IS NULL THEN m.next_stage_on ELSE (h.snapshot->>'next_stage_on')::date END AS next_stage_on
@@ -142,9 +147,10 @@ async fn due(manual: i64, revision: Option<i64>, on: Date) -> laravel::Result<Op
             SELECT ends_on FROM chamber_plan_intervals WHERE revision_id = {revision} AND ends_on > {row.starts_on}
          ) SELECT min(date) FROM boundaries b WHERE date <= {on} AND (
             SELECT plan_version_id FROM chamber_plan_intervals WHERE revision_id = {revision}
-                AND starts_on <= b.date AND (ends_on IS NULL OR b.date < ends_on)
+                 AND starts_on <= b.date AND (ends_on IS NULL OR b.date < ends_on) ORDER BY starts_at DESC LIMIT 1
          ) IS DISTINCT FROM {row.plan_version_id}"
     ).scalar::<Option<Date>>().await?.flatten();
+    let change = change.or_else(|| (version != Some(row.plan_version_id)).then_some(on));
     let stage = row.next_stage_on.filter(|date| *date <= on);
     Ok(match (change, stage) {
         (Some(change), Some(stage)) if stage < change => Some((stage, "stage_changed")),

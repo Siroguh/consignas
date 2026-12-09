@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{chamber_plans, plan_stages, sensor_coverage};
 use crate::models::Sensor;
 
-pub const POLICY: &str = "natural-plan-all-sensors-reviewed-evidence-v2";
+pub const POLICY: &str = "natural-plan-effective-instant-v3";
 
 #[derive(Serialize)]
 pub struct Context {
@@ -210,7 +210,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
             result.references.insert(("movement_revision_id", id));
         }
     }
-    let Some(mut day) = portions.iter().map(|p| p.starts_on).min() else {
+    let Some(first_day) = portions.iter().map(|p| p.starts_on).min() else {
         return Ok(result);
     };
     let mut sensors = BTreeMap::new();
@@ -220,24 +220,27 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         }
         result.references.insert(("mapping_revision_id", mapping.revision_id));
     }
-    while plan_stages::midnight(day)? < through {
+    let mut from = plan_stages::midnight(first_day)?;
+    while from < through {
+        let day = from.in_tz(plan_stages::TIMEZONE)?.date();
         let next = day.checked_add(1.days())?;
-        let from = plan_stages::midnight(day)?;
-        let to = plan_stages::midnight(next)?.min(through);
+        let assignment = chamber_plans::resolve_at(chamber, None, from).await?;
+        let to = plan_stages::midnight(next)?
+            .min(through)
+            .min(assignment.next_assignment_at.unwrap_or(through));
         let present: Vec<_> = portions
             .iter()
             .filter(|p| p.starts_on <= day && p.ends_on.is_none_or(|end| day < end))
             .collect();
         if present.is_empty() {
-            day = next;
+            from = to;
             continue;
         }
-        let assignment = chamber_plans::resolve(chamber, None, day).await?;
         let Some(version) = assignment.plan_version_id else {
             result
                 .unassigned
                 .push(json!({"from":from,"to":to,"portions":present,"reason":"no_plan"}));
-            day = next;
+            from = to;
             continue;
         };
         let revision = assignment.revision_id.or_abort(500)?;
@@ -263,7 +266,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                 .filter(|p| p.lot_id == lot)
                 .map(|p| (*p).clone())
                 .collect();
-            let stage = plan_stages::resolve(version, affected[0].created_on, day).await?;
+            let stage = plan_stages::apply(version, affected[0].created_on, day).await?;
             let step = stage.definition["id"].as_i64().or_abort(500)?;
             result.references.insert(("step_id", step));
             let rules = stage.definition["rules"].as_array().or_abort(500)?;
@@ -364,7 +367,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                 }
             }
         }
-        day = next;
+        from = to;
     }
     let on = through.in_tz(plan_stages::TIMEZONE)?.date();
     let present: Vec<_> = portions
@@ -372,11 +375,11 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         .filter(|p| p.starts_on <= on && p.ends_on.is_none_or(|end| on < end))
         .collect();
     result.ongoing = !present.is_empty();
-    let assignment = chamber_plans::resolve(chamber, None, on).await?;
+    let assignment = chamber_plans::resolve_at(chamber, None, through).await?;
     if let Some(version) = assignment.plan_version_id {
         for lot in present.iter().map(|p| p.lot_id).collect::<BTreeSet<_>>() {
             let origin = present.iter().find(|p| p.lot_id == lot).or_abort(500)?.created_on;
-            let stage = plan_stages::resolve(version, origin, on).await?;
+            let stage = plan_stages::apply(version, origin, on).await?;
             for definition in stage.definition["rules"].as_array().or_abort(500)? {
                 let id = definition["id"].as_i64().or_abort(500)?;
                 if let Some(stream) = result.streams.get_mut(&format!("measured:{chamber}:{lot}:{id}")) {

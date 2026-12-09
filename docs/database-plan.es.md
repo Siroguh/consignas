@@ -25,7 +25,11 @@
 - Cuando sale la referencia, se adopta el lote más antiguo restante. Una salida parcial o la salida de otro lote conserva la referencia mientras siga siendo elegible.
 - Cuando la cámara queda vacía, se reinicia su control para la siguiente entrada y se conserva la historia anterior.
 - `Finalizado` es un destino terminal. `108 Producto terminado` es almacenamiento.
-- Los planes se publican por versiones. Asignar otro plan o versión a una cámara requiere una fecha de entrada en vigor explícita. Publicar una versión no cambia por sí solo las asignaciones.
+- Cada cámara tiene su propio plan independiente. Copiar otro plan copia sus valores una sola vez; los cambios posteriores no se propagan entre cámaras.
+- Publicar una versión de un plan de cámara la aplica automáticamente desde ese instante, también a los lotes que ya estaban dentro. La antigüedad del lote selecciona el paso y nunca se reinicia al cambiar de versión o cámara.
+- Los registros anteriores conservan la versión aplicada entonces. Los cambios de versión dividen las evaluaciones en el instante exacto de publicación, incluso dentro de un mismo día.
+- Una versión sin uso puede corregirse directamente. Cuando ya intervino en producción o evaluación, su contenido queda protegido: «Modificar y aplicar plan» crea y aplica una nueva versión. Cada edición registra autor, motivo y contenido anterior, y comprueba la revisión esperada.
+- La interfaz no requiere administrar calendarios. Las revisiones de asignación anteriores se conservan como evidencia interna; la API antigua de calendarios rechaza cambios en cámaras que ya tienen un plan propio.
 
 ## Piezas, división y movimientos
 

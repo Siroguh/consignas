@@ -18,6 +18,7 @@ pub struct Plan {
     #[serde(skip)]
     pub command_payload: Value,
     pub archived_at: Option<Timestamp>,
+    pub chamber_id: Option<i64>,
 }
 
 pub struct PlanPolicy;

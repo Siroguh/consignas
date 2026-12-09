@@ -36,7 +36,35 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, plan: Plan) -> 
             .await?
             .flatten()
             .unwrap_or(0);
-    Ok(Json(json!({"data": plan, "current_revision": revision})))
+    let version = db::query!("SELECT id FROM plan_versions WHERE plan_id={plan.id} AND revision={revision}")
+        .scalar::<i64>()
+        .await?;
+    let current = if let Some(id) = version {
+        Some(plans::snapshot(plan.id, id).await?)
+    } else {
+        None
+    };
+    Ok(Json(
+        json!({"data": plan, "current_revision": revision, "current_version":current}),
+    ))
+}
+
+pub async fn update(
+    Authenticated(token): Authenticated<ApiToken>,
+    plan: Plan,
+    Valid(input): Valid<super::plan_versions::UpdateVersion>,
+) -> laravel::Result<Json<Value>> {
+    let expected_edit = input.expected_edit_revision;
+    plans::edit(
+        plan.id,
+        input.expected_revision,
+        token.actor_id,
+        expected_edit,
+        &input.publication(),
+        true,
+    )
+    .await
+    .map(Json)
 }
 
 #[laravel::input]
