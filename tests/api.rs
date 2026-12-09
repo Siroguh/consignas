@@ -19,8 +19,8 @@ async fn the_health_endpoint_returns_json_even_to_a_browser(app: Application) {
 }
 
 #[laravel::test]
-async fn the_application_has_no_frontend_routes(app: Application) {
-    for path in ["/", "/login", "/dashboard", "/favicon.ico", "/build/assets/app.js"] {
+async fn unknown_api_routes_still_return_json(app: Application) {
+    for path in ["/api/unknown", "/api/dashboard"] {
         app.get(path)
             .header("accept", "text/html")
             .await

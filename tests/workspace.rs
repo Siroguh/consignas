@@ -1,0 +1,541 @@
+use app::models::User;
+use laravel::{db, model::update, str, testing::prelude::*};
+
+async fn operator(write: bool) -> laravel::Result<User> {
+    let mut user = User::factory().create().await?;
+    let id = i64::try_from(user.id).unwrap();
+    let actor =
+        db::query!("INSERT INTO actors(kind,user_id,label) VALUES ('person',{id},'Operador de prueba') RETURNING id")
+            .insert_returning_id()
+            .await?
+            .unwrap();
+    update!(user {
+        actor_id: Some(actor),
+        can_write_catalogue: write,
+        can_write_plans: write,
+        can_write_production: write
+    })
+    .await?;
+    Ok(user)
+}
+
+#[laravel::test]
+async fn workspace_requires_a_session_and_api_still_requires_a_bearer(app: Application) -> laravel::Result<()> {
+    app.get("/").await.assert_redirect_to("/login");
+    app.get("/workspace/lots").await.assert_redirect_to("/login");
+    app.post("/workspace/plans")
+        .form([("name", "Forbidden")])
+        .await
+        .assert_redirect_to("/login");
+    let user = operator(true).await?;
+    app.get("/api/plans").acting_as(&user).await.assert_unauthorized();
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Home")
+        .missing("user.password");
+    app.get("/workspace/plans")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Resource");
+    Ok(())
+}
+
+#[laravel::test]
+async fn ui_operators_need_the_same_write_permission_as_api_clients(app: Application) -> laravel::Result<()> {
+    let user = operator(false).await?;
+    app.post("/workspace/plans")
+        .acting_as(&user)
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("code", "DENIED".into()),
+            ("name", "No".into()),
+            ("reason", "No permission".into()),
+        ])
+        .await
+        .assert_forbidden();
+    app.assert_database_missing("plans", json!({"code":"DENIED"})).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn ui_plan_forms_use_api_validation_and_keep_revision_conflicts(app: Application) -> laravel::Result<()> {
+    let user = operator(true).await?;
+    let key = str::uuid().to_string();
+    app.post("/workspace/plans")
+        .acting_as(&user)
+        .form([
+            ("command_id", key.as_str()),
+            ("code", "UI-PLAN"),
+            ("name", "Plan local"),
+            ("reason", "Alta de prueba"),
+        ])
+        .await
+        .assert_redirect();
+    let plan = db::query!("SELECT id FROM plans WHERE code='UI-PLAN'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get(format!("/workspace/plans/{plan}/versions/new"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Form")
+        .has("fields");
+    app.post(format!("/workspace/plans/{plan}/versions"))
+        .acting_as(&user)
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("expected_revision", "0".into()),
+            ("title", "Primera versión".into()),
+            ("reason", "Prueba de etapas".into()),
+            ("steps[0][name]", "Etapa final".into()),
+            ("steps[0][duration_days]", "".into()),
+            ("steps[0][temperature_min]", "5".into()),
+            ("steps[0][temperature_max]", "15".into()),
+            ("steps[0][humidity_min]", "60".into()),
+            ("steps[0][humidity_max]", "80".into()),
+        ])
+        .await
+        .assert_redirect();
+    app.assert_database_has("plan_versions", json!({"plan_id":plan,"revision":1}))
+        .await;
+    app.get(format!("/workspace/plans/{plan}/versions/new"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<serde_json::Value>| {
+            let rows = &fields.iter().find(|f| f["name"] == "steps").unwrap()["rows"];
+            rows.as_array().is_some_and(|rows| rows.len() == 1)
+                && rows[0]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["name"] == "name" && f["value"] == "Etapa final")
+        });
+    app.post(format!("/workspace/plans/{plan}/versions"))
+        .acting_as(&user)
+        .header(
+            "referer",
+            format!("http://localhost/workspace/plans/{plan}/versions/new"),
+        )
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("expected_revision", "0".into()),
+            ("title", "Obsoleta".into()),
+            ("reason", "Conflicto".into()),
+            ("steps[0][name]", "Final".into()),
+            ("steps[0][duration_days]", "".into()),
+            ("steps[0][temperature_min]", "5".into()),
+            ("steps[0][temperature_max]", "15".into()),
+            ("steps[0][humidity_min]", "60".into()),
+            ("steps[0][humidity_max]", "80".into()),
+        ])
+        .await
+        .assert_redirect();
+    app.assert_database_missing("plan_versions", json!({"title":"Obsoleta"}))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn sensor_forms_preserve_mapping_precision_and_accept_browser_query_values(
+    app: Application,
+) -> laravel::Result<()> {
+    use serde_json::Value;
+    let user = operator(true).await?;
+    let installation = str::uuid();
+    let source =
+        db::query!("INSERT INTO sources(installation_key,name) VALUES ({installation},'Fuente UI') RETURNING id")
+            .insert_returning_id()
+            .await?
+            .unwrap();
+    let chamber = db::query!("SELECT id FROM chambers WHERE kind <> 'terminal' ORDER BY id LIMIT 1")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.post("/workspace/sensors").acting_as(&user).json(json!({"command_id":str::uuid(),"source_id":source.to_string(),"entity_key":"sensor.ui_temperature","metric":"temperature","name":"Sensor UI","reason":"Alta"})).header("accept","text/html").await.assert_redirect();
+    let sensor = db::query!("SELECT id FROM sensors WHERE source_id={source}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.post(format!("/workspace/sensors/{sensor}/mappings")).acting_as(&user).json(json!({"command_id":str::uuid(),"expected_revision":"0","reason":"Asignar","intervals":[{"chamber_id":chamber.to_string(),"starts_at":"2026-01-01T10:00:00.123456","ends_at":null,"position":"1","certainty":"confirmed","evidence_note":"Comprobación"}]})).header("accept","text/html").await.assert_redirect();
+    app.get(format!("/workspace/sensors/{sensor}/mappings/new"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            let rows = &fields.iter().find(|f| f["name"] == "intervals").unwrap()["rows"];
+            rows[0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["name"] == "starts_at" && f["kind"] == "text" && f["value"] == "2026-01-01T10:00:00.123456Z")
+        });
+    app.get(format!(
+        "/workspace/sensors/{sensor}/coverage?from=2026-01-01T10%3A00&to=2026-01-02T10%3A00"
+    ))
+    .acting_as(&user)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .component("Resource");
+    app.get(format!("/workspace/sensors/{sensor}/coverage"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Form")
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .filter(|f| f["kind"] == "datetime-local")
+                .all(|f| f["value"].as_str().is_some_and(|v| v.len() == 19))
+        });
+    app.post(format!("/workspace/sensors/{sensor}/mappings"))
+        .acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"expected_revision":"1","reason":"Retirar asignaciones"}))
+        .header("accept", "text/html")
+        .await
+        .assert_redirect();
+    app.assert_database_has("sensor_mapping_revisions", json!({"sensor_id":sensor,"revision":2}))
+        .await;
+    Ok(())
+}
+
+fn capture_app() -> Application {
+    app::testing::configure()
+        .with_env("HA_INGEST_SOURCE_ID", "100000")
+        .create()
+}
+
+#[laravel::test(app = capture_app)]
+async fn capture_upload_keeps_original_bytes_and_checks_operator_permissions(app: Application) -> laravel::Result<()> {
+    use laravel::http::client::Attachment;
+    let user = operator(true).await?;
+    let installation = str::uuid();
+    db::query!("INSERT INTO sources(id,installation_key,name) VALUES (100000,{installation},'Fuente UI')")
+        .insert()
+        .await?;
+    db::query!(
+        "INSERT INTO source_epochs(source_id,epoch_key,identity_contract) VALUES (100000,'capture-ui','{{}}'::jsonb)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO sensors(source_id,entity_key,metric,name) VALUES (100000,'sensor.ui','temperature','Sensor UI')"
+    )
+    .insert()
+    .await?;
+    let raw = r#"{ "protocol_version":"1", "batch_key":"ui-upload", "epoch_key":"capture-ui", "lane":"live", "items":[{"entity_key":"sensor.ui","namespace":"ha-report-v1","event_key":"ui-report","state":"5.2","unit":"°C","timestamp":"2026-01-01T10:00:00.123456Z","attributes":{"note":"  conservar  "}}]}"#;
+    for _ in 0..2 {
+        app.post("/capture/batches")
+            .acting_as(&user)
+            .attach("file", Attachment::from_data(raw.as_bytes().to_vec(), "original.json"))
+            .await
+            .assert_redirect_to("/capture");
+    }
+    let bytes = db::query!("SELECT payload FROM ingestion_batches WHERE batch_key='ui-upload'")
+        .scalar::<Vec<u8>>()
+        .await?
+        .unwrap();
+    assert_eq!(bytes, raw.as_bytes());
+    app.assert_database_count("ingestion_batches", 1).await;
+    let reader = operator(false).await?;
+    app.post("/capture/batches")
+        .acting_as(&reader)
+        .attach("file", Attachment::from_data(raw.as_bytes().to_vec(), "original.json"))
+        .await
+        .assert_forbidden();
+    app.post("/capture/batches")
+        .acting_as(&user)
+        .from("/capture")
+        .attach("file", Attachment::fake("large.json", 1025))
+        .await
+        .assert_redirect_back_with_errors(&["file"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_resource_operation_has_an_accessible_form_or_selector(app: Application) -> laravel::Result<()> {
+    let user = operator(true).await?;
+    for op in app::http::workspace::operations::all() {
+        app.get(format!("/operations/{}", op.id))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Form");
+    }
+    let operations = app::http::workspace::operations::all();
+    for api in app.routes().iter().filter(|route| {
+        route.uri.starts_with("/api/")
+            && !route.uri.starts_with("/api/ingestion/")
+            && route.uri != "/api/version"
+            && !route.methods.contains(&"ANY".to_string())
+    }) {
+        for method in api.methods.iter().filter(|method| method.as_str() != "HEAD") {
+            let path = api.uri.strip_prefix("/api").unwrap();
+            assert!(
+                operations
+                    .iter()
+                    .any(|op| op.path == path && op.method == method.to_lowercase()),
+                "Sin formulario: {method} {path}"
+            );
+            assert!(
+                app.routes().iter().any(|web| web.uri == format!("/workspace{path}")
+                    && web.methods.contains(method)
+                    && web.handler == api.handler),
+                "La UI no comparte el handler de {method} {path}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn form_controls_match_api_types_and_the_server_rejects_bypassed_constraints(
+    app: Application,
+) -> laravel::Result<()> {
+    use serde_json::Value;
+    let user = operator(true).await?;
+    app.get("/workspace/lots/new")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            let quantity = fields.iter().find(|f| f["name"] == "quantity").unwrap();
+            let date = fields.iter().find(|f| f["name"] == "occurred_on").unwrap();
+            quantity["kind"] == "decimal"
+                && quantity["constraints"]["step"] == "1"
+                && quantity["constraints"]["min"] == "1"
+                && date["constraints"]["max"].is_string()
+        });
+    app.get("/workspace/sensors/new")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            let metric = fields.iter().find(|f| f["name"] == "metric").unwrap();
+            let entity = fields.iter().find(|f| f["name"] == "entity_key").unwrap();
+            metric["kind"] == "select"
+                && metric["options"].as_array().unwrap().len() == 2
+                && entity["constraints"]["max_length"] == 255
+                && entity["constraints"]["min_length"] == 8
+        });
+    let chamber = db::query!("SELECT id FROM chambers WHERE kind <> 'terminal' ORDER BY id LIMIT 1")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let today = app::actions::production_commands::today()?.to_string();
+    for quantity in ["1.5", "-1", "0", "letras"] {
+        app.post("/workspace/lots")
+            .acting_as(&user)
+            .from("/workspace/lots/new")
+            .form([
+                ("command_id", str::uuid().to_string()),
+                ("code", "INVALID".into()),
+                ("created_on", today.clone()),
+                ("occurred_on", today.clone()),
+                ("chamber_id", chamber.to_string()),
+                ("quantity", quantity.into()),
+                ("reason", "Prueba de validación".into()),
+            ])
+            .await
+            .assert_redirect_back_with_errors(&["quantity"]);
+    }
+    app.assert_database_missing("lots", json!({"code":"INVALID"})).await;
+    app.post("/workspace/plans")
+        .acting_as(&user)
+        .header("sec-fetch-site", "cross-site")
+        .form([("name", "Intento externo")])
+        .await
+        .assert_status(419);
+    Ok(())
+}
+
+#[laravel::test]
+async fn password_login_logout_and_unlinked_accounts_are_protected(app: Application) -> laravel::Result<()> {
+    let user = operator(true).await?;
+    app.post("/login")
+        .from("/login")
+        .form([("email", user.email.as_str()), ("password", "wrong")])
+        .await
+        .assert_redirect_back_with_errors(&["email"])
+        .assert_guest();
+    let login = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    login.assert_redirect_to("/").assert_authenticated_as(&user);
+    app.get("/workspace/lots")
+        .with_cookies_from(&login)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Resource");
+    let logout = app.post("/logout").with_cookies_from(&login).await;
+    logout.assert_redirect_to("/login").assert_guest();
+    app.get("/workspace/lots")
+        .with_cookies_from(&logout)
+        .await
+        .assert_redirect_to("/login");
+    let unlinked = User::factory().create().await?;
+    app.get("/").acting_as(&unlinked).await.assert_forbidden();
+    Ok(())
+}
+
+#[laravel::test]
+async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Application) -> laravel::Result<()> {
+    use app::actions::{chamber_plans, plans};
+    use serde_json::Value;
+    let user = operator(true).await?;
+    let actor = user.actor_id.unwrap();
+    let today = app::actions::production_commands::today()?.to_string();
+    let chambers = db::query!("SELECT id FROM chambers WHERE kind <> 'terminal' ORDER BY id LIMIT 2")
+        .select_as::<i64>()
+        .await?;
+    let plan = plans::register(
+        actor,
+        &plans::Registration {
+            command_id: str::uuid(),
+            code: "FLOW".into(),
+            name: "Prueba UI".into(),
+            reason: "Prueba".into(),
+        },
+    )
+    .await?;
+    let version = plans::publish(plan.id,actor,&plans::Publication { command_id:str::uuid(),expected_revision:0,title:"Final".into(),reason:"Prueba".into(),steps:serde_json::from_value(json!([{"name":"Final","duration_days":null,"temperature_min":"5","temperature_max":"15","humidity_min":"60","humidity_max":"80"}]))? }).await?;
+    for chamber in &chambers {
+        chamber_plans::publish(
+            *chamber,
+            actor,
+            &chamber_plans::Revision {
+                command_id: str::uuid(),
+                expected_revision: 0,
+                reason: "Prueba".into(),
+                intervals: vec![chamber_plans::Interval {
+                    plan_version_id: version,
+                    starts_on: today.parse()?,
+                    ends_on: None,
+                }],
+            },
+        )
+        .await?;
+    }
+    let key = str::uuid();
+    let payload = json!({"command_id":key,"code":"UI-LOT","created_on":today,"quantity":"12","unit":"pieces","chamber_id":chambers[0].to_string(),"occurred_on":today,"reason":"Entrada local"});
+    for _ in 0..2 {
+        app.post("/workspace/lots")
+            .acting_as(&user)
+            .json(payload.clone())
+            .header("accept", "text/html")
+            .await
+            .assert_redirect();
+    }
+    let lot = db::query!("SELECT id FROM lots WHERE code='UI-LOT'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.assert_database_count("lots", 1).await;
+    let portion = db::query!("SELECT id FROM lot_portions WHERE lot_id={lot}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let state = app::actions::chamber_control::current(chambers[0]).await?;
+    app.post(format!("/workspace/chambers/{}/manual-setpoints",chambers[0])).acting_as(&user).json(json!({"command_id":str::uuid(),"expected_revision":state["revision"].to_string(),"reason":"Ajuste","limits":{"temperature_min":"6","temperature_max":"14","humidity_min":"65","humidity_max":"75"}})).header("accept","text/html").await.assert_redirect();
+    let state = app::actions::chamber_control::current(chambers[0]).await?;
+    let chamber = chambers[0];
+    let manual = db::query!("SELECT active_manual_id FROM chamber_controls WHERE chamber_id={chamber}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get(format!(
+        "/workspace/chambers/{}/manual-setpoint-withdrawals/new",
+        chambers[0]
+    ))
+    .acting_as(&user)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .component("Form");
+    app.post(format!("/workspace/chambers/{}/manual-setpoint-withdrawals",chambers[0])).acting_as(&user).json(json!({"command_id":str::uuid(),"expected_revision":state["revision"].to_string(),"manual_id":manual.to_string(),"reason":"Volver al plan"})).header("accept","text/html").await.assert_redirect();
+    app.assert_database_has(
+        "manual_setpoint_endings",
+        json!({"manual_id":manual,"cause":"withdrawn"}),
+    )
+    .await;
+    app.post(format!("/workspace/lot-portions/{portion}/movements")).acting_as(&user).json(json!({"command_id":str::uuid(),"quantity":"4","destination_id":chambers[1].to_string(),"occurred_on":today,"next_reference_lot_id":null,"reason":"Traslado parcial"})).header("accept","text/html").await.assert_redirect();
+    let movement = db::query!("SELECT movement_id FROM effective_movements WHERE lot_id={lot}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get(format!("/workspace/movements/{movement}/revisions/new"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Form");
+    app.get(format!("/workspace/lots/{lot}/revisions/new"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Form");
+    app.post("/workspace/incidents").acting_as(&user).json(json!({"_command_id":str::uuid(),"lot_id":lot.to_string(),"title":"Observación","description":"Prueba de incidencia","occurred_on":today})).header("accept","text/html").await.assert_redirect();
+    let incident = db::query!("SELECT id FROM incidents WHERE origin='manual'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get(format!("/workspace/incidents/{incident}/management/edit"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Form");
+    app.patch(format!("/workspace/incidents/{incident}/management")).acting_as(&user).json(json!({"_command_id":str::uuid(),"_revision":"1","status":"following","responsible_actor_id":actor.to_string()})).header("accept","text/html").await.assert_redirect();
+    app.assert_database_has(
+        "incident_revisions",
+        json!({"incident_id":incident,"revision":2,"status":"following","responsible_actor_id":actor}),
+    )
+    .await;
+    app.post(format!("/workspace/incidents/{incident}/actions"))
+        .acting_as(&user)
+        .json(json!({"_command_id":str::uuid(),"description":"Comprobación"}))
+        .header("accept", "text/html")
+        .await
+        .assert_redirect();
+    let action = db::query!("SELECT action_id::text FROM incident_action_revisions WHERE incident_id={incident}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    app.get(format!("/workspace/incidents/{incident}/actions/{action}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Form");
+    app.patch(format!("/workspace/incidents/{incident}/actions/{action}"))
+        .acting_as(&user)
+        .json(json!({"_command_id":str::uuid(),"_revision":"1","description":"Comprobación corregida"}))
+        .header("accept", "text/html")
+        .await
+        .assert_redirect();
+    let actions = db::query!(
+        "SELECT jsonb_agg(description ORDER BY revision) FROM incident_action_revisions WHERE incident_id={incident}"
+    )
+    .scalar::<Value>()
+    .await?
+    .unwrap();
+    assert_eq!(actions, json!(["Comprobación", "Comprobación corregida"]));
+    for suffix in ["", "/portions", "/trace", "/route", "/revisions", "/incidents"] {
+        app.get(format!("/workspace/lots/{lot}{suffix}"))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Resource");
+    }
+    Ok(())
+}

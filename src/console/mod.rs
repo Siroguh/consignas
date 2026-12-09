@@ -5,6 +5,7 @@ mod inspire;
 mod process_deviations;
 mod process_ingestion;
 mod sync_production;
+mod web_users;
 
 use laravel::schedule::{self, Schedule};
 

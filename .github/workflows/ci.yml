@@ -55,6 +55,20 @@ jobs:
             - name: Test
               run: cargo test
 
+    frontend:
+        name: React and Inertia
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: '24'
+                  cache: npm
+            - run: npm ci
+            - run: npm run types:check
+            - run: npm run check
+            - run: npm run build
+
     home-assistant:
         name: Home Assistant integration
         runs-on: ubuntu-latest

@@ -1,0 +1,155 @@
+use crate::http::workspace::{forms, operations, presentation};
+use crate::models::{ApiToken, CataloguePolicy};
+use laravel::{
+    db,
+    inertia::{self, Page, props},
+    prelude::*,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[laravel::auth::page(home)]
+pub async fn index() -> laravel::Result<Page> {
+    let summary = db::query!("SELECT jsonb_build_object('lots',(SELECT count(*) FROM lots),'plans',(SELECT count(*) FROM plans WHERE archived_at IS NULL),'chambers',(SELECT count(*) FROM chambers WHERE archived_at IS NULL),'sensors',(SELECT count(*) FROM sensors WHERE archived_at IS NULL))").scalar::<Value>().await?;
+    Ok(inertia::render("Home", props! { summary }))
+}
+
+pub async fn account() -> Page {
+    inertia::render("Account", ())
+}
+
+pub async fn operations() -> Page {
+    let operations: Vec<_> = operations::all()
+        .into_iter()
+        .map(|op| json!({"title":op.title,"group":op.group,"method":op.method,"href":format!("/operations/{}",op.id)}))
+        .collect();
+    inertia::render("Operations", props! { operations })
+}
+
+pub async fn create(request: Request) -> laravel::Result<Page> {
+    let path = request.path();
+    let (op, params) = if let Some(id) = path.strip_prefix("/operations/") {
+        let op = operations::all().into_iter().find(|op| op.id == id).or_abort(404)?;
+        let mut fields: Vec<_> = op
+            .path
+            .split('/')
+            .filter(|s| s.starts_with('{'))
+            .map(|s| forms::parameter(s.trim_matches(['{', '}'])))
+            .collect();
+        if !fields.is_empty() {
+            forms::populate(&mut fields).await?;
+            return Ok(inertia::render(
+                "Form",
+                props! { title => op.title, description => "Selecciona el registro con el que quieres trabajar.", fields, action => format!("/operations/{id}/open"), method => "get", back => "/operations" },
+            ));
+        }
+        (op, BTreeMap::new())
+    } else {
+        let path = path.strip_prefix("/workspace").or_abort(404)?;
+        operations::all()
+            .into_iter()
+            .filter(|op| op.method != "get")
+            .find_map(|op| {
+                let resource = path.strip_suffix(op.form_suffix())?;
+                let params = op.parameters(resource)?;
+                Some((op, params))
+            })
+            .or_abort(404)?
+    };
+    let fields = forms::fields(&op, &params).await?;
+    let action = op.url(&params, false).or_abort(404)?;
+    Ok(inertia::render(
+        "Form",
+        props! { title => op.title, description => form_description(op.schema), fields, action, method => op.method, back => "/operations" },
+    ))
+}
+
+fn form_description(schema: &str) -> &'static str {
+    match schema {
+        "calendar" => {
+            "Publica el calendario completo de aplicación. Los periodos anteriores se conservan en el historial."
+        }
+        "mapping" => "Indica todos los periodos de asignación de este sensor. Las fechas y horas se expresan en UTC.",
+        "version" => "Define las etapas en su orden de aplicación. Las versiones publicadas conservan su contenido.",
+        "movement_revision" => {
+            "Indica la corrección y, cuando corresponda, cómo quedan los movimientos posteriores. Para cancelar, deja destino y cantidad vacíos."
+        }
+        "lot" => "Registra la entrada del lote en piezas enteras, con su fecha de origen y su cámara.",
+        "movement" => {
+            "Indica cuántas piezas salen de esta porción y cuál es su destino. El servidor conserva el recorrido del lote."
+        }
+        _ => "Completa los campos. Los cambios se validan y registran en el servidor.",
+    }
+}
+
+pub async fn show(request: Request) -> laravel::Result<Redirect> {
+    let id = request
+        .path()
+        .strip_prefix("/operations/")
+        .and_then(|p| p.strip_suffix("/open"))
+        .or_abort(404)?;
+    let op = operations::all().into_iter().find(|op| op.id == id).or_abort(404)?;
+    let values: BTreeMap<String, String> = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+        .into_owned()
+        .collect();
+    for (name, value) in &values {
+        let valid = if name == "action" {
+            value.parse::<laravel::str::Uuid>().is_ok()
+        } else {
+            value.parse::<i64>().is_ok_and(|id| id > 0)
+        };
+        if !op.path.contains(&format!("{{{name}}}")) || !valid {
+            return Err(laravel::abort(422));
+        }
+    }
+    Ok(Redirect::to(op.url(&values, true).or_abort(422)?))
+}
+
+pub async fn capture(Authenticated(token): Authenticated<ApiToken>) -> laravel::Result<Page> {
+    token.authorize(CataloguePolicy::read, ()).await?;
+    let source = laravel::config()
+        .section::<crate::config::services::HomeAssistant>()
+        .source_id;
+    let catalogue = if let Some(id) = source {
+        super::ingestion_sources::show(Authenticated(crate::http::guards::IngestionSource { id }))
+            .await?
+            .0
+    } else {
+        json!({"message":"No hay una fuente de captura configurada en este entorno."})
+    };
+    let content = presentation::content(&catalogue, "/sources");
+    Ok(inertia::render(
+        "Capture",
+        props! { content, configured => source.is_some(), can_write => token.can_write_catalogue, version => laravel::VERSION },
+    ))
+}
+
+#[laravel::input]
+#[validate(authorize(CataloguePolicy::write))]
+pub struct CaptureUpload {
+    #[validate(max_kilobytes(1024))]
+    file: laravel::http::UploadedFile,
+}
+
+pub async fn store_capture(
+    Params(kind): Params<String>,
+    Valid(input): Valid<CaptureUpload>,
+) -> laravel::Result<Redirect> {
+    let source = laravel::config()
+        .section::<crate::config::services::HomeAssistant>()
+        .source_id
+        .or_abort(422)?;
+    let bytes = input.file.bytes().await?;
+    let receipt = match kind.as_str() {
+        "batches" => crate::actions::ingestion::receive(source, &bytes).await?,
+        "history-pages" => crate::actions::recovery::page(source, &bytes).await?,
+        "capture-events" => crate::actions::recovery::event(source, &bytes).await?,
+        _ => return Err(laravel::abort(404)),
+    };
+    if receipt.conflict {
+        laravel::validation::invalid!(file => "El reporte entra en conflicto con una recepción anterior. Se ha conservado la evidencia.");
+    }
+    inertia::flash("notice", "Reporte recibido y guardado.")?;
+    inertia::flash("receipt", presentation::content(&receipt.body, ""))?;
+    Ok(Redirect::to("/capture"))
+}

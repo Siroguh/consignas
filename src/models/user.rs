@@ -9,6 +9,13 @@ pub struct User {
     pub id: u64,
     pub name: String,
     pub email: String,
+    pub actor_id: Option<i64>,
+    #[default]
+    pub can_write_catalogue: bool,
+    #[default]
+    pub can_write_plans: bool,
+    #[default]
+    pub can_write_production: bool,
     pub email_verified_at: Option<Timestamp>,
     #[serde(skip)]
     pub password: PasswordHash,

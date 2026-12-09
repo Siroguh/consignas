@@ -5,8 +5,6 @@
 - Run PostgreSQL and the application as separate services in Dokploy Docker Compose on 192.168.1.4, using `compose.dokploy.yaml`.
 - Operate Home Assistant exclusively through OpenCode Browse. Never use Visual Studio Code, Studio Code Server, SSH, consoles or terminals to access or modify Home Assistant.
 
-This is an API-only Laravel for Rust application. Do not add a web UI. Resource routes live under `/api`; `/up` returns JSON health status.
-
 ## Project Layout
 
 - `src/app.rs` — Application configuration (`Application::configure()`), migrations, auth, routing, and middleware.

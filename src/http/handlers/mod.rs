@@ -37,5 +37,7 @@ pub mod sensor_mapping_revisions;
 pub mod sensor_processing;
 pub mod sensor_readings;
 pub mod sensors;
+pub mod sessions;
 pub mod source_processing;
 pub mod sources;
+pub mod workspace;

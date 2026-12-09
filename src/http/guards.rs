@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::config::services::HomeAssistant;
-use crate::models::ApiToken;
+use crate::models::{ApiToken, User};
 
 #[derive(Clone, db::FromRow)]
 pub struct IngestionSource {
@@ -79,5 +79,31 @@ impl RequestGuard for ApiTokens {
             .filter(ApiToken::token_sha256.eq(digest) & ApiToken::revoked_at.is_null() & ApiToken::expires_at.gt(now))
             .first()
             .await
+    }
+}
+
+#[singleton]
+pub struct WebOperator;
+
+impl RequestGuard for WebOperator {
+    type User = ApiToken;
+
+    async fn user(&self, request: &Request) -> laravel::Result<Option<ApiToken>> {
+        let Some(user) = request.user::<User>().await? else {
+            return Ok(None);
+        };
+        if user.actor_id.is_none() {
+            return Err(laravel::abort(403));
+        }
+        let id = i64::try_from(user.id).map_err(|_| laravel::abort(403))?;
+        let now = laravel::now();
+        db::query!(
+            "SELECT 0::bigint AS id, actor_id, name, ''::text AS token_sha256,
+            can_write_catalogue, can_write_plans, can_write_production,
+            {now}::timestamptz AS created_at, {now}::timestamptz + interval '1 day' AS expires_at,
+            NULL::timestamptz AS revoked_at FROM users WHERE id = {id} AND actor_id IS NOT NULL"
+        )
+        .select_one_as()
+        .await
     }
 }

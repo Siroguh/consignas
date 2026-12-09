@@ -5,7 +5,8 @@ Seguimiento de temperatura y humedad durante la curación del jamón, relacionad
 Las reglas acordadas se conservan en [Decisiones de la aplicación](docs/database-plan.es.md).
 
 - Laravel for Rust y PostgreSQL; empaquetado en Docker.
-- Servicio solo API: los recursos se exponen bajo `/api` y la comprobación de salud JSON en `/up`. No hay interfaz web.
+- API bajo `/api`, salud JSON en `/up` e interfaz React con Inertia protegida por la autenticación de sesión de Laravel.
+- La interfaz utiliza los mismos handlers, políticas y acciones de la API. Los formularios no calculan reglas de negocio en el navegador.
 - PostgreSQL y la aplicación se ejecutan en dos contenedores separados. El contenedor de la aplicación ejecuta también el procesamiento periódico.
 - El despliegue en Dokploy utiliza `compose.dokploy.yaml`. Nginx Proxy Manager publica `https://consignas.villarroya.org` y reenvía a `http://192.168.1.4:18080`. PostgreSQL no publica un puerto en el servidor.
 - La integración se distribuye desde este repositorio mediante HACS, con el dominio `registros_camaras_v2`.
@@ -14,4 +15,19 @@ Las reglas acordadas se conservan en [Decisiones de la aplicación](docs/databas
 - Las correcciones conservan la evidencia y atribución anteriores.
 - El detalle de documentos sanitarios y avisos queda aplazado.
 
-La documentación recoge decisiones estables, no el estado de desarrollo ni el historial de cambios.
+## Desarrollo local de la interfaz
+
+Con PostgreSQL local disponible y `DATABASE_URL` apuntando a él:
+
+```sh
+npm ci
+npm run build
+cargo run -- migrate
+APP_URL=http://localhost:8000 SESSION_SECURE_COOKIE=false cargo run -- serve --host 127.0.0.1 --port 8000
+```
+
+Las cuentas se crean mediante `cargo run -- users:create correo nombre --password-file /ruta/privada`; el archivo debe contener una contraseña de al menos 12 caracteres. `--read-only` crea una cuenta de consulta. No hay registro público. Cada cuenta tiene un autor propio para la trazabilidad; los permisos se comprueban en el servidor. La contraseña puede cambiarse desde `/account`.
+
+Los formularios y las listas se definen en el backend. Las horas de los reportes y asignaciones de sensores se introducen en UTC; las fechas de producción conservan el calendario Europe/Madrid. La importación técnica recibe archivos originales sin reconstruir sus bytes.
+
+El diseño utiliza la base publicada en [vercel.com/design.md](https://vercel.com/design.md), conservada sin cambios en `public/assets/vercel-brand.css`. Los cambios de UI se verifican primero en local; su despliegue requiere autorización posterior.

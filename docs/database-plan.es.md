@@ -4,7 +4,7 @@
 
 - Registrar las condiciones de temperatura y humedad de las cámaras y relacionarlas con los planes y el recorrido de los lotes de jamón.
 - Usar Laravel for Rust, PostgreSQL y empaquetado en Docker. El proveedor de PostgreSQL no forma parte de las reglas de negocio.
-- La aplicación funciona exclusivamente por API, sin interfaz web.
+- La aplicación expone una API y una interfaz React con Inertia, protegida por la autenticación de sesión de Laravel. La interfaz ofrece formularios para las operaciones de la API; las validaciones, permisos y reglas de negocio residen en el backend.
 - Home Assistant captura, conserva y entrega reportes. La aplicación resuelve planes, lotes, consignas, cálculos e incidencias.
 - Conservar originales, correcciones y atribución para la trazabilidad del producto.
 - Documentar únicamente decisiones estables; no mantener inventarios del estado de desarrollo, diarios de cambios ni resultados de pruebas.
