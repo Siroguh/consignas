@@ -1,4 +1,5 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
+import { FormField } from './FormControls';
 
 export type Field = {
     name: string;
@@ -38,14 +39,12 @@ export default function Fields({ fields, errors, prefix = '' }: Props) {
 }
 
 function Input({ field, errors, name }: { field: Field; errors: Record<string, string>; name: string }) {
-    const id = useId();
     const errorKey = name.replaceAll('[', '.').replaceAll(']', '');
     const error = errors[errorKey];
     if (field.kind === 'hidden') return <input type="hidden" name={name} value={String(field.value ?? '')} />;
     if (field.kind === 'list') return <Rows field={field} errors={errors} name={name} />;
     if (field.kind === 'object') return <ObjectFields field={field} name={name} errors={errors} />;
     const common = {
-        id,
         name,
         required: field.required,
         min: field.constraints.min ?? undefined,
@@ -55,40 +54,31 @@ function Input({ field, errors, name }: { field: Field; errors: Record<string, s
         maxLength: field.constraints.max_length ?? undefined,
         pattern: field.constraints.pattern ?? undefined,
         defaultValue: field.value === null ? '' : String(field.value),
-        'aria-invalid': Boolean(error),
-        'aria-describedby': `${id}-help ${id}-error`,
     };
     return (
-        <div className="vbg-field">
-            <label className="vbg-label" htmlFor={id}>
-                {field.label}
-                {!field.required && <span className="vbg-meta"> · Opcional</span>}
-            </label>
-            {field.kind === 'textarea' ? (
-                <textarea {...common} rows={3} />
-            ) : field.kind === 'select' || field.kind === 'lookup' ? (
-                <select {...common}>
-                    <option value="">{field.required ? 'Seleccionar…' : 'Sin selección'}</option>
-                    {field.options.map((option) => (
-                        <option key={option.value} value={option.value}>
-                            {option.label}
-                        </option>
-                    ))}
-                </select>
-            ) : (
-                <input
-                    {...common}
-                    type={field.kind === 'decimal' ? 'number' : field.kind}
-                    inputMode={field.kind === 'decimal' ? 'decimal' : undefined}
-                />
-            )}
-            <p id={`${id}-help`} className="vbg-helper">
-                {field.help}
-            </p>
-            <p id={`${id}-error`} className="vbg-error">
-                {error}
-            </p>
-        </div>
+        <FormField label={field.label} optional={!field.required} help={field.help} error={error}>
+            {(attributes) =>
+                field.kind === 'textarea' ? (
+                    <textarea {...common} {...attributes} rows={3} />
+                ) : field.kind === 'select' || field.kind === 'lookup' ? (
+                    <select {...common} {...attributes}>
+                        <option value="">{field.required ? 'Seleccionar…' : 'Sin selección'}</option>
+                        {field.options.map((option) => (
+                            <option key={option.value} value={option.value}>
+                                {option.label}
+                            </option>
+                        ))}
+                    </select>
+                ) : (
+                    <input
+                        {...common}
+                        {...attributes}
+                        type={field.kind === 'decimal' ? 'number' : field.kind}
+                        inputMode={field.kind === 'decimal' ? 'decimal' : undefined}
+                    />
+                )
+            }
+        </FormField>
     );
 }
 

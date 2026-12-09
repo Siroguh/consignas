@@ -1,5 +1,6 @@
-import { Link } from '@inertiajs/react';
 import Layout from '../layouts/Layout';
+import PageHeader from '../components/PageHeader';
+import ActionLinks from '../components/ActionLinks';
 
 export default function Home({
     summary,
@@ -8,10 +9,10 @@ export default function Home({
 }) {
     return (
         <Layout title="Registro de producción">
-            <header className="vbg-custom-title">
-                <h1 className="vbg-title">Registro de producción</h1>
-                <p>Lotes, condiciones de las cámaras y decisiones, en un mismo registro.</p>
-            </header>
+            <PageHeader
+                title="Registro de producción"
+                description="Lotes, condiciones de las cámaras y decisiones, en un mismo registro."
+            />
             <div className="vbg-custom-start">
                 <section>
                     <h2 className="vbg-heading-24">Trabajar con un lote</h2>
@@ -19,32 +20,39 @@ export default function Home({
                         Registra una entrada o abre un lote para consultar sus porciones, trasladar piezas y seguir su
                         recorrido.
                     </p>
-                    <div className="vbg-custom-actions">
-                        <Link className="vbg-button" href="/workspace/lots/new">
-                            Registrar lote
-                        </Link>
-                        <Link href="/workspace/lots">Consultar {summary.lots} lotes</Link>
-                    </div>
+                    <ActionLinks
+                        label="Acciones de lotes"
+                        links={[
+                            { label: 'Registrar lote', href: '/workspace/lots/new', write: true },
+                            { label: `Consultar ${summary.lots} lotes`, href: '/workspace/lots' },
+                        ]}
+                    />
                 </section>
                 <section>
                     <h2 className="vbg-heading-24">Preparar las cámaras</h2>
                     <p>
-                        Define las etapas de los planes y asigna su calendario. Consulta después la consigna calculada
-                        para cada cámara.
+                        Consulta el plan propio de cada cámara y modifica sus condiciones. Los cambios conservan la
+                        antigüedad de los lotes y el historial.
                     </p>
-                    <div className="vbg-custom-actions">
-                        <Link href="/workspace/chambers">Ver {summary.chambers} cámaras</Link>
-                        <Link href="/workspace/plans">Ver {summary.plans} planes</Link>
-                    </div>
+                    <ActionLinks
+                        label="Acciones de cámaras"
+                        links={[
+                            { label: `Ver ${summary.chambers} cámaras`, href: '/workspace/chambers' },
+                            { label: `Ver ${summary.plans} planes`, href: '/workspace/plans' },
+                        ]}
+                    />
                 </section>
             </div>
             <section className="vbg-custom-section">
                 <h2 className="vbg-heading-24">Seguimiento</h2>
-                <div className="vbg-custom-actions">
-                    <Link href="/workspace/incidents">Gestionar incidencias</Link>
-                    <Link href="/workspace/sensors">Consultar {summary.sensors} sensores</Link>
-                    <Link href="/capture">Consultar captura y recepción</Link>
-                </div>
+                <ActionLinks
+                    label="Seguimiento de producción"
+                    links={[
+                        { label: 'Gestionar incidencias', href: '/workspace/incidents' },
+                        { label: `Consultar ${summary.sensors} sensores`, href: '/workspace/sensors' },
+                        { label: 'Consultar captura y recepción', href: '/capture' },
+                    ]}
+                />
             </section>
         </Layout>
     );

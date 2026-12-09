@@ -1,6 +1,9 @@
-import { Form as InertiaForm, Link } from '@inertiajs/react';
+import { Form as InertiaForm, Link, usePage } from '@inertiajs/react';
+import { useState } from 'react';
 import Layout from '../layouts/Layout';
 import Fields, { type Field } from '../components/Fields';
+import PageHeader from '../components/PageHeader';
+import { SubmitButton, ValidationErrors } from '../components/FormControls';
 
 export type FormProps = {
     title: string;
@@ -9,16 +12,24 @@ export type FormProps = {
     method: 'get' | 'post' | 'patch' | 'delete';
     fields: Field[];
     back: string;
+    submit_label?: string;
 };
 
-export default function FormPage({ title, description, action, method, fields, back }: FormProps) {
+export default function FormPage(props: FormProps) {
+    return <FormDraft key={`${props.method}:${props.action}`} {...props} />;
+}
+
+function FormDraft(props: FormProps) {
+    // Keep the command and revision tokens attached to the original draft after validation redirects.
+    const [{ title, description, action, method, fields, back, submit_label }] = useState(props);
+    const { url } = usePage();
     return (
         <Layout title={title}>
-            <header className="vbg-custom-title">
-                <Link href={back}>Volver a las operaciones</Link>
-                <h1 className="vbg-title">{title}</h1>
-                <p>{description}</p>
-            </header>
+            <PageHeader
+                title={title}
+                description={description}
+                back={{ href: back, label: 'Volver a las operaciones' }}
+            />
             <InertiaForm
                 key={action}
                 action={action}
@@ -28,23 +39,22 @@ export default function FormPage({ title, description, action, method, fields, b
             >
                 {({ errors, processing }) => (
                     <>
-                        {Object.keys(errors).length > 0 && (
-                            <div className="vbg-error" role="alert">
-                                <p>No se ha guardado. Revisa los campos indicados.</p>
-                                <ul>
-                                    {Object.entries(errors).map(([field, error]) => (
-                                        <li key={field}>{error}</li>
-                                    ))}
-                                </ul>
-                            </div>
+                        <ValidationErrors errors={errors} />
+                        {errors.conflict && (
+                            <p>
+                                Tu borrador conserva los datos y la revisión que abriste.{' '}
+                                <Link href={url} preserveState={false}>
+                                    Descartar borrador y cargar datos actuales
+                                </Link>
+                            </p>
                         )}
                         <div className="vbg-custom-fields">
                             <Fields fields={fields} errors={errors} />
                         </div>
                         <div className="vbg-custom-actions">
-                            <button className="vbg-button" type="submit" disabled={processing}>
-                                {processing ? 'Procesando…' : method === 'get' ? 'Consultar' : 'Guardar cambios'}
-                            </button>
+                            <SubmitButton processing={processing}>
+                                {submit_label ?? (method === 'get' ? 'Consultar' : 'Guardar cambios')}
+                            </SubmitButton>
                             <Link href={back}>Cancelar</Link>
                         </div>
                     </>

@@ -1,7 +1,8 @@
 import { Form, Head, Link, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
-export type NavLink = { label: string; href: string; write?: boolean };
+import type { NavLink } from '../components/ActionLinks';
+export type { NavLink } from '../components/ActionLinks';
 type Shared = { user: { name: string; email: string } | null; navigation: NavLink[]; [key: string]: unknown };
 
 export default function Layout({ title, children }: { title: string; children: ReactNode }) {

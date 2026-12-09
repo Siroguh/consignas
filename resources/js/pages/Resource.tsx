@@ -1,7 +1,10 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form } from '@inertiajs/react';
 import Layout, { type NavLink } from '../layouts/Layout';
 import Fields, { type Field } from '../components/Fields';
 import Content, { type ContentNode } from '../components/Content';
+import PageHeader from '../components/PageHeader';
+import ActionLinks from '../components/ActionLinks';
+import { SubmitButton, ValidationErrors } from '../components/FormControls';
 
 type Props = {
     title: string;
@@ -29,30 +32,19 @@ export default function Resource({
 }: Props) {
     return (
         <Layout title={title}>
-            <header className="vbg-custom-title">
-                {group !== title && <p className="vbg-meta">{group}</p>}
-                <h1 className="vbg-title">{title}</h1>
-                {description && <p>{description}</p>}
-            </header>
-            <nav className="vbg-custom-resource-links" aria-label="Operaciones del registro">
-                {links.map((link) => (
-                    <Link key={link.href} href={link.href} className={link.write ? 'vbg-button' : undefined}>
-                        {link.label}
-                    </Link>
-                ))}
-            </nav>
+            <PageHeader title={title} group={group} description={description} />
+            <ActionLinks links={links} className="vbg-custom-resource-links" label="Operaciones del registro" />
             {fields.length > 0 && (
                 <details className="vbg-custom-filters">
                     <summary>Filtrar o cambiar la consulta</summary>
                     <Form action={action} method="get">
                         {({ errors, processing }) => (
                             <>
+                                <ValidationErrors errors={errors} />
                                 <div className="vbg-custom-fields">
                                     <Fields fields={fields} errors={errors} />
                                 </div>
-                                <button className="vbg-button" disabled={processing}>
-                                    Aplicar filtros
-                                </button>
+                                <SubmitButton processing={processing}>Aplicar filtros</SubmitButton>
                             </>
                         )}
                     </Form>
@@ -68,13 +60,7 @@ export default function Resource({
                     <Content node={details} />
                 </details>
             )}
-            <nav aria-label="Paginación" className="vbg-custom-actions">
-                {pagination.map((link) => (
-                    <Link key={link.href} href={link.href}>
-                        {link.label}
-                    </Link>
-                ))}
-            </nav>
+            <ActionLinks links={pagination} label="Paginación" />
         </Layout>
     );
 }

@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react';
 import Layout from '../layouts/Layout';
+import PageHeader from '../components/PageHeader';
 
 export default function ErrorPage({ status }: { status: number }) {
     const descriptions: Record<number, string> = {
@@ -12,11 +13,12 @@ export default function ErrorPage({ status }: { status: number }) {
     };
     return (
         <Layout title={`Error ${status}`}>
-            <header className="vbg-custom-title">
-                <h1 className="vbg-title">No se puede abrir esta página</h1>
-                <p>{descriptions[status] ?? 'Revisa la solicitud y vuelve a intentarlo.'}</p>
+            <PageHeader
+                title="No se puede abrir esta página"
+                description={descriptions[status] ?? 'Revisa la solicitud y vuelve a intentarlo.'}
+            >
                 <p className="vbg-meta">Código {status}</p>
-            </header>
+            </PageHeader>
             <Link href="/">Volver al inicio</Link>
         </Layout>
     );

@@ -1,6 +1,8 @@
 import { Form, usePage } from '@inertiajs/react';
 import Layout from '../layouts/Layout';
 import Content, { type ContentNode } from '../components/Content';
+import PageHeader from '../components/PageHeader';
+import { InputField, SubmitButton, ValidationErrors } from '../components/FormControls';
 
 export default function Capture({
     content,
@@ -16,10 +18,10 @@ export default function Capture({
     const { flash } = usePage();
     return (
         <Layout title="Captura y recepción">
-            <header className="vbg-custom-title">
-                <h1 className="vbg-title">Captura y recepción</h1>
-                <p>Catálogo que utiliza Home Assistant. Laravel {version}.</p>
-            </header>
+            <PageHeader
+                title="Captura y recepción"
+                description={`Catálogo que utiliza Home Assistant. Laravel ${version}.`}
+            />
             <Content node={content} />
             {configured && can_write && (
                 <section className="vbg-custom-section">
@@ -38,22 +40,18 @@ export default function Capture({
                             <Form action={`/capture/${kind}`} method="post">
                                 {({ errors, processing }) => (
                                     <div className="vbg-custom-form">
-                                        <div className="vbg-field">
-                                            <label className="vbg-label" htmlFor={kind}>
-                                                Archivo JSON original (máximo 1 MB)
-                                            </label>
-                                            <input
-                                                id={kind}
-                                                name="file"
-                                                type="file"
-                                                accept=".json,application/json"
-                                                required
-                                            />
-                                            <p className="vbg-error">{errors.file}</p>
-                                        </div>
-                                        <button className="vbg-button" disabled={processing}>
-                                            {processing ? 'Importando…' : 'Importar reporte'}
-                                        </button>
+                                        <ValidationErrors errors={errors} />
+                                        <InputField
+                                            name="file"
+                                            type="file"
+                                            label="Archivo JSON original (máximo 1 MB)"
+                                            accept=".json,application/json"
+                                            required
+                                            error={errors.file}
+                                        />
+                                        <SubmitButton processing={processing} pendingLabel="Importando…">
+                                            Importar reporte
+                                        </SubmitButton>
                                     </div>
                                 )}
                             </Form>
