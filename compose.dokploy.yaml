@@ -1,6 +1,6 @@
 services:
     app:
-        image: ghcr.io/siroguh/consignas:0.4.0
+        image: ghcr.io/siroguh/consignas:0.4.1
         restart: unless-stopped
         init: true
         environment:
@@ -8,6 +8,7 @@ services:
             APP_DEBUG: 'false'
             APP_NAME: Consignas
             APP_URL: ${APP_URL:-https://consignas.villarroya.org}
+            TRUSTED_PROXIES: ${TRUSTED_PROXIES:-192.168.1.2}
             APP_KEY: ${APP_KEY:?Set APP_KEY}
             DATABASE_URL: postgres://registros_camaras2:${DEV_DB_PASSWORD}@database:5432/registros_camaras2
             DB_CONNECTION: postgres

@@ -13,7 +13,16 @@ pub fn configure() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<crate::models::User>>();
         })
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
+            let proxy = config.section::<crate::config::services::ReverseProxy>();
+            if let Some(addresses) = &proxy.trusted_proxies {
+                middleware.trust_proxies(
+                    addresses
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|address| !address.is_empty()),
+                );
+            }
             middleware.web(|web| {
                 web.append(inertia::middleware(crate::http::middleware::HandleInertiaRequests));
             });

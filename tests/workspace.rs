@@ -19,6 +19,32 @@ async fn operator(write: bool) -> laravel::Result<User> {
     Ok(user)
 }
 
+fn proxied_app() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", "http://localhost")
+        .with_env("TRUSTED_PROXIES", "192.168.1.2")
+        .create()
+}
+
+#[laravel::test(app = proxied_app)]
+async fn login_preserves_https_only_from_the_configured_proxy(app: Application) -> laravel::Result<()> {
+    let user = operator(true).await?;
+    app.post("/login")
+        .with_ip([192, 168, 1, 2])
+        .header("x-forwarded-proto", "https")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await
+        .assert_redirect_to("https://localhost/")
+        .assert_authenticated_as(&user);
+    app.post("/login")
+        .with_ip([192, 168, 1, 3])
+        .header("x-forwarded-proto", "https")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await
+        .assert_redirect_to("http://localhost/");
+    Ok(())
+}
+
 #[laravel::test]
 async fn workspace_requires_a_session_and_api_still_requires_a_bearer(app: Application) -> laravel::Result<()> {
     app.get("/").await.assert_redirect_to("/login");
