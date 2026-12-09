@@ -1,4 +1,4 @@
-use app::actions::{api_tokens, chamber_plans, chambers, plans};
+use app::actions::{api_tokens, chamber_plans, chambers, plans, production};
 use app::models::Chamber;
 use laravel::{db, str, testing::prelude::*};
 use serde_json::Value;
@@ -431,7 +431,7 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
     let (actor, token) = operator(true).await?;
     let (_, production_token) = api_tokens::issue(actor, "Plan and production setup", false, true, true, 30).await?;
     let chamber = Chamber::query()
-        .filter(Chamber::code.eq("villarroya-01-01-102"))
+        .filter(Chamber::code.eq("villarroya-01-01-103"))
         .first()
         .await?
         .unwrap();
@@ -451,15 +451,20 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
     }).await?;
     let owned = plans::copy_to_chamber(chamber.id, template.id, actor, str::uuid(), "Assign owned plan").await?;
     let today = app::actions::production_commands::today()?;
-    let reception = app
-        .post("/api/lots")
-        .token(&production_token)
-        .json(json!({
-            "command_id":str::uuid(), "code":"CATALOGUE-LOT", "created_on":today, "quantity":"10", "unit":"pieces",
-            "chamber_id":chamber.id, "occurred_on":today, "reason":"Occupy chamber"
-        }))
-        .await;
-    reception.assert_ok();
+    let reception = production::receive(
+        actor,
+        &production::Reception {
+            command_id: str::uuid(),
+            code: "CATALOGUE-LOT".into(),
+            created_on: today,
+            quantity: "10".into(),
+            unit: "pieces".into(),
+            chamber_id: chamber.id,
+            occurred_on: today,
+            reason: "Occupy chamber with legacy lot".into(),
+        },
+    )
+    .await?;
     let before = db::query!("SELECT to_jsonb(c) FROM chamber_controls c WHERE chamber_id = {chamber.id}")
         .scalar::<Value>()
         .await?
@@ -479,7 +484,7 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
         .await?
         .unwrap();
     assert_eq!(before, after);
-    assert_eq!(before["reference_lot_id"], reception.json()["lot_id"]);
+    assert_eq!(before["reference_lot_id"], reception["lot_id"]);
     assert_eq!(
         db::query!("SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM lot_portions p WHERE chamber_id = {chamber.id}")
             .scalar::<Value>()
@@ -521,10 +526,7 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
         .await?
         .unwrap();
     let moved = app
-        .post(format!(
-            "/api/lot-portions/{}/movements",
-            reception.json()["portion_id"]
-        ))
+        .post(format!("/api/lot-portions/{}/movements", reception["portion_id"]))
         .token(&production_token)
         .json(json!({"command_id":str::uuid(), "destination_id":terminal.id,
             "quantity":"10", "occurred_on":today,"reason":"Empty chamber"}))
@@ -562,26 +564,39 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
             .plan_version_id,
         owned["id"].as_i64()
     );
-    app.post("/api/lots").token(&production_token).json(json!({"command_id":str::uuid(), "code":"BLOCKED",
-        "created_on":today,"quantity":"1","unit":"pieces","chamber_id":chamber.id,"occurred_on":today,"reason":"New entry"}))
-        .await.assert_status(422);
-
     let other = Chamber::query()
-        .filter(Chamber::code.eq("villarroya-01-01-103"))
+        .filter(Chamber::code.eq("villarroya-01-01-104"))
         .first()
         .await?
         .unwrap();
-    let incoming = app.post("/api/lots").token(&production_token).json(json!({"command_id":str::uuid(), "code":"INCOMING",
-        "created_on":today,"quantity":"1","unit":"pieces","chamber_id":other.id,"occurred_on":today,"reason":"New lot elsewhere"})).await;
-    incoming.assert_ok();
-    app.post(format!("/api/lot-portions/{}/movements", incoming.json()["portion_id"]))
+    app.post("/api/lots")
+        .token(&production_token)
+        .json(json!({"command_id":str::uuid(), "code":"BLOCKED",
+            "quantity":"1","unit":"pieces","destination_id":chamber.id,"occurred_on":today,"reason":"New entry"}))
+        .await
+        .assert_status(422);
+    let incoming = production::receive(
+        actor,
+        &production::Reception {
+            command_id: str::uuid(),
+            code: "INCOMING".into(),
+            created_on: today,
+            quantity: "1".into(),
+            unit: "pieces".into(),
+            chamber_id: other.id,
+            occurred_on: today,
+            reason: "Legacy lot elsewhere".into(),
+        },
+    )
+    .await?;
+    app.post(format!("/api/lot-portions/{}/movements", incoming["portion_id"]))
         .token(&production_token)
         .json(json!({"command_id":str::uuid(),"destination_id":chamber.id,
             "quantity":"1","occurred_on":today,"reason":"New incoming movement"}))
         .await
         .assert_status(422);
 
-    let lot = reception.json()["lot_id"].as_i64().unwrap();
+    let lot = reception["lot_id"].as_i64().unwrap();
     let route_revision = app::actions::movement_replay::route_revision(lot).await?;
     app.patch(format!("/api/lots/{lot}")).token(&production_token).json(json!({"command_id":str::uuid(),
         "expected_revision":0,"expected_route_revision":route_revision,"code":"CORRECTED-HISTORICAL","reason":"Correct historical lot"}))

@@ -83,6 +83,13 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
             .scalar::<i64>()
             .await?
             .or_abort(404)?;
+        if db::query!("SELECT EXISTS(SELECT 1 FROM lot_intakes i LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
+            LEFT JOIN effective_movements m ON m.movement_id=t.command_id
+            WHERE i.lot_id={original.lot_id} AND (t.lot_id IS NULL OR m.status='cancelled'))")
+            .scalar::<bool>().await?.unwrap_or(true)
+        {
+            invalid!(portion => "The initial stay in chamber 102 ends automatically after 15 calendar days.");
+        }
         if db::query!("SELECT EXISTS(SELECT 1 FROM portion_consumptions WHERE portion_id = {portion})")
             .scalar::<bool>()
             .await?
@@ -197,6 +204,32 @@ pub(super) async fn reselect(
     chosen: Option<i64>,
     cause: &str,
 ) -> laravel::Result<()> {
+    reselect_with_policy(chamber, on, actor, command, ReferenceSelection::Manual(chosen), cause).await
+}
+
+pub(super) async fn reselect_automatic(
+    chamber: i64,
+    on: Date,
+    actor: i64,
+    command: i64,
+    cause: &str,
+) -> laravel::Result<()> {
+    reselect_with_policy(chamber, on, actor, command, ReferenceSelection::Automatic, cause).await
+}
+
+enum ReferenceSelection {
+    Manual(Option<i64>),
+    Automatic,
+}
+
+async fn reselect_with_policy(
+    chamber: i64,
+    on: Date,
+    actor: i64,
+    command: i64,
+    selection: ReferenceSelection,
+    cause: &str,
+) -> laravel::Result<()> {
     let state = control::load(chamber).await?;
     let candidates = db::query!(
         "WITH occupants AS (SELECT DISTINCT l.id, l.created_on FROM effective_lots l JOIN lot_portions p ON p.lot_id = l.id
@@ -209,6 +242,10 @@ pub(super) async fn reselect(
     if state.reference_lot_id.is_some_and(|id| candidates.contains(&id)) {
         return Ok(());
     }
+    let chosen = match selection {
+        ReferenceSelection::Manual(chosen) => chosen,
+        ReferenceSelection::Automatic => candidates.first().copied(),
+    };
     let next = match (candidates.as_slice(), chosen) {
         ([], None) => None,
         ([only], None) => Some(*only),
@@ -263,10 +300,12 @@ async fn chronology(chamber: i64, on: Date) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn touch(chamber: i64, on: Date) -> laravel::Result<()> {
-    db::query!("UPDATE chamber_controls SET last_operation_on = {on} WHERE chamber_id = {chamber}")
-        .update()
-        .await?;
+pub(super) async fn touch(chamber: i64, on: Date) -> laravel::Result<()> {
+    db::query!(
+        "UPDATE chamber_controls SET last_operation_on = GREATEST(last_operation_on, {on}) WHERE chamber_id = {chamber}"
+    )
+    .update()
+    .await?;
     Ok(())
 }
 

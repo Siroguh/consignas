@@ -66,6 +66,14 @@ pub async fn route_revision(lot: i64) -> laravel::Result<i64> {
 }
 
 pub async fn prepare(lot: i64, movement: i64, correction: &Correction) -> laravel::Result<Replay> {
+    prepare_route(lot, movement, correction, false).await
+}
+
+pub(crate) async fn prepare_managed(lot: i64, movement: i64, correction: &Correction) -> laravel::Result<Replay> {
+    prepare_route(lot, movement, correction, true).await
+}
+
+async fn prepare_route(lot: i64, movement: i64, correction: &Correction, automatic: bool) -> laravel::Result<Replay> {
     let route = db::query!("SELECT movement_id,input_portion_id,command_id,revision_id,revision,status,
         destination_id,quantity::text AS quantity,occurred_on FROM effective_movements WHERE lot_id = {lot} ORDER BY movement_id LIMIT 1001")
         .select_as::<Movement>().await?;
@@ -148,6 +156,7 @@ pub async fn prepare(lot: i64, movement: i64, correction: &Correction) -> larave
         }
         if let Some(destination) = definition.destination_id
             && (node.movement_id == movement || overrides.contains_key(&node.movement_id))
+            && !(automatic && node.status == "corrected" && node.destination_id == Some(destination))
         {
             super::production::destination(destination, true).await?;
         }

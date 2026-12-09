@@ -1,4 +1,4 @@
-use app::actions::{api_tokens, chamber_control, chamber_plans, plans};
+use app::actions::{api_tokens, chamber_control, chamber_plans, plans, production};
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -108,19 +108,28 @@ async fn setup(app: &Application) -> laravel::Result<Setup> {
     })
 }
 
-fn reception(chamber: i64, origin: &str, quantity: &str) -> Value {
-    json!({"command_id":str::uuid(), "code":format!("LOT-{origin}"), "created_on":origin, "quantity":quantity,
-        "unit":"pieces", "chamber_id":chamber, "occurred_on":"2026-12-08", "reason":"Receive lot"})
+fn reception(destination: i64, on: &str, quantity: &str) -> Value {
+    json!({"command_id":str::uuid(), "code":format!("LOT-{on}"), "quantity":quantity,
+        "unit":"pieces", "destination_id":destination, "occurred_on":on, "reason":"Receive lot"})
 }
 
-async fn receive(app: &Application, s: &Setup, chamber: i64, origin: &str, quantity: &str) -> Value {
-    let response = app
-        .post("/api/lots")
-        .token(&s.token)
-        .json(reception(chamber, origin, quantity))
-        .await;
-    response.assert_ok();
-    response.json()
+fn legacy_reception(chamber: i64, origin: &str, quantity: &str) -> production::Reception {
+    production::Reception {
+        command_id: str::uuid(),
+        code: format!("LOT-{origin}"),
+        created_on: origin.parse().unwrap(),
+        quantity: quantity.into(),
+        unit: "pieces".into(),
+        chamber_id: chamber,
+        occurred_on: "2026-12-08".parse().unwrap(),
+        reason: "Legacy lot fixture".into(),
+    }
+}
+
+async fn receive(_app: &Application, s: &Setup, chamber: i64, origin: &str, quantity: &str) -> Value {
+    production::receive(s.actor, &legacy_reception(chamber, origin, quantity))
+        .await
+        .expect("Receive legacy lot fixture")
 }
 
 async fn current(app: &Application, s: &Setup, chamber: i64) -> Value {
@@ -374,20 +383,58 @@ async fn skipped_plan_changes_cannot_resurrect_a_manual_even_when_the_original_p
 }
 
 #[laravel::test]
+async fn http_receptions_require_chamber_102_and_matching_origin_and_replay_the_original_receipt(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let input = reception(s.other, "2026-12-08", "10");
+    for (field, value) in [("chamber_id", json!(s.other)), ("created_on", json!("2026-11-20"))] {
+        let mut invalid = input.clone();
+        invalid[field] = value;
+        app.post("/api/lots")
+            .token(&s.token)
+            .json(invalid)
+            .await
+            .assert_status(422);
+    }
+    app.assert_database_count("lots", 0).await;
+    let received = app.post("/api/lots").token(&s.token).json(input.clone()).await;
+    received.assert_ok();
+    app.post("/api/lots")
+        .token(&s.token)
+        .json(input.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(received.json());
+    let mut conflicting = input;
+    conflicting["quantity"] = json!("11");
+    app.post("/api/lots")
+        .token(&s.token)
+        .json(conflicting)
+        .await
+        .assert_status(409);
+    app.get(format!("/api/lots/{}", received.json()["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.created_on", "2026-12-08");
+    app.get(format!("/api/lots/{}/portions", received.json()["lot_id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.chamber_id", s.chamber);
+    app.assert_database_count("lots", 1).await;
+    app.assert_database_count("production_commands", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
 async fn portion_splits_preserve_exact_quantities_and_retries_cannot_move_product_twice(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let body = reception(s.chamber, "2026-11-20", "100");
-    let response = app.post("/api/lots").token(&s.token).json(body.clone()).await;
-    response.assert_ok();
-    app.post("/api/lots")
-        .token(&s.token)
-        .json(body)
-        .await
-        .assert_ok()
-        .assert_exact_json(response.json());
-    let lot = response.json();
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "100").await;
     let path = format!("/api/lot-portions/{}/movements", lot["portion_id"]);
     let body = movement(s.other, "30");
     let moved = app.post(&path).token(&s.token).json(body.clone()).await;
@@ -436,11 +483,11 @@ async fn production_accepts_only_whole_pieces_in_receptions_movements_and_correc
     for quantity in ["0", "-1", "1.5"] {
         app.post("/api/lots")
             .token(&s.token)
-            .json(reception(s.chamber, "2026-11-20", quantity))
+            .json(reception(s.other, "2026-12-08", quantity))
             .await
             .assert_invalid(&["quantity"]);
     }
-    let mut kilos = reception(s.chamber, "2026-11-20", "10");
+    let mut kilos = reception(s.other, "2026-12-08", "10");
     kilos["unit"] = json!("kg");
     app.post("/api/lots")
         .token(&s.token)
@@ -449,11 +496,11 @@ async fn production_accepts_only_whole_pieces_in_receptions_movements_and_correc
         .assert_invalid(&["unit"]);
     app.assert_database_count("lots", 0).await;
 
-    let mut input = reception(s.chamber, "2026-11-20", "10");
+    let mut input = reception(s.other, "2026-12-08", "10");
     input.as_object_mut().unwrap().remove("unit");
     let received = app.post("/api/lots").token(&s.token).json(input).await;
     received.assert_ok().assert_json_path("unit", "pieces");
-    let lot = received.json();
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     app.post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
         .token(&s.token)
         .json(movement(s.other, "2.5"))
@@ -465,7 +512,7 @@ async fn production_accepts_only_whole_pieces_in_receptions_movements_and_correc
         .json(correction(0, Some(s.other), Some("3.5")))
         .await
         .assert_invalid(&["quantity"]);
-    app.assert_database_count("production_commands", 2).await;
+    app.assert_database_count("production_commands", 3).await;
     app.assert_database_count("movement_revisions", 0).await;
     app.get(format!("/api/lots/{}", lot["lot_id"]))
         .token(&s.token)
@@ -548,8 +595,7 @@ async fn a_lot_can_split_and_reunite_on_the_same_day_without_merging_lots_or_los
 #[laravel::test]
 async fn future_receptions_and_movements_do_not_change_stock(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let mut input = reception(s.chamber, "2026-11-20", "10");
-    input["occurred_on"] = json!("2026-12-09");
+    let input = reception(s.other, "2026-12-09", "10");
     app.post("/api/lots")
         .token(&s.token)
         .json(input)
@@ -645,7 +691,7 @@ async fn manual_changes_enforce_permissions_revision_identity_and_valid_limits(
     let (_, read) = api_tokens::issue(s.actor, "Plans only", false, true, false, 30).await?;
     app.post("/api/lots")
         .token(&read)
-        .json(reception(s.chamber, "2026-11-20", "10"))
+        .json(reception(s.other, "2026-12-08", "10"))
         .await
         .assert_status(403);
     let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
@@ -741,8 +787,7 @@ async fn empty_or_unassigned_chambers_cannot_accept_unanchored_manual_setpoints(
         .await
         .assert_status(409);
     app.assert_database_count("manual_setpoints", 0).await;
-    let mut backdated = reception(s.chamber, "2026-11-20", "10");
-    backdated["occurred_on"] = json!("2026-12-01");
+    let backdated = reception(s.other, "2026-12-01", "10");
     app.post("/api/lots").token(&s.token).json(backdated).await.assert_ok();
     Ok(())
 }
@@ -1619,20 +1664,19 @@ async fn backdated_corrections_preserve_recorded_setpoints_and_use_today_for_cur
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let mut body = reception(s.chamber, "2026-11-20", "10");
-    body["occurred_on"] = json!("2026-12-01");
-    let lot = app.post("/api/lots").token(&s.token).json(body).await;
-    lot.assert_ok();
+    let mut input = legacy_reception(s.chamber, "2026-11-20", "10");
+    input.occurred_on = "2026-12-01".parse()?;
+    let lot = production::receive(s.actor, &input).await?;
     let mut body = movement(s.other, "6");
     body["occurred_on"] = json!("2026-12-02");
     let moved = app
-        .post(format!("/api/lot-portions/{}/movements", lot.json()["portion_id"]))
+        .post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
         .token(&s.token)
         .json(body)
         .await;
     moved.assert_ok();
     let before = app
-        .get(format!("/api/lots/{}/trace", lot.json()["lot_id"]))
+        .get(format!("/api/lots/{}/trace", lot["lot_id"]))
         .token(&s.token)
         .await;
     before.assert_ok();
@@ -1646,7 +1690,7 @@ async fn backdated_corrections_preserve_recorded_setpoints_and_use_today_for_cur
         .assert_ok()
         .assert_json_path("data.0.occurred_on", "2026-12-03");
     let after = app
-        .get(format!("/api/lots/{}/trace", lot.json()["lot_id"]))
+        .get(format!("/api/lots/{}/trace", lot["lot_id"]))
         .token(&s.token)
         .await;
     after.assert_ok();
@@ -1669,11 +1713,9 @@ async fn replay_checks_descendant_dates_and_route_reads_require_authentication(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let mut body = reception(s.chamber, "2026-11-20", "10");
-    body["occurred_on"] = json!("2026-12-01");
-    let response = app.post("/api/lots").token(&s.token).json(body).await;
-    response.assert_ok();
-    let lot = response.json();
+    let mut input = legacy_reception(s.chamber, "2026-11-20", "10");
+    input.occurred_on = "2026-12-01".parse()?;
+    let lot = production::receive(s.actor, &input).await?;
     let mut body = movement(s.other, "6");
     body["occurred_on"] = json!("2026-12-02");
     let response = app

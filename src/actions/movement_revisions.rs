@@ -161,7 +161,7 @@ pub async fn patch(movement: i64, actor: i64, input: Patch) -> laravel::Result<V
             reference_choices: input.reference_choices,
             descendants: input.descendants,
         };
-        apply(lot, movement, actor, &correction, &payload).await
+        apply(lot, movement, actor, &correction, &payload, false).await
     }).await
 }
 
@@ -172,7 +172,7 @@ pub async fn publish(movement: i64, actor: i64, input: &Correction) -> laravel::
             return Ok(receipt);
         }
         let lot = lock(movement).await?;
-        apply(lot, movement, actor, input, &payload).await
+        apply(lot, movement, actor, input, &payload, false).await
     })
     .await
 }
@@ -189,7 +189,31 @@ async fn lock(movement: i64) -> laravel::Result<i64> {
     Ok(lot)
 }
 
-async fn apply(lot: i64, movement: i64, actor: i64, input: &Correction, payload: &Value) -> laravel::Result<Value> {
+pub(crate) async fn replay_managed(movement: i64, actor: i64, input: &Correction) -> laravel::Result<Value> {
+    let payload = json!({"actor_id":actor,"operation":"correct_intake_movement","movement_id":movement,"input":input,
+        "reference_policy":"retain-oldest-otherwise-lowest-lot-id"});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
+            return Ok(receipt);
+        }
+        let lot = lock(movement).await?;
+        db::query!("SELECT lot_id FROM lot_intake_transfers WHERE lot_id = {lot} AND command_id = {movement}")
+            .scalar::<i64>()
+            .await?
+            .or_abort(404)?;
+        apply(lot, movement, actor, input, &payload, true).await
+    })
+    .await
+}
+
+async fn apply(
+    lot: i64,
+    movement: i64,
+    actor: i64,
+    input: &Correction,
+    payload: &Value,
+    automatic: bool,
+) -> laravel::Result<Value> {
     input.definition().validate()?;
     if !(0..i32::MAX).contains(&input.expected_revision)
         || input.descendants.len() > 999
@@ -197,7 +221,19 @@ async fn apply(lot: i64, movement: i64, actor: i64, input: &Correction, payload:
     {
         return Err(laravel::abort(422));
     }
-    let plan = replay::prepare(lot, movement, input).await?;
+    let plan = if automatic {
+        replay::prepare_managed(lot, movement, input).await?
+    } else {
+        replay::prepare(lot, movement, input).await?
+    };
+    if !automatic {
+        let managed = db::query!("SELECT command_id FROM lot_intake_transfers WHERE lot_id = {lot}")
+            .scalar::<i64>()
+            .await?;
+        if plan.steps.iter().any(|step| Some(step.previous.movement_id) == managed) {
+            invalid!(movement_id => "Correct the lot intake to change its managed transition.");
+        }
+    }
     let mut choices = BTreeMap::new();
     for choice in &input.reference_choices {
         if !plan.chambers.contains(&choice.chamber_id) || choices.insert(choice.chamber_id, choice.lot_id).is_some() {
@@ -269,15 +305,19 @@ async fn apply(lot: i64, movement: i64, actor: i64, input: &Correction, payload:
     db::query!("SELECT validate_lot_route({lot})").statement().await?;
     let mut setpoints = Vec::new();
     for chamber in &plan.chambers {
-        production::reselect(
-            *chamber,
-            today,
-            actor,
-            root,
-            choices.get(chamber).copied(),
-            "reference_replaced",
-        )
-        .await?;
+        if automatic {
+            production::reselect_automatic(*chamber, today, actor, root, "reference_replaced").await?;
+        } else {
+            production::reselect(
+                *chamber,
+                today,
+                actor,
+                root,
+                choices.get(chamber).copied(),
+                "reference_replaced",
+            )
+            .await?;
+        }
         setpoints.push(control::sync(*chamber, today, actor, "movement_corrected", Some(root)).await?);
         db::query!("UPDATE chamber_controls SET last_operation_on = GREATEST(last_operation_on, {today}) WHERE chamber_id = {chamber}").update().await?;
     }

@@ -142,6 +142,9 @@ async fn set_archived(chamber: i64, actor: i64, input: &Command, archived: bool)
             return Err(laravel::abort(409));
         }
         if archived {
+            if crate::actions::lot_intakes::blocks_archive(chamber.id).await? {
+                return Err(laravel::abort(409));
+            }
             let occupied = db::query!(
                 "SELECT EXISTS(SELECT 1 FROM lot_portions p WHERE p.chamber_id = {chamber.id}
                     AND NOT EXISTS(SELECT 1 FROM portion_consumptions c WHERE c.portion_id = p.id))

@@ -16,6 +16,7 @@ pub async fn show(
         'quantity',m.quantity::text,'source_chamber_id',p.chamber_id,'input_quantity',p.quantity::text,
         'lot_code',l.code,'lot_created_on',l.created_on,'actor_id',c.actor_id,'reason',c.reason,
         'recorded_at',c.recorded_at,'receipt',c.receipt,
+        'managed_intake',EXISTS(SELECT 1 FROM lot_intake_transfers t WHERE t.command_id = m.movement_id),
         'outputs',(SELECT jsonb_agg(to_jsonb(o) || jsonb_build_object('quantity',o.quantity::text,
             'branch',CASE WHEN m.status = 'cancelled' THEN 'restored' WHEN o.chamber_id = m.destination_id THEN 'moved' ELSE 'remainder' END)
             ORDER BY o.id) FROM lot_portions o WHERE o.command_id = m.command_id)),

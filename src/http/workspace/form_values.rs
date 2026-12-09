@@ -16,8 +16,9 @@ pub async fn load(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
         "chamber_edit" | "chamber_revision" => db::query!("SELECT jsonb_build_object('name',name,'expected_revision',catalogue_revision) FROM chambers WHERE id={id}").scalar().await?,
         "sensor_edit" | "revision" => db::query!("SELECT jsonb_build_object('name',name,'expected_revision',COALESCE((SELECT max(revision) FROM sensor_changes WHERE sensor_id=s.id),0)) FROM sensors s WHERE id={id}").scalar().await?,
         "lot_revision" | "lot_edit" => db::query!("SELECT to_jsonb(l) || jsonb_build_object('expected_revision',l.revision,'expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id={id})+(SELECT count(*) FROM lot_revisions WHERE lot_id={id})) FROM effective_lots l WHERE id={id}").scalar().await?,
+        "lot_intake" => Some(db::query!("SELECT to_jsonb(i) || jsonb_build_object('expected_revision',i.revision,'expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id={id})+(SELECT count(*) FROM lot_revisions WHERE lot_id={id})) FROM effective_lot_intakes i WHERE lot_id={id}").scalar::<Value>().await?.or_abort(404)?),
         "movement_revision" | "movement_edit" => db::query!("SELECT to_jsonb(m) || jsonb_build_object('expected_revision',m.revision,'quantity',m.quantity::text,'expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id=m.lot_id)+(SELECT count(*) FROM lot_revisions WHERE lot_id=m.lot_id)) FROM effective_movements m WHERE movement_id={id}").scalar().await?,
-        "movement" => db::query!("SELECT jsonb_build_object('quantity',quantity::text) FROM lot_portions WHERE id={id}").scalar().await?,
+        "movement" => db::query!("SELECT jsonb_build_object('lot_id',lot_id,'quantity',quantity::text) FROM lot_portions WHERE id={id}").scalar().await?,
         "version" | "plan_edit" | "version_edit" => {
             let requested=params.get("revision").and_then(|v|v.parse::<i32>().ok());
             let version = db::query!("SELECT id FROM plan_versions WHERE plan_id={id} AND ({requested}::integer IS NULL OR revision={requested}) AND published_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar::<i64>().await?;
@@ -50,5 +51,22 @@ pub async fn load(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
         }
         _ => None,
     };
-    Ok(values.unwrap_or_else(|| json!({})))
+    let mut values = values.unwrap_or_else(|| json!({}));
+    if matches!(
+        op.schema,
+        "lot_revision" | "lot_edit" | "movement_revision" | "movement_edit" | "movement"
+    ) {
+        let lot = if matches!(op.schema, "lot_revision" | "lot_edit") {
+            id
+        } else {
+            values["lot_id"].as_i64().or_abort(404)?
+        };
+        if let Some(intake) = crate::actions::lot_intakes::snapshot(lot).await? {
+            values["managed_intake"] = json!(true);
+            values["initial_stay_pending"] = json!(op.schema == "movement" && intake["status"] == "pending");
+            values["managed_transition"] =
+                json!(matches!(op.schema, "movement_revision" | "movement_edit") && intake["movement_id"] == id);
+        }
+    }
+    Ok(values)
 }

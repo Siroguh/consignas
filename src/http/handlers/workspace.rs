@@ -92,7 +92,9 @@ fn form_description(schema: &str) -> &'static str {
         "movement_revision" => {
             "Indica la corrección y, cuando corresponda, cómo quedan los movimientos posteriores. Para cancelar, deja destino y cantidad vacíos."
         }
-        "lot" => "Registra la entrada del lote en piezas enteras, con su fecha de origen y su cámara.",
+        "lot" | "lot_intake" => {
+            "Todos los lotes entran en la cámara 102 y permanecen 15 días naturales según el calendario de Madrid. La salida de la 102 y la entrada en la cámara de destino tienen la misma fecha, calculada por el servidor; no se editan por separado."
+        }
         "movement" => {
             "Indica cuántas piezas salen de esta porción y cuál es su destino. El servidor conserva el recorrido del lote."
         }

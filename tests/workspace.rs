@@ -590,10 +590,13 @@ async fn workspace_creates_chambers_and_initial_plans_and_explains_version_chang
                 field["name"] == "expected_editable" && field["kind"] == "hidden" && field["value"] == true
             })
         });
-    let today = app::actions::production_commands::today()?.to_string();
+    let entry_on = app::actions::production_commands::today()?
+        .checked_sub(15.days())?
+        .to_string();
     app.post("/workspace/lots").acting_as(&user)
-        .json(json!({"command_id":str::uuid(),"code":"UI-INITIAL-PLAN","created_on":today,"occurred_on":today,"quantity":"10","chamber_id":chamber,"reason":"Entrada"}))
+        .json(json!({"command_id":str::uuid(),"code":"UI-INITIAL-PLAN","occurred_on":entry_on,"quantity":"10","destination_id":chamber,"reason":"Entrada"}))
         .header("accept", "text/html").await.assert_redirect();
+    app::actions::lot_intakes::sync_due().await?;
     app.get(format!("/workspace/plans/{plan}/edit"))
         .acting_as(&user)
         .await
@@ -742,6 +745,279 @@ async fn every_resource_operation_has_an_accessible_form_or_selector(app: Applic
 }
 
 #[laravel::test]
+async fn lot_intake_form_exposes_only_entry_date_and_active_destination_chambers(
+    app: Application,
+) -> laravel::Result<()> {
+    use serde_json::Value;
+    let user = operator(true).await?;
+    let destinations = db::query!("SELECT id::text FROM chambers WHERE kind='chamber' AND archived_at IS NULL AND code <> 'villarroya-01-01-102' ORDER BY code,id")
+        .select_as::<String>().await?;
+    assert!(!destinations.is_empty());
+    app.get("/workspace/lots/new")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Form")
+        .satisfies("description", |description: String| {
+            description.contains("102")
+                && description.contains("15 días naturales")
+                && description.contains("Madrid")
+                && description.contains("misma fecha")
+        })
+        .satisfies("fields", |fields: Vec<Value>| {
+            let names: Vec<_> = fields.iter().filter_map(|field| field["name"].as_str()).collect();
+            let options = fields.iter().find(|field| field["name"] == "destination_id").unwrap()["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|option| option["value"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            names
+                == [
+                    "command_id",
+                    "code",
+                    "quantity",
+                    "occurred_on",
+                    "destination_id",
+                    "reason",
+                ]
+                && options == destinations.iter().map(String::as_str).collect::<Vec<_>>()
+        });
+    Ok(())
+}
+
+#[laravel::test]
+async fn workspace_intake_correction_keeps_derived_dates_and_managed_actions_read_only(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::time::Timestamp;
+    use serde_json::Value;
+    app.travel_to("2026-10-20T12:00:00Z".parse::<Timestamp>()?);
+    let user = operator(true).await?;
+    let destination = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-103'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.post("/workspace/lots").acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"code":"UI-INTAKE","quantity":"12","occurred_on":"2026-10-15","destination_id":destination,"reason":"Entrada de prueba"}))
+        .header("accept", "text/html").await.assert_redirect();
+    let lot = db::query!("SELECT id FROM lots WHERE code='UI-INTAKE'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let portion = db::query!("SELECT id FROM lot_portions WHERE lot_id={lot}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get(format!("/workspace/lots/{lot}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            let content = content.to_string();
+            content.contains("2026-10-15") && content.contains("2026-10-30") && content.contains("Pendiente")
+        })
+        .satisfies("links", |links: Vec<Value>| {
+            links
+                .iter()
+                .any(|link| link["href"] == format!("/workspace/lots/{lot}/intake/edit"))
+        });
+    app.get(format!("/workspace/lots/{lot}/intake/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Form")
+        .satisfies("description", |description: String| {
+            description.contains("2026-10-30") && description.contains("calculada")
+        })
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "received_on" && field["value"] == "2026-10-15")
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "destination_id" && field["value"] == destination)
+                && fields.iter().any(|field| {
+                    field["name"] == "expected_revision" && field["kind"] == "hidden" && field["value"] == 0
+                })
+                && fields.iter().any(|field| {
+                    field["name"] == "expected_route_revision" && field["kind"] == "hidden" && field["value"] == 1
+                })
+                && fields.iter().all(|field| {
+                    !matches!(
+                        field["name"].as_str(),
+                        Some("due_on" | "exit_on" | "destination_entered_on" | "quantity")
+                    )
+                })
+        });
+    app.get(format!("/workspace/lots/{lot}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields.iter().all(|field| field["name"] != "created_on")
+        });
+    app.get(format!("/workspace/lots/{lot}/portions"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            !content
+                .to_string()
+                .contains(&format!("/lot-portions/{portion}/movements/new"))
+        });
+    app.get(format!("/workspace/lot-portions/{portion}/movements/new"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("blocked", true);
+    app.patch(format!("/workspace/lots/{lot}/intake")).acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"expected_revision":"0","expected_route_revision":"1","received_on":"2026-10-16","destination_id":destination.to_string(),"reason":"Corregir entrada"}))
+        .header("accept", "text/html").await.assert_redirect_to(format!("/workspace/lots/{lot}"));
+    app.get(format!("/workspace/lots/{lot}/intake/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("description", |description: String| description.contains("2026-10-31"))
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "received_on" && field["value"] == "2026-10-16")
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "expected_revision" && field["value"] == 1)
+        });
+    app.patch(format!("/workspace/lots/{lot}/intake")).acting_as(&user)
+        .from(&format!("/workspace/lots/{lot}/intake/edit"))
+        .json(json!({"command_id":str::uuid(),"expected_revision":"0","expected_route_revision":"1","received_on":"2026-10-17","reason":"Borrador antiguo"}))
+        .header("accept", "text/html").await.assert_redirect_back_with_errors(&["conflict"]);
+    for suffix in ["/intake", "/intake/revisions", "/intake/revisions/1"] {
+        app.get(format!("/workspace/lots/{lot}{suffix}"))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Resource");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn workspace_exposes_later_moves_but_keeps_the_initial_transfer_managed(app: Application) -> laravel::Result<()> {
+    use laravel::time::Timestamp;
+    use serde_json::Value;
+    app.travel_to("2026-11-01T12:00:00Z".parse::<Timestamp>()?);
+    let user = operator(true).await?;
+    let destination = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-103'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.post("/workspace/lots").acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"code":"UI-TRANSFERRED","quantity":"12","occurred_on":"2026-10-15","destination_id":destination,"reason":"Entrada de prueba"}))
+        .header("accept", "text/html").await.assert_redirect();
+    let lot = db::query!("SELECT id FROM lots WHERE code='UI-TRANSFERRED'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app::actions::lot_intakes::sync_due().await?;
+    let movement = db::query!("SELECT command_id FROM lot_intake_transfers WHERE lot_id={lot}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let current_portion = db::query!("SELECT id FROM lot_portions p WHERE lot_id={lot} AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id=p.id)")
+        .scalar::<i64>().await?.unwrap();
+    app.get(format!("/workspace/lots/{lot}/portions"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            content
+                .to_string()
+                .contains(&format!("/lot-portions/{current_portion}/movements/new"))
+        });
+    app.get(format!("/workspace/lot-portions/{current_portion}/movements/new"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("blocked", false);
+    app.get(format!("/workspace/movements/{movement}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("links", |links: Vec<Value>| {
+            links
+                .iter()
+                .all(|link| link["href"] != format!("/workspace/movements/{movement}/edit"))
+        });
+    app.get(format!("/workspace/movements/{movement}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("blocked", true);
+    Ok(())
+}
+
+#[laravel::test]
+async fn workspace_keeps_legacy_lot_corrections_and_manual_moves_available(app: Application) -> laravel::Result<()> {
+    use app::actions::production::{self, Reception};
+    use serde_json::Value;
+    let user = operator(true).await?;
+    let today = app::actions::production_commands::today()?;
+    let chamber = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-102'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let receipt = production::receive(
+        user.actor_id.unwrap(),
+        &Reception {
+            command_id: str::uuid(),
+            code: "UI-LEGACY".into(),
+            created_on: today,
+            unit: "pieces".into(),
+            quantity: "5".into(),
+            chamber_id: chamber,
+            occurred_on: today,
+            reason: "Registro histórico de prueba".into(),
+        },
+    )
+    .await?;
+    let lot = receipt["lot_id"].as_i64().unwrap();
+    let portion = receipt["portion_id"].as_i64().unwrap();
+    app.get(format!("/workspace/lots/{lot}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields.iter().any(|field| field["name"] == "created_on")
+        });
+    app.get(format!("/workspace/lots/{lot}/portions"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            content
+                .to_string()
+                .contains(&format!("/lot-portions/{portion}/movements/new"))
+        });
+    app.get(format!("/workspace/lot-portions/{portion}/movements/new"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("blocked", false);
+    app.get(format!("/workspace/lots/{lot}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("links", |links: Vec<Value>| {
+            links
+                .iter()
+                .all(|link| link["href"] != format!("/workspace/lots/{lot}/intake/edit"))
+        });
+    Ok(())
+}
+
+#[laravel::test]
 async fn form_controls_match_api_types_and_the_server_rejects_bypassed_constraints(
     app: Application,
 ) -> laravel::Result<()> {
@@ -771,7 +1047,7 @@ async fn form_controls_match_api_types_and_the_server_rejects_bypassed_constrain
                 && entity["constraints"]["max_length"] == 255
                 && entity["constraints"]["min_length"] == 8
         });
-    let chamber = db::query!("SELECT id FROM chambers WHERE kind <> 'terminal' ORDER BY id LIMIT 1")
+    let chamber = db::query!("SELECT id FROM chambers WHERE kind='chamber' AND code <> 'villarroya-01-01-102' AND archived_at IS NULL ORDER BY id LIMIT 1")
         .scalar::<i64>()
         .await?
         .unwrap();
@@ -783,9 +1059,8 @@ async fn form_controls_match_api_types_and_the_server_rejects_bypassed_constrain
             .form([
                 ("command_id", str::uuid().to_string()),
                 ("code", "INVALID".into()),
-                ("created_on", today.clone()),
                 ("occurred_on", today.clone()),
-                ("chamber_id", chamber.to_string()),
+                ("destination_id", chamber.to_string()),
                 ("quantity", quantity.into()),
                 ("reason", "Prueba de validación".into()),
             ])
@@ -840,7 +1115,10 @@ async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Applicati
     let user = operator(true).await?;
     let actor = user.actor_id.unwrap();
     let today = app::actions::production_commands::today()?.to_string();
-    let chambers = db::query!("SELECT id FROM chambers WHERE kind <> 'terminal' ORDER BY id LIMIT 2")
+    let entry_on = app::actions::production_commands::today()?
+        .checked_sub(15.days())?
+        .to_string();
+    let chambers = db::query!("SELECT id FROM chambers WHERE kind='chamber' AND code <> 'villarroya-01-01-102' AND archived_at IS NULL ORDER BY id LIMIT 2")
         .select_as::<i64>()
         .await?;
     let plan = plans::register(
@@ -872,7 +1150,7 @@ async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Applicati
         .await?;
     }
     let key = str::uuid();
-    let payload = json!({"command_id":key,"code":"UI-LOT","created_on":today,"quantity":"12","unit":"pieces","chamber_id":chambers[0].to_string(),"occurred_on":today,"reason":"Entrada local"});
+    let payload = json!({"command_id":key,"code":"UI-LOT","quantity":"12","destination_id":chambers[0].to_string(),"occurred_on":entry_on,"reason":"Entrada local"});
     for _ in 0..2 {
         app.post("/workspace/lots")
             .acting_as(&user)
@@ -881,12 +1159,13 @@ async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Applicati
             .await
             .assert_redirect();
     }
+    app::actions::lot_intakes::sync_due().await?;
     let lot = db::query!("SELECT id FROM lots WHERE code='UI-LOT'")
         .scalar::<i64>()
         .await?
         .unwrap();
     app.assert_database_count("lots", 1).await;
-    let portion = db::query!("SELECT id FROM lot_portions WHERE lot_id={lot}")
+    let portion = db::query!("SELECT id FROM lot_portions p WHERE lot_id={lot} AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id=p.id)")
         .scalar::<i64>()
         .await?
         .unwrap();
@@ -914,10 +1193,11 @@ async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Applicati
     )
     .await;
     app.post(format!("/workspace/lot-portions/{portion}/movements")).acting_as(&user).json(json!({"command_id":str::uuid(),"quantity":"4","destination_id":chambers[1].to_string(),"occurred_on":today,"next_reference_lot_id":null,"reason":"Traslado parcial"})).header("accept","text/html").await.assert_redirect();
-    let movement = db::query!("SELECT movement_id FROM effective_movements WHERE lot_id={lot}")
-        .scalar::<i64>()
-        .await?
-        .unwrap();
+    let movement =
+        db::query!("SELECT movement_id FROM effective_movements WHERE lot_id={lot} ORDER BY movement_id DESC LIMIT 1")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
     app.get(format!("/workspace/movements/{movement}/revisions/new"))
         .acting_as(&user)
         .await

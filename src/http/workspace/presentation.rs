@@ -1,6 +1,6 @@
 use super::operations::{self, Operation};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn navigation() -> Value {
     json!([
@@ -45,8 +45,110 @@ pub fn restrict_links(value: &mut Value, token: &crate::models::ApiToken) {
     }
 }
 
+pub async fn restrict_intake_links(content: &mut Value, links: &mut Vec<Value>) -> laravel::Result<()> {
+    let mut portions = BTreeSet::new();
+    let mut movements = BTreeSet::new();
+    collect_intake_links(content, &mut portions, &mut movements);
+    for link in links.iter() {
+        collect_intake_links(link, &mut portions, &mut movements);
+    }
+    let portions: Vec<_> = portions.into_iter().collect();
+    let movements: Vec<_> = movements.into_iter().collect();
+    let blocked_portions = if portions.is_empty() {
+        vec![]
+    } else {
+        laravel::db::query!(
+            "SELECT p.id FROM lot_portions p JOIN lot_intakes i ON i.lot_id=p.lot_id
+            LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
+            LEFT JOIN effective_movements m ON m.movement_id=t.command_id
+            WHERE p.id IN ({...portions}) AND (p.command_id=i.command_id OR t.lot_id IS NULL OR m.status='cancelled')"
+        )
+        .select_as::<i64>()
+        .await?
+    };
+    let blocked_movements = if movements.is_empty() {
+        vec![]
+    } else {
+        laravel::db::query!("SELECT command_id FROM lot_intake_transfers WHERE command_id IN ({...movements})")
+            .select_as::<i64>()
+            .await?
+    };
+    let mut blocked = BTreeSet::new();
+    for id in blocked_portions {
+        blocked.insert(format!("/workspace/lot-portions/{id}/movements/new"));
+    }
+    for id in blocked_movements {
+        blocked.insert(format!("/workspace/movements/{id}/edit"));
+        blocked.insert(format!("/workspace/movements/{id}/revisions/new"));
+    }
+    remove_intake_links(content, &blocked);
+    links.retain(|link| !link["href"].as_str().is_some_and(|href| blocked.contains(href)));
+    Ok(())
+}
+
+fn collect_intake_links(value: &Value, portions: &mut BTreeSet<i64>, movements: &mut BTreeSet<i64>) {
+    if let Some(href) = value["href"].as_str() {
+        if let Some(id) = href
+            .strip_prefix("/workspace/lot-portions/")
+            .and_then(|path| path.strip_suffix("/movements/new"))
+            .and_then(|id| id.parse().ok())
+        {
+            portions.insert(id);
+        }
+        if let Some(id) = href
+            .strip_prefix("/workspace/movements/")
+            .and_then(|path| {
+                path.strip_suffix("/edit")
+                    .or_else(|| path.strip_suffix("/revisions/new"))
+            })
+            .and_then(|id| id.parse().ok())
+        {
+            movements.insert(id);
+        }
+    }
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                collect_intake_links(value, portions, movements);
+            }
+        }
+        Value::Object(object) => {
+            for value in object.values() {
+                collect_intake_links(value, portions, movements);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn remove_intake_links(value: &mut Value, blocked: &BTreeSet<String>) {
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                remove_intake_links(value, blocked);
+            }
+        }
+        Value::Object(object) => {
+            if object
+                .get("href")
+                .and_then(Value::as_str)
+                .is_some_and(|href| blocked.contains(href))
+            {
+                object.insert("href".into(), Value::Null);
+            }
+            for value in object.values_mut() {
+                remove_intake_links(value, blocked);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn available_link(link: &Value, data: &Value, path: &str) -> bool {
     let href = link["href"].as_str().unwrap_or("");
+    if href.ends_with("/intake/edit") {
+        return data["intake"].is_object() || path.ends_with("/intake") && data["data"].is_object();
+    }
     if data["editable"] == false && href == format!("/workspace{path}/edit") {
         return false;
     }
@@ -71,6 +173,14 @@ pub fn label(key: &str) -> String {
         "description" => "Descripción",
         "created_on" => "Fecha de origen",
         "occurred_on" => "Fecha del hecho",
+        "intake" => "Entrada y estancia inicial en la cámara 102",
+        "received_on" => "Entrada en 102",
+        "due_on" => "Salida de 102 / Entrada destino (calculada)",
+        "exit_on" => "Salida de 102 (calculada)",
+        "destination_entered_on" => "Entrada en destino (calculada)",
+        "destination_id" => "Cámara siguiente",
+        "timezone" => "Zona horaria",
+        "state" => "Estado",
         "created_at" => "Creado el",
         "recorded_at" => "Registrado el",
         "received_at" => "Recibido el",
@@ -155,6 +265,7 @@ fn text(value: &Value) -> String {
             "following" => "En seguimiento",
             "closed" => "Cerrada",
             "pending" => "Pendiente",
+            "transferred" => "Trasladado",
             "completed" => "Completado",
             "terminal" => "Destino final",
             "confirmed" => "Confirmada",

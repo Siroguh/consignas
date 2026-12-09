@@ -22,7 +22,7 @@
 - La fecha de origen del lote es el día 1. La edad avanza por días naturales a medianoche de Europe/Madrid, también durante los cambios de hora.
 - El traslado no reinicia la edad. Cada porción tiene la consigna natural correspondiente a su edad y al plan de la cámara donde está.
 - La cámara aplica las condiciones del lote más antiguo presente. Una entrada más antigua sustituye la referencia; una entrada más joven no lo hace.
-- Si varios lotes más antiguos tienen la misma fecha, se mantiene la referencia existente cuando sigue entre ellos. Si es necesario elegir una referencia nueva entre empatados, decide el encargado.
+- Si varios lotes más antiguos tienen la misma fecha, se mantiene la referencia existente cuando sigue entre ellos. En movimientos manuales decide el encargado cuando hace falta elegir entre empatados; en la transición inicial automática se elige de forma determinista el identificador menor entre los más antiguos y se registra la decisión.
 - Cuando sale la referencia, se adopta el lote más antiguo restante. Una salida parcial o la salida de otro lote conserva la referencia mientras siga siendo elegible.
 - Cuando la cámara queda vacía, se reinicia su control para la siguiente entrada y se conserva la historia anterior.
 - `Finalizado` es un destino terminal. `108 Producto terminado` es almacenamiento.
@@ -34,6 +34,10 @@
 
 ## Piezas, división y movimientos
 
+- Toda nueva recepción entra obligatoriamente en la cámara 102. La fecha inicial determina su antigüedad y una estancia fija de 15 días naturales de Europe/Madrid, independiente de las duraciones editables de los planes de condiciones.
+- Al registrar la recepción se indica la cámara siguiente, activa y distinta de 102. La salida de 102 y la entrada en destino son la misma fecha calculada: entrada inicial más 15 días. No se introducen ni corrigen de forma independiente.
+- La transición inicial mueve la totalidad de las piezas y se registra automáticamente al vencer el plazo. Mientras la fecha sea futura se conserva como programación, sin adelantar la estancia en destino. Los reintentos y la recuperación tras una parada no duplican el traslado.
+- La corrección de la admisión conserva sus revisiones y recalcula conjuntamente la entrada inicial, la salida de 102 y la entrada en destino; los movimientos posteriores deben seguir siendo coherentes. Los datos históricos conservan su fecha efectiva y su fecha real de registro.
 - Las cantidades se cuentan en piezas enteras, positivas para cada entrada o traslado. No se incluyen kilos, pérdida de peso ni un módulo de mermas.
 - Los lotes distintos nunca se unen ni pierden su identidad, aunque compartan cámara.
 - Un lote puede dividirse entre varias cámaras y volver a reunirse en una, conservando el total de piezas y el recorrido de cada porción.
@@ -44,7 +48,7 @@
 - Para relacionar los días con las mediciones se usa la frontera de medianoche de Europe/Madrid. Una porción creada y consumida el mismo día no aporta horas de estancia entre esas operaciones.
 - La hora de registro y su autor son datos de auditoría, no la hora física del traslado.
 - La corrección de un movimiento conserva sus originales y reconstruye coherentemente los movimientos posteriores, sin perder cantidades ni procedencias. No se infieren uniones de ramas ni se usa FIFO para inventar procedencias.
-- Corregir el código o la fecha de origen publica otra ficha atribuida, conservando la recepción. El origen no puede ser posterior a la recepción.
+- Corregir el código publica otra ficha atribuida, conservando la recepción. En lotes con admisión obligatoria, la fecha de origen se corrige mediante la admisión para mantener las fechas vinculadas. Los lotes anteriores conservan la corrección histórica de origen, que no puede ser posterior a la recepción.
 - La fecha de origen corregida rige la edad de todas las porciones, también al reevaluar estancias de lotes finalizados.
 
 ## Consignas manuales

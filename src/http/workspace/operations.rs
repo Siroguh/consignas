@@ -18,8 +18,10 @@ impl Operation {
         }
         match self.schema {
             "plan" | "version" | "plan_edit" | "version_edit" | "chamber_plan" | "calendar" => token.can_write_plans,
-            "lot" | "lot_revision" | "lot_edit" | "movement" | "movement_revision" | "movement_edit" | "manual"
-            | "withdrawal" | "incident" | "incident_edit" | "management" | "action" => token.can_write_production,
+            "lot" | "lot_intake" | "lot_revision" | "lot_edit" | "movement" | "movement_revision" | "movement_edit"
+            | "manual" | "withdrawal" | "incident" | "incident_edit" | "management" | "action" => {
+                token.can_write_production
+            }
             _ => token.can_write_catalogue,
         }
     }
@@ -87,6 +89,28 @@ pub fn all() -> Vec<Operation> {
         ("post", "/lots", "Registrar lote", "Lotes", "lot"),
         ("get", "/lots/{lot}", "Ficha del lote", "Lotes", ""),
         ("patch", "/lots/{lot}", "Corregir lote", "Lotes", "lot_revision"),
+        ("get", "/lots/{lot}/intake", "Entrada y estancia inicial", "Lotes", ""),
+        (
+            "patch",
+            "/lots/{lot}/intake",
+            "Corregir entrada y destino inicial",
+            "Lotes",
+            "lot_intake",
+        ),
+        (
+            "get",
+            "/lots/{lot}/intake/revisions",
+            "Correcciones de la entrada inicial",
+            "Lotes",
+            "before",
+        ),
+        (
+            "get",
+            "/lots/{lot}/intake/revisions/{revision}",
+            "Revisión de la entrada inicial",
+            "Lotes",
+            "",
+        ),
         (
             "get",
             "/lots/{lot}/portions",

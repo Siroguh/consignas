@@ -139,6 +139,7 @@ pub async fn present_resource(
             .finish();
         links.push(json!({"label":if history {"Ver actuaciones vigentes"} else {"Ver historial de actuaciones"},"href":format!("/workspace{path}?{query}"),"write":false}));
     }
+    presentation::restrict_intake_links(&mut content, &mut links).await?;
     let pagination = presentation::pagination(&data, &path, &query);
     Ok(inertia::render("Resource", props! { title => op.title, group => op.group, content, summary, links, fields, action => format!("/workspace{path}"), pagination }).into_response())
 }

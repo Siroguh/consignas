@@ -102,12 +102,21 @@ async fn apply(lot: i64, actor: i64, input: &Correction, payload: &Value, before
     {
         return Err(laravel::abort(409));
     }
-    let received = db::query!(
-        "SELECT c.occurred_on FROM lots l JOIN production_commands c ON c.id = l.command_id WHERE l.id = {lot}"
-    )
-    .scalar::<Date>()
-    .await?
-    .or_abort(404)?;
+    let intake = db::query!("SELECT received_on FROM effective_lot_intakes WHERE lot_id = {lot}")
+        .scalar::<Date>()
+        .await?;
+    if intake.is_some_and(|received| input.created_on != received) {
+        invalid!(created_on => "Correct the lot intake to change its initial date and derived transition together.");
+    }
+    let received = match intake {
+        Some(received) => received,
+        None => db::query!(
+            "SELECT c.occurred_on FROM lots l JOIN production_commands c ON c.id = l.command_id WHERE l.id = {lot}"
+        )
+        .scalar::<Date>()
+        .await?
+        .or_abort(404)?,
+    };
     if input.created_on > received {
         invalid!(created_on => "The origin date cannot be later than the recorded reception.");
     }
@@ -127,6 +136,25 @@ async fn apply(lot: i64, actor: i64, input: &Correction, payload: &Value, before
     for chamber in &chambers {
         control::sync(*chamber, today, actor, "synchronized", None).await?;
     }
+    let staged = stage(actor, input, payload, before).await?;
+    complete(actor, input, staged, &chambers, intake.is_some()).await
+}
+
+pub(crate) struct Staged {
+    command: i64,
+    id: i64,
+    before: Lot,
+}
+
+pub(crate) async fn stage(actor: i64, input: &Correction, payload: &Value, before: Lot) -> laravel::Result<Staged> {
+    let lot = before.id;
+    if before.revision == i32::MAX
+        || before.revision != input.expected_revision
+        || movement_replay::route_revision(lot).await? != input.expected_route_revision
+    {
+        return Err(laravel::abort(409));
+    }
+    let today = commands::today()?;
     let command = commands::begin(input.command_id, actor, "correct_lot", today, &input.reason, payload).await?;
     let revision = before.revision + 1;
     let id = db::query!(
@@ -136,17 +164,40 @@ async fn apply(lot: i64, actor: i64, input: &Correction, payload: &Value, before
     .insert_returning_id()
     .await?
     .or_abort(500)?;
+    Ok(Staged { command, id, before })
+}
+
+pub(crate) async fn complete(
+    actor: i64,
+    input: &Correction,
+    staged: Staged,
+    chambers: &[i64],
+    automatic: bool,
+) -> laravel::Result<Value> {
+    let Staged { command, id, before } = staged;
+    let lot = before.id;
+    let revision = before.revision + 1;
+    let today = commands::today()?;
+    let choices: BTreeMap<_, _> = input
+        .reference_choices
+        .iter()
+        .map(|choice| (choice.chamber_id, choice.lot_id))
+        .collect();
     let mut setpoints = Vec::new();
-    for chamber in &chambers {
-        production::reselect(
-            *chamber,
-            today,
-            actor,
-            command,
-            choices.get(chamber).copied(),
-            "reference_replaced",
-        )
-        .await?;
+    for chamber in chambers {
+        if automatic {
+            production::reselect_automatic(*chamber, today, actor, command, "reference_replaced").await?;
+        } else {
+            production::reselect(
+                *chamber,
+                today,
+                actor,
+                command,
+                choices.get(chamber).copied(),
+                "reference_replaced",
+            )
+            .await?;
+        }
         let state = control::load(*chamber).await?;
         if before.created_on != input.created_on
             && state.reference_lot_id == Some(lot)

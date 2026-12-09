@@ -1,0 +1,154 @@
+use laravel::db;
+use laravel::prelude::*;
+use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
+use laravel::validation::{Sometimes, invalid};
+use serde_json::{Value, json};
+
+use super::{
+    chamber_control, lot_intakes, lot_revisions, movement_replay, movement_revisions, production_commands as commands,
+};
+use crate::models::Lot;
+
+pub struct Patch {
+    pub command_id: Uuid,
+    pub expected_revision: i32,
+    pub expected_route_revision: i64,
+    pub received_on: Sometimes<Date>,
+    pub destination_id: Sometimes<i64>,
+    pub reason: String,
+}
+
+pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value> {
+    let mut fields = json!({"command_id":input.command_id,"expected_revision":input.expected_revision,
+        "expected_route_revision":input.expected_route_revision,"reason":input.reason});
+    if let Some(on) = input.received_on.present() {
+        fields["received_on"] = json!(on);
+    }
+    if let Some(destination) = input.destination_id.present() {
+        fields["destination_id"] = json!(destination);
+    }
+    let payload = json!({"actor_id":actor,"operation":"correct_intake","lot_id":lot,"input":fields});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
+            return Ok(receipt);
+        }
+        if input.received_on.is_missing() && input.destination_id.is_missing() {
+            invalid!(received_on => "Supply an initial date or destination to correct.");
+        }
+        db::query!("SELECT id FROM lots WHERE id = {lot} FOR NO KEY UPDATE")
+            .scalar::<i64>().await?.or_abort(404)?;
+        let current = Lot::find_or_fail(lot).await?;
+        let intake = db::query!("SELECT chamber_id,received_on,destination_id,revision_id,revision
+            FROM effective_lot_intakes WHERE lot_id = {lot}").select_one_as::<Intake>().await?.or_abort(404)?;
+        if !(0..i32::MAX).contains(&input.expected_revision) {
+            return Err(laravel::abort(422));
+        }
+        if intake.revision != input.expected_revision || movement_replay::route_revision(lot).await? != input.expected_route_revision {
+            return Err(laravel::abort(409));
+        }
+        let today = commands::today()?;
+        let received_on = input.received_on.present().copied().unwrap_or(intake.received_on);
+        let destination = input.destination_id.present().copied().unwrap_or(intake.destination_id);
+        if received_on.year() < 1 || received_on > today {
+            invalid!(received_on => "Use a non-future initial date.");
+        }
+        if destination == intake.chamber_id || destination <= 0 {
+            invalid!(destination_id => "Choose a processing chamber other than chamber 102.");
+        }
+        let due_on = lot_intakes::due_on(received_on)?;
+        let chambers = db::query!("SELECT chamber_id FROM lot_portions WHERE lot_id = {lot}
+            UNION SELECT {destination}::bigint ORDER BY chamber_id").select_as::<i64>().await?;
+        for chamber in &chambers {
+            chamber_control::lock(*chamber).await?;
+        }
+        let movement = db::query!("SELECT m.movement_id,m.input_portion_id,m.command_id,m.revision_id,m.revision,m.status,
+            m.destination_id,m.quantity::text AS quantity,m.occurred_on FROM lot_intake_transfers t
+            JOIN effective_movements m ON m.movement_id = t.command_id WHERE t.lot_id = {lot}")
+            .select_one_as::<movement_replay::Movement>().await?;
+        let historical_destination = destination == intake.destination_id && due_on <= today
+            && movement.as_ref().is_some_and(|movement| movement.status == "corrected");
+        lot_intakes::validate_destination(destination, historical_destination).await?;
+        for chamber in &chambers {
+            chamber_control::sync(*chamber, today, actor, "synchronized", None).await?;
+        }
+        let before = lot_intakes::snapshot(lot).await?.or_abort(404)?;
+        let command = commands::begin(input.command_id, actor, "correct_intake", today, &input.reason, &payload).await?;
+        let revision = intake.revision + 1;
+        let revision_id = db::query!("INSERT INTO lot_intake_revisions(lot_id,revision,previous_id,received_on,destination_id,command_id)
+            VALUES({lot},{revision},{intake.revision_id},{received_on},{destination},{command}) RETURNING id")
+            .insert_returning_id().await?.or_abort(500)?;
+        let lot_correction = lot_revisions::Correction {
+            command_id: str::uuid(), expected_revision: current.revision,
+            expected_route_revision: movement_replay::route_revision(lot).await?,
+            code: current.code.clone(), created_on: received_on, reason: input.reason.clone(), reference_choices: vec![],
+        };
+        let lot_payload = json!({"actor_id":actor,"operation":"correct_lot","lot_id":lot,"intake_command_id":command,"input":lot_correction});
+        let quantity = current.initial_quantity.to_string();
+        // Make reference selection observe the final origin before any route replay changes occupancy...
+        let staged_lot = lot_revisions::stage(actor, &lot_correction, &lot_payload, current).await?;
+        let movement_receipt = if let Some(movement) = movement {
+            let (status, target, quantity, occurred_on) = if due_on <= today {
+                ("corrected", Some(destination), Some(quantity), due_on)
+            } else {
+                ("cancelled", None, None, received_on)
+            };
+            Some(movement_revisions::replay_managed(movement.movement_id, actor, &movement_revisions::Correction {
+                command_id: str::uuid(), expected_revision: movement.revision,
+                expected_route_revision: Some(movement_replay::route_revision(lot).await?),
+                status: status.into(), destination_id: target, quantity, occurred_on,
+                reason: input.reason.clone(), reference_choices: vec![], descendants: vec![],
+            }).await?)
+        } else {
+            lot_intakes::transfer_due(lot).await?;
+            None
+        };
+        let lot_receipt = lot_revisions::complete(actor, &lot_correction, staged_lot, &chambers, true).await?;
+        commands::seal(command, json!({"operation_id":command,"lot_id":lot,"revision_id":revision_id,
+            "revision":revision,"previous_id":intake.revision_id,"before":before,
+            "data":lot_intakes::snapshot(lot).await?,"lot_revision":lot_receipt,"movement_revision":movement_receipt,
+            "route_revision":movement_replay::route_revision(lot).await?})).await
+    }).await
+}
+
+pub async fn history(lot: i64, before: Option<i64>, limit: u32) -> laravel::Result<Value> {
+    db::query!("SELECT lot_id FROM lot_intakes WHERE lot_id = {lot}")
+        .scalar::<i64>()
+        .await?
+        .or_abort(404)?;
+    let take = i64::from(limit) + 1;
+    let mut rows = db::query!("WITH versions AS (
+        SELECT NULL::bigint AS id,lot_id,0 AS revision,NULL::bigint AS previous_id,received_on,destination_id,due_on,command_id
+            FROM lot_intakes WHERE lot_id = {lot}
+        UNION ALL SELECT id,lot_id,revision,previous_id,received_on,destination_id,due_on,command_id
+            FROM lot_intake_revisions WHERE lot_id = {lot}
+    ) SELECT to_jsonb(v) || jsonb_build_object('actor_id',c.actor_id,'recorded_at',c.recorded_at,'reason',c.reason,
+        'receipt',c.receipt,'timezone','Europe/Madrid','duration_days',15,'exit_on',v.due_on,'destination_entered_on',v.due_on)
+        FROM versions v JOIN production_commands c ON c.id = v.command_id
+        WHERE c.sealed_at IS NOT NULL AND ({before}::bigint IS NULL OR v.revision < {before})
+        ORDER BY v.revision DESC LIMIT {take}").select_as::<Value>().await?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next = more
+        .then(|| rows.last().and_then(|row| row["revision"].as_i64()))
+        .flatten();
+    Ok(json!({"data":rows,"next_before":next}))
+}
+
+pub async fn snapshot(lot: i64, revision: i32) -> laravel::Result<Value> {
+    let data = history(lot, Some(i64::from(revision) + 1), 1).await?;
+    let row = data["data"].as_array().and_then(|rows| rows.first()).or_abort(404)?;
+    if row["revision"].as_i64() != Some(i64::from(revision)) {
+        return Err(laravel::abort(404));
+    }
+    Ok(row.clone())
+}
+
+#[derive(db::FromRow)]
+struct Intake {
+    chamber_id: i64,
+    received_on: Date,
+    destination_id: i64,
+    revision_id: Option<i64>,
+    revision: i32,
+}

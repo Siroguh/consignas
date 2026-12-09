@@ -1,4 +1,4 @@
-use app::actions::{api_tokens, chamber_plans, deviation_context};
+use app::actions::{api_tokens, chamber_plans, deviation_context, production};
 use laravel::{db, str, testing::prelude::*, time::Timestamp};
 use serde_json::Value;
 
@@ -61,6 +61,28 @@ fn edit(version: &Value, min: &str) -> Value {
     body
 }
 
+async fn receive_legacy(source_plan: i64, chamber: i64, code: &str) -> laravel::Result<()> {
+    let actor = db::query!("SELECT actor_id FROM plans WHERE id={source_plan}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    production::receive(
+        actor,
+        &production::Reception {
+            command_id: str::uuid(),
+            code: code.into(),
+            created_on: "2026-12-01".parse()?,
+            quantity: "10".into(),
+            unit: "pieces".into(),
+            chamber_id: chamber,
+            occurred_on: "2026-12-09".parse()?,
+            reason: "Legacy lot fixture".into(),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 #[laravel::test]
 async fn independent_copies_activate_and_unused_edits_do_not_change_other_chambers(
     app: Application,
@@ -120,8 +142,7 @@ async fn used_versions_change_at_publication_instant_preserving_age_and_previous
     let other = copy(&app, &token, source, b).await;
     let plan = first["plan_id"].as_i64().unwrap();
     app.travel_to("2026-12-09T09:00:00Z".parse::<Timestamp>()?);
-    let reception=app.post("/api/lots").token(&token).json(json!({"command_id":str::uuid(),"code":"LOT","created_on":"2026-12-01","quantity":"10","unit":"pieces","chamber_id":a,"occurred_on":"2026-12-09","reason":"Entry"})).await;
-    reception.assert_ok();
+    receive_legacy(source, a, "LOT").await?;
     app.get(format!("/api/chambers/{a}/setpoint"))
         .token(&token)
         .await
@@ -250,13 +271,7 @@ async fn editing_intent_rejects_first_use_until_the_operator_reloads(app: Applic
     body["expected_editable"] = opened["editable"].clone();
 
     app.travel_to("2026-12-09T09:00:00Z".parse::<Timestamp>()?);
-    app.post("/api/lots")
-        .token(&token)
-        .json(json!({"command_id":str::uuid(),"code":"FIRST-USE",
-        "created_on":"2026-12-01","quantity":"10","unit":"pieces","chamber_id":chamber,
-        "occurred_on":"2026-12-09","reason":"First use after opening the editor"}))
-        .await
-        .assert_ok();
+    receive_legacy(source, chamber, "FIRST-USE").await?;
     let reloaded = app.get(format!("{path}/versions/1")).token(&token).await;
     reloaded.assert_ok().assert_json_path("editable", false);
     assert_eq!(reloaded.json()["revision"], opened["revision"]);
@@ -332,13 +347,7 @@ async fn explicit_in_place_intent_replays_its_receipt_after_first_use(app: Appli
         .assert_json_path("edit_revision", 1);
 
     app.travel_to("2026-12-09T09:00:00Z".parse::<Timestamp>()?);
-    app.post("/api/lots")
-        .token(&token)
-        .json(json!({"command_id":str::uuid(),"code":"USE-AFTER-EDIT",
-        "created_on":"2026-12-01","quantity":"10","unit":"pieces","chamber_id":chamber,
-        "occurred_on":"2026-12-09","reason":"First use after saving the edit"}))
-        .await
-        .assert_ok();
+    receive_legacy(source, chamber, "USE-AFTER-EDIT").await?;
     app.get(&path)
         .token(&token)
         .await

@@ -206,6 +206,13 @@ fn incident() -> Vec<Field> {
         field("occurred_on", "Fecha del hecho", "date").optional(),
     ]
 }
+fn intake(date_field: &str) -> Vec<Field> {
+    vec![
+        field(date_field, "Entrada en 102", "date"),
+        field("destination_id", "Cámara de destino después de la 102", "lookup")
+            .help("Cámara activa a la que pasará el lote tras 15 días naturales en la cámara 102."),
+    ]
+}
 fn definition() -> Vec<Field> {
     vec![
         status(),
@@ -312,16 +319,26 @@ pub fn schema(name: &str) -> Vec<Field> {
             field("name", "Nombre", "text"),
             reason(),
         ],
-        "lot" => vec![
-            command(),
-            field("code", "Código del lote", "text"),
-            field("created_on", "Fecha de origen", "date"),
-            field("unit", "Unidad", "hidden").value("pieces"),
-            field("quantity", "Número de piezas", "decimal"),
-            field("chamber_id", "Cámara de entrada", "lookup"),
-            field("occurred_on", "Fecha de entrada", "date"),
-            reason(),
-        ],
+        "lot" => {
+            let mut fields = vec![
+                command(),
+                field("code", "Código del lote", "text"),
+                field("quantity", "Número de piezas", "decimal"),
+            ];
+            fields.extend(intake("occurred_on"));
+            fields.push(reason());
+            fields
+        }
+        "lot_intake" => {
+            let mut fields = vec![
+                command(),
+                revision(),
+                field("expected_route_revision", "Revisión actual del recorrido", "number"),
+            ];
+            fields.extend(intake("received_on"));
+            fields.push(reason());
+            fields
+        }
         "movement" => vec![
             command(),
             field("quantity", "Piezas que se trasladan", "decimal"),
@@ -598,6 +615,9 @@ pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
     } else {
         super::form_values::load(op, params).await?
     };
+    if matches!(op.schema, "lot_revision" | "lot_edit") && defaults["managed_intake"] == true {
+        fields.retain(|field| !matches!(field.name.as_str(), "created_on" | "reference_choices"));
+    }
     let now = laravel::now().format("%Y-%m-%dT%H:%M:%S");
     let today = crate::actions::production_commands::today()?.to_string();
     constrain_dates(&mut fields, op.method != "get", &today);
@@ -638,17 +658,15 @@ pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
             }
         }
     }
-    if op.schema == "lot" {
-        let terminal = db::query!("SELECT id::text FROM chambers WHERE kind='terminal'")
-            .select_as::<String>()
-            .await?;
-        if let Some(field) = fields.iter_mut().find(|f| f.name == "chamber_id") {
-            field
-                .options
-                .retain(|option| !terminal.iter().any(|id| option["value"] == *id));
-        }
+    if matches!(op.schema, "lot" | "lot_intake")
+        && let Some(field) = fields.iter_mut().find(|f| f.name == "destination_id")
+    {
+        field.options = db::query!("SELECT jsonb_build_object('value',id::text,'label',code || ' · ' || name) FROM chambers WHERE kind='chamber' AND archived_at IS NULL AND code <> 'villarroya-01-01-102' ORDER BY code,id")
+            .select_as().await?;
     }
-    let blocked = op.schema == "version_edit" && defaults["editable"] == false;
+    let blocked = op.schema == "version_edit" && defaults["editable"] == false
+        || defaults["initial_stay_pending"] == true
+        || defaults["managed_transition"] == true;
     let submit_label = if matches!(op.schema, "plan_edit" | "version_edit" | "version") {
         let revision = defaults["expected_revision"].as_i64().unwrap_or(0);
         Some(
@@ -661,7 +679,17 @@ pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
     } else {
         None
     };
-    let description = if blocked {
+    let description = if defaults["initial_stay_pending"] == true || defaults["managed_transition"] == true {
+        Some("La estancia inicial en 102 y su traslado se gestionan automáticamente. Para corregir la entrada o la cámara siguiente, abre «Corregir entrada y destino inicial» en la ficha del lote; la fecha de salida se recalcula conjuntamente.".into())
+    } else if op.schema == "lot_intake" {
+        Some(format!(
+            "Entrada en 102: {}. Salida de 102 / Entrada destino: {} (calculada). La estancia dura 15 días naturales de Madrid. Al corregir la entrada se recalcula la fecha conjunta de salida y entrada en destino; no se edita por separado.",
+            defaults["received_on"].as_str().unwrap_or("Sin dato"),
+            defaults["due_on"].as_str().unwrap_or("Sin dato")
+        ))
+    } else if matches!(op.schema, "lot_revision" | "lot_edit") && defaults["managed_intake"] == true {
+        Some("Corrige el código del lote. Para cambiar la fecha de entrada o la cámara siguiente, abre «Corregir entrada y destino inicial» en la ficha del lote.".into())
+    } else if blocked {
         Some("Esta versión ya no admite corrección directa. Tu borrador puede conservarse para consultarlo, pero no se puede guardar en esta versión. Abre el plan actual para publicar los cambios en una nueva versión.".into())
     } else {
         submit_label.as_ref().map(|label| format!("{label}. Los cambios se aplican al guardar, conservando la antigüedad de los lotes y el historial anterior."))
@@ -676,7 +704,7 @@ pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
 
 fn constrain_dates(fields: &mut [Field], write: bool, today: &str) {
     for field in fields {
-        if write && matches!(field.name.as_str(), "created_on" | "occurred_on") {
+        if write && matches!(field.name.as_str(), "created_on" | "occurred_on" | "received_on") {
             field.constraints.max = Some(today.into());
         }
         constrain_dates(&mut field.children, write, today);

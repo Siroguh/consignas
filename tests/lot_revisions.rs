@@ -1,4 +1,4 @@
-use app::actions::{api_tokens, chamber_plans, plans, production_commands};
+use app::actions::{api_tokens, chamber_plans, plans, production, production_commands};
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -76,17 +76,22 @@ async fn setup(app: &Application) -> laravel::Result<Setup> {
     })
 }
 
-async fn receive(app: &Application, s: &Setup, origin: &str) -> Value {
-    let response = app
-        .post("/api/lots")
-        .token(&s.token)
-        .json(json!({
-            "command_id":str::uuid(),"code":"ORIGINAL","created_on":origin,"unit":"pieces","quantity":"10",
-            "chamber_id":s.chamber,"occurred_on":"2026-12-05","reason":"Reception"
-        }))
-        .await;
-    response.assert_ok();
-    response.json()
+async fn receive(_app: &Application, s: &Setup, origin: &str) -> Value {
+    production::receive(
+        s.actor,
+        &production::Reception {
+            command_id: str::uuid(),
+            code: "ORIGINAL".into(),
+            created_on: origin.parse().unwrap(),
+            unit: "pieces".into(),
+            quantity: "10".into(),
+            chamber_id: s.chamber,
+            occurred_on: "2026-12-05".parse().unwrap(),
+            reason: "Legacy lot fixture".into(),
+        },
+    )
+    .await
+    .expect("Receive legacy lot fixture")
 }
 
 async fn move_to(app: &Application, s: &Setup, portion: &Value, destination: i64, quantity: &str) -> Value {

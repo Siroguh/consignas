@@ -6,7 +6,7 @@ use laravel::time::civil::Date;
 use laravel::validation::Sometimes;
 use serde_json::{Value, json};
 
-use crate::actions::production::{self, Reception};
+use crate::actions::lot_intakes::{self, Reception};
 use crate::actions::{lot_revisions, movement_replay, movement_revisions::ReferenceChoice};
 use crate::models::{ApiToken, Lot, ProductionPolicy};
 
@@ -34,7 +34,8 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, lot: Lot) -> la
         .scalar::<String>().await?.or_abort(500)?;
     Ok(Json(
         json!({"data": lot, "unfinished_quantity": remaining, "finished": remaining == "0",
-            "route_revision": movement_replay::route_revision(lot.id).await?}),
+            "route_revision": movement_replay::route_revision(lot.id).await?,
+            "intake": lot_intakes::snapshot(lot.id).await?}),
     ))
 }
 
@@ -45,12 +46,14 @@ pub struct StoreLot {
     command_id: Uuid,
     #[validate(required, max_length(255))]
     code: String,
-    created_on: Date,
+    created_on: Option<Date>,
     #[validate(one_of("pieces"))]
     unit: Option<String>,
     quantity: String,
     #[validate(min_value(1))]
-    chamber_id: i64,
+    chamber_id: Option<i64>,
+    #[validate(min_value(1))]
+    destination_id: i64,
     occurred_on: Date,
     #[validate(required, max_length(4096))]
     reason: String,
@@ -60,15 +63,16 @@ pub async fn store(
     Authenticated(token): Authenticated<ApiToken>,
     Valid(input): Valid<StoreLot>,
 ) -> laravel::Result<Json<Value>> {
-    production::receive(
+    lot_intakes::receive(
         token.actor_id,
         &Reception {
             command_id: input.command_id,
             code: input.code,
             created_on: input.created_on,
-            unit: input.unit.unwrap_or_else(|| "pieces".into()),
+            unit: input.unit,
             quantity: input.quantity,
             chamber_id: input.chamber_id,
+            destination_id: input.destination_id,
             occurred_on: input.occurred_on,
             reason: input.reason,
         },

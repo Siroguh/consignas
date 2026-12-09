@@ -9,6 +9,8 @@ pub mod incidents;
 pub mod ingestion;
 pub mod ingestion_processing;
 pub mod ingestion_sources;
+pub mod lot_intake_revisions;
+pub mod lot_intakes;
 pub mod lot_revisions;
 pub mod manual_setpoints;
 pub mod movement_replay;
