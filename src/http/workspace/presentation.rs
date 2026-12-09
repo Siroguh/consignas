@@ -184,6 +184,45 @@ pub fn summary(value: &Value) -> Option<String> {
     Some(format!("Registros {}–{} de {total}", value["from"], value["to"]))
 }
 
+pub fn plan_view(data: &Value, path: &str) -> Value {
+    let plan = if data.get("plan").is_some() {
+        &data["plan"]
+    } else {
+        &data["data"]
+    };
+    let chamber = plan["chamber_id"].as_i64().or_else(|| data["chamber_id"].as_i64());
+    let version = &data["current_version"];
+    let mut links = vec![
+        json!({"label":if chamber.is_some(){"Volver a la cámara"}else{"Ver planes"},"href":chamber.map(|id|format!("/workspace/chambers/{id}")).unwrap_or("/workspace/plans".into()),"write":false}),
+    ];
+    if let Some(id) = plan["id"].as_i64() {
+        if version.is_object() {
+            links.push(
+                json!({"label":"Modificar y aplicar plan","href":format!("/workspace/plans/{id}/edit"),"write":true}),
+            );
+            links.push(json!({"label":"Historial de versiones","href":format!("/workspace/plans/{id}/versions"),"write":false}));
+            links.push(json!({"label":"Modificaciones","href":format!("/workspace/plans/{id}/edits"),"write":false}));
+        } else {
+            links.push(json!({"label":"Definir y aplicar primera versión","href":format!("/workspace/plans/{id}/versions/new"),"write":true}));
+        }
+    } else if let Some(id) = chamber {
+        links.push(json!({"label":"Crear plan independiente desde otro","href":format!("/workspace/chambers/{id}/plan/new"),"write":true}));
+    }
+    let summary = version["revision"].as_i64().map(|revision| {
+        format!(
+            "Versión {revision}. {}",
+            if version["editable"] == true {
+                "Todavía sin uso: puedes corregirla directamente."
+            } else {
+                "Ya utilizada: al guardar cambios se creará una nueva versión."
+            }
+        )
+    });
+    json!({"title":plan["name"].as_str().unwrap_or("Esta cámara todavía no tiene plan"),
+        "description":"Un plan independiente por cámara. Al guardar, los cambios se aplican a los lotes presentes y a las nuevas entradas, conservando su antigüedad y el historial anterior.",
+        "content":node(&version["steps"],"steps",path),"links":links,"summary":summary,"details":content(data,path)})
+}
+
 fn node(value: &Value, key: &str, path: &str) -> Value {
     let path = if key == "variants" { "/reading-variants" } else { path };
     match value {
@@ -206,6 +245,18 @@ fn node(value: &Value, key: &str, path: &str) -> Value {
                 "numeric_value",
                 "metric",
             ];
+            let priorities: &[&str] = if key == "steps" {
+                &[
+                    "name",
+                    "duration_days",
+                    "temperature_min",
+                    "temperature_max",
+                    "humidity_min",
+                    "humidity_max",
+                ]
+            } else {
+                &priorities
+            };
             let keys: Vec<String> = priorities
                 .iter()
                 .filter(|key| rows.iter().any(|r| r.get(**key).is_some()))
@@ -219,7 +270,7 @@ fn node(value: &Value, key: &str, path: &str) -> Value {
             };
             let columns: Vec<_> = keys
                 .iter()
-                .map(|k| json!({"label":label(k),"numeric": rows.iter().any(|r|r[k].is_number())}))
+                .map(|k| json!({"label":label(k),"numeric": rows.iter().any(|r|r[k].is_number()) || matches!(k.as_str(),"temperature_min"|"temperature_max"|"humidity_min"|"humidity_max")}))
                 .collect();
             let rows: Vec<_> = rows
                 .iter()
@@ -241,7 +292,9 @@ fn node(value: &Value, key: &str, path: &str) -> Value {
         Value::Object(object) => {
             json!({"kind":"record","entries":object.iter().filter(|(k,_)| !["next_before","next_after","next_page_url","prev_page_url","first_page_url","last_page_url","links","path"].contains(&k.as_str())).map(|(k,v)|json!({"label":label(k),"content":node(v,k,path)})).collect::<Vec<_>>()})
         }
-        _ => json!({"kind":"value","text":text(value),"href":href(key,value,path)}),
+        _ => {
+            json!({"kind":"value","text":if key=="duration_days" && value.is_null(){"Hasta finalizar".into()}else{text(value)},"href":href(key,value,path)})
+        }
     }
 }
 

@@ -269,9 +269,13 @@ async fn chamber_plan_ui_copies_displays_and_edits_the_owned_plan(app: Applicati
         .acting_as(&user)
         .await
         .assert_inertia()
-        .component("Plan")
-        .equals("plan.id", plan)
-        .equals("version.revision", 1);
+        .component("Resource")
+        .equals("content.rows.0.cells.2.text", "10")
+        .satisfies("links", |links: Vec<Value>| {
+            links
+                .iter()
+                .any(|link| link["href"] == format!("/workspace/plans/{plan}/edit"))
+        });
     app.get(format!("/workspace/plans/{plan}/edit"))
         .acting_as(&user)
         .await
@@ -308,9 +312,10 @@ async fn chamber_plan_ui_copies_displays_and_edits_the_owned_plan(app: Applicati
         .acting_as(&user)
         .await
         .assert_inertia()
-        .component("Plan")
-        .equals("version.steps.0.temperature_min", "11")
-        .equals("version.edit_revision", 1);
+        .component("Resource")
+        .equals("content.rows.0.cells.2.text", "11");
+    app.assert_database_has("plan_versions", json!({"plan_id":plan,"revision":1,"edit_revision":1}))
+        .await;
     Ok(())
 }
 

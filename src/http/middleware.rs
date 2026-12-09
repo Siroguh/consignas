@@ -113,12 +113,8 @@ pub async fn present_resource(mut request: Request, next: Next) -> laravel::Resu
     }
     let content = presentation::content(&data, &path);
     if data.get("current_version").is_some() {
-        let plan = if data.get("plan").is_some() {
-            data["plan"].clone()
-        } else {
-            data["data"].clone()
-        };
-        return Ok(inertia::render("Plan",props! { plan, version => data["current_version"].clone(), chamber_id => data["chamber_id"].clone(), content }).into_response());
+        let view = presentation::plan_view(&data, &path);
+        return Ok(inertia::render("Resource",props! { title => view["title"].clone(), group => "Planes", description => view["description"].clone(), content => view["content"].clone(), links => view["links"].clone(), summary => view["summary"].clone(), details => view["details"].clone(), fields => Vec::<Value>::new(), action => format!("/workspace{path}"), pagination => Vec::<Value>::new() }).into_response());
     }
     let summary = presentation::summary(&data);
     let links = presentation::links(&op, &params);

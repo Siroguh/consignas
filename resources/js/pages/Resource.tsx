@@ -12,13 +12,27 @@ type Props = {
     action: string;
     pagination: NavLink[];
     summary: string | null;
+    description?: string;
+    details?: ContentNode;
 };
-export default function Resource({ title, group, content, links, fields, action, pagination, summary }: Props) {
+export default function Resource({
+    title,
+    group,
+    content,
+    links,
+    fields,
+    action,
+    pagination,
+    summary,
+    description,
+    details,
+}: Props) {
     return (
         <Layout title={title}>
             <header className="vbg-custom-title">
                 {group !== title && <p className="vbg-meta">{group}</p>}
                 <h1 className="vbg-title">{title}</h1>
+                {description && <p>{description}</p>}
             </header>
             <nav className="vbg-custom-resource-links" aria-label="Operaciones del registro">
                 {links.map((link) => (
@@ -48,6 +62,12 @@ export default function Resource({ title, group, content, links, fields, action,
                 {summary && <p className="vbg-caption">{summary}</p>}
                 <Content node={content} />
             </section>
+            {details && (
+                <details>
+                    <summary>Datos y trazabilidad</summary>
+                    <Content node={details} />
+                </details>
+            )}
             <nav aria-label="Paginación" className="vbg-custom-actions">
                 {pagination.map((link) => (
                     <Link key={link.href} href={link.href}>
