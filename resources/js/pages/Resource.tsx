@@ -1,9 +1,9 @@
 import { Form } from '@inertiajs/react';
-import Layout, { type NavLink } from '../layouts/Layout';
+import Layout from '../layouts/Layout';
 import Fields, { type Field } from '../components/Fields';
 import Content, { type ContentNode } from '../components/Content';
 import PageHeader from '../components/PageHeader';
-import ActionLinks from '../components/ActionLinks';
+import ActionLinks, { type NavLink } from '../components/ActionLinks';
 import { SubmitButton, ValidationErrors } from '../components/FormControls';
 
 type Props = {

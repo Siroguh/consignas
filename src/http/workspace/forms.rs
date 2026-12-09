@@ -90,7 +90,7 @@ fn field(name: &str, label: &str, kind: &str) -> Field {
             constraints.max_length = Some(255);
             constraints.pattern = Some(r"sensor\..+".into());
         }
-        "action" => {
+        "action" | "action_id" => {
             constraints.pattern =
                 Some("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}".into());
             constraints.max_length = Some(36);
@@ -233,6 +233,20 @@ pub fn schema(name: &str) -> Vec<Field> {
             f
         }
         "before" => before(),
+        "actions" => {
+            let mut fields = before();
+            fields.insert(
+                0,
+                choice(
+                    "view",
+                    "Vista de actuaciones",
+                    &[("current", "Actuaciones vigentes"), ("history", "Historial completo")],
+                )
+                .value("current"),
+            );
+            fields.push(field("action_id", "Actuación concreta", "text").optional());
+            fields
+        }
         "incidents" => {
             let mut f = before();
             f.insert(0, field("lot_id", "Lote", "lookup").optional());
@@ -316,7 +330,15 @@ pub fn schema(name: &str) -> Vec<Field> {
             field("next_reference_lot_id", "Nueva referencia si hay empate", "lookup").optional(),
             reason(),
         ],
-        "revision" => vec![command(), revision(), reason()],
+        "revision" | "chamber_revision" => vec![command(), revision(), reason()],
+        "chamber" => vec![
+            command(),
+            field("code", "Código", "text"),
+            field("name", "Nombre", "text"),
+            choice("kind", "Tipo", &[("chamber", "Cámara"), ("storage", "Almacén")]),
+            reason(),
+        ],
+        "chamber_edit" => vec![command(), revision(), field("name", "Nombre", "text"), reason()],
         "sensor_edit" => vec![command(), revision(), field("name", "Nombre", "text"), reason()],
         "sensor" => vec![
             command(),
@@ -330,14 +352,20 @@ pub fn schema(name: &str) -> Vec<Field> {
             field("name", "Nombre del sensor", "text"),
             reason(),
         ],
-        "chamber_plan" => vec![
-            command(),
-            field("source_plan_id", "Copiar el plan de", "lookup"),
-            reason(),
-        ],
+        "chamber_plan" => {
+            let mut fields = schema("version");
+            fields.retain(|field| !matches!(field.name.as_str(), "expected_revision" | "expected_edit_revision"));
+            for field in &mut fields {
+                if matches!(field.name.as_str(), "title" | "steps") {
+                    field.required = false;
+                }
+            }
+            fields.insert(1, field("source_plan_id", "Copiar el plan de", "lookup").optional().help("Para copiar, elige un plan y deja título y etapas vacíos. Para empezar desde cero, deja esta opción vacía y completa título y etapas."));
+            fields
+        }
         "plan_edit" | "version_edit" => {
             let mut fields = schema("version");
-            fields.insert(2, field("expected_edit_revision", "Edición actual", "number").value(0));
+            fields.insert(3, field("expected_editable", "Corrección directa disponible", "hidden"));
             fields
         }
         "version" => {
@@ -353,6 +381,7 @@ pub fn schema(name: &str) -> Vec<Field> {
             vec![
                 command(),
                 revision(),
+                field("expected_edit_revision", "Edición actual", "number").value(0),
                 field("title", "Título de la versión", "text"),
                 reason(),
                 group("steps", "Etapas del plan", "list", step),
@@ -552,7 +581,23 @@ pub fn schema(name: &str) -> Vec<Field> {
 }
 
 pub async fn fields(op: &Operation, params: &BTreeMap<String, String>) -> laravel::Result<Vec<Field>> {
+    Ok(form(op, params).await?.fields)
+}
+
+pub struct Form {
+    pub fields: Vec<Field>,
+    pub submit_label: Option<String>,
+    pub description: Option<String>,
+    pub blocked: bool,
+}
+
+pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel::Result<Form> {
     let mut fields = schema(op.schema);
+    let defaults = if op.method == "get" {
+        json!({})
+    } else {
+        super::form_values::load(op, params).await?
+    };
     let now = laravel::now().format("%Y-%m-%dT%H:%M:%S");
     let today = crate::actions::production_commands::today()?.to_string();
     constrain_dates(&mut fields, op.method != "get", &today);
@@ -572,23 +617,16 @@ pub async fn fields(op: &Operation, params: &BTreeMap<String, String>) -> larave
             field.constraints.max_length = Some(100);
         }
     }
-    if fields.iter().any(|f| f.name == "expected_revision") {
-        let current = current_revision(op, params).await?;
-        if let Some(f) = fields.iter_mut().find(|f| f.name == "expected_revision") {
-            f.value = json!(current);
-        }
-    }
     if op.method != "get" && matches!(op.schema, "incident" | "incident_edit" | "management" | "action") {
         fields.push(
             field("_command_id", "Identificador de la operación", "hidden").value(laravel::str::uuid().to_string()),
         );
         if op.method == "patch" {
-            fields.push(field("_revision", "Revisión actual", "hidden").value(current_revision(op, params).await?));
+            fields.push(field("_revision", "Revisión actual", "hidden"));
         }
     }
     populate(&mut fields).await?;
     if op.method != "get" {
-        let defaults = super::form_values::load(op, params).await?;
         fill(&mut fields, &defaults);
         for field in &mut fields {
             if matches!(
@@ -610,7 +648,30 @@ pub async fn fields(op: &Operation, params: &BTreeMap<String, String>) -> larave
                 .retain(|option| !terminal.iter().any(|id| option["value"] == *id));
         }
     }
-    Ok(fields)
+    let blocked = op.schema == "version_edit" && defaults["editable"] == false;
+    let submit_label = if matches!(op.schema, "plan_edit" | "version_edit" | "version") {
+        let revision = defaults["expected_revision"].as_i64().unwrap_or(0);
+        Some(
+            if op.schema == "version_edit" || op.schema == "plan_edit" && defaults["editable"] == true {
+                format!("Guardar corrección en la versión {revision}")
+            } else {
+                format!("Publicar y aplicar la versión {}", revision + 1)
+            },
+        )
+    } else {
+        None
+    };
+    let description = if blocked {
+        Some("Esta versión ya no admite corrección directa. Tu borrador puede conservarse para consultarlo, pero no se puede guardar en esta versión. Abre el plan actual para publicar los cambios en una nueva versión.".into())
+    } else {
+        submit_label.as_ref().map(|label| format!("{label}. Los cambios se aplican al guardar, conservando la antigüedad de los lotes y el historial anterior."))
+    };
+    Ok(Form {
+        fields,
+        submit_label,
+        description,
+        blocked,
+    })
 }
 
 fn constrain_dates(fields: &mut [Field], write: bool, today: &str) {
@@ -705,64 +766,10 @@ pub async fn options(name: &str) -> laravel::Result<Vec<Value>> {
     Ok(result)
 }
 
-async fn current_revision(op: &Operation, params: &BTreeMap<String, String>) -> laravel::Result<i64> {
-    let id = params
-        .iter()
-        .find(|(k, _)| k.as_str() != "action")
-        .and_then(|(_, v)| v.parse::<i64>().ok())
-        .unwrap_or(0);
-    let result = match op.schema {
-        "version" | "plan_edit" | "version_edit" => {
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM plan_versions WHERE plan_id={id}")
-                .scalar()
-                .await?
-        }
-        "calendar" => {
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM chamber_plan_revisions WHERE chamber_id={id}")
-                .scalar()
-                .await?
-        }
-        "mapping" => {
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM sensor_mapping_revisions WHERE sensor_id={id}")
-                .scalar()
-                .await?
-        }
-        "revision" | "sensor_edit" => {
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM sensor_changes WHERE sensor_id={id}")
-                .scalar()
-                .await?
-        }
-        "observation" => {
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM observation_versions WHERE variant_id={id}")
-                .scalar()
-                .await?
-        }
-        "lot_revision" => {
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM lot_revisions WHERE lot_id={id}")
-                .scalar()
-                .await?
-        }
-        "movement_revision" => {
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM movement_revisions WHERE movement_id={id}")
-                .scalar()
-                .await?
-        }
-        "incident_edit" | "management" if op.method == "patch" => {
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM incident_revisions WHERE incident_id={id}")
-                .scalar()
-                .await?
-        }
-        "action" if op.method == "patch" => {
-            let action = params.get("action").cloned().unwrap_or_default();
-            db::query!("SELECT COALESCE(max(revision),0)::bigint FROM incident_action_revisions WHERE incident_id={id} AND action_id={action}::uuid").scalar().await?
-        }
-        "manual" | "withdrawal" if id > 0 => crate::actions::chamber_control::current(id).await?["revision"].as_i64(),
-        _ => None,
-    };
-    Ok(result.unwrap_or(0))
-}
-
 pub fn normalize(fields: &[Field], input: &mut serde_json::Map<String, Value>) {
+    if fields.iter().any(|field| field.name == "view") && !input.contains_key("view") {
+        input.insert("view".into(), json!("current"));
+    }
     for field in fields {
         if field.kind == "list" {
             if !input.contains_key(&field.name) && field.name != "rules" {
@@ -788,7 +795,9 @@ pub fn normalize(fields: &[Field], input: &mut serde_json::Map<String, Value>) {
             {
                 input.insert(field.name.clone(), json!(number));
             }
-        } else if field.kind == "select" && field.options.iter().any(|o| o["value"] == "false") {
+        } else if field.name == "expected_editable"
+            || field.kind == "select" && field.options.iter().any(|o| o["value"] == "false")
+        {
             if let Some(Value::String(value)) = input.get(&field.name)
                 && let Ok(boolean) = value.parse::<bool>()
             {
@@ -802,6 +811,18 @@ pub fn normalize(fields: &[Field], input: &mut serde_json::Map<String, Value>) {
             } else if !value.ends_with('Z') && !value.contains('+') && value.len() >= 19 {
                 value.push('Z');
             }
+        }
+    }
+    if fields.iter().any(|field| field.name == "source_plan_id") {
+        if input.get("title").is_some_and(Value::is_null) {
+            input.remove("title");
+        }
+        if input.get("source_plan_id").is_some_and(|value| !value.is_null())
+            && input
+                .get("steps")
+                .is_some_and(|value| value.as_array().is_some_and(Vec::is_empty))
+        {
+            input.remove("steps");
         }
     }
 }

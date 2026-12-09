@@ -13,31 +13,41 @@ pub async fn load(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
         return Ok(json!({}));
     }
     let values = match op.schema {
-        "sensor_edit" => db::query!("SELECT jsonb_build_object('name',name) FROM sensors WHERE id={id}").scalar().await?,
-        "lot_revision" => db::query!("SELECT to_jsonb(l) || jsonb_build_object('expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id={id})+(SELECT count(*) FROM lot_revisions WHERE lot_id={id})) FROM effective_lots l WHERE id={id}").scalar().await?,
-        "movement_revision" => db::query!("SELECT to_jsonb(m) || jsonb_build_object('quantity',m.quantity::text,'expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id=m.lot_id)+(SELECT count(*) FROM lot_revisions WHERE lot_id=m.lot_id)) FROM effective_movements m WHERE movement_id={id}").scalar().await?,
+        "chamber_edit" | "chamber_revision" => db::query!("SELECT jsonb_build_object('name',name,'expected_revision',catalogue_revision) FROM chambers WHERE id={id}").scalar().await?,
+        "sensor_edit" | "revision" => db::query!("SELECT jsonb_build_object('name',name,'expected_revision',COALESCE((SELECT max(revision) FROM sensor_changes WHERE sensor_id=s.id),0)) FROM sensors s WHERE id={id}").scalar().await?,
+        "lot_revision" | "lot_edit" => db::query!("SELECT to_jsonb(l) || jsonb_build_object('expected_revision',l.revision,'expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id={id})+(SELECT count(*) FROM lot_revisions WHERE lot_id={id})) FROM effective_lots l WHERE id={id}").scalar().await?,
+        "movement_revision" | "movement_edit" => db::query!("SELECT to_jsonb(m) || jsonb_build_object('expected_revision',m.revision,'quantity',m.quantity::text,'expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id=m.lot_id)+(SELECT count(*) FROM lot_revisions WHERE lot_id=m.lot_id)) FROM effective_movements m WHERE movement_id={id}").scalar().await?,
         "movement" => db::query!("SELECT jsonb_build_object('quantity',quantity::text) FROM lot_portions WHERE id={id}").scalar().await?,
         "version" | "plan_edit" | "version_edit" => {
             let requested=params.get("revision").and_then(|v|v.parse::<i32>().ok());
             let version = db::query!("SELECT id FROM plan_versions WHERE plan_id={id} AND ({requested}::integer IS NULL OR revision={requested}) AND published_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar::<i64>().await?;
             if let Some(version) = version {
                 let mut value=crate::actions::plans::snapshot(id,version).await?;
+                value["expected_revision"]=value["revision"].clone();
                 value["expected_edit_revision"]=value["edit_revision"].clone();
+                value["expected_editable"]=value["editable"].clone();
                 Some(value)
             } else {None}
         }
         "calendar" => {
             let revision = db::query!("SELECT revision FROM chamber_plan_revisions WHERE chamber_id={id} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar::<i32>().await?;
-            if let Some(revision) = revision { Some(crate::actions::chamber_plans::snapshot(id,revision).await?) } else {None}
+            if let Some(revision) = revision {
+                let mut value = crate::actions::chamber_plans::snapshot(id,revision).await?;
+                value["expected_revision"] = json!(revision);
+                Some(value)
+            } else {None}
         }
-        "mapping" => db::query!("SELECT jsonb_build_object('intervals',COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY starts_at,id) FROM sensor_mapping_intervals i WHERE revision_id=m.id),'[]'::jsonb)) FROM sensor_mapping_revisions m WHERE sensor_id={id} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar().await?,
-        "incident_edit" | "management" if op.method == "patch" => Some(crate::actions::incidents::show(id).await?["data"].clone()),
+        "mapping" => db::query!("SELECT jsonb_build_object('expected_revision',m.revision,'intervals',COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY starts_at,id) FROM sensor_mapping_intervals i WHERE revision_id=m.id),'[]'::jsonb)) FROM sensor_mapping_revisions m WHERE sensor_id={id} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar().await?,
+        "incident_edit" | "management" if op.method == "patch" => db::query!("SELECT to_jsonb(r) || jsonb_build_object('_revision',r.revision) FROM incident_revisions r WHERE incident_id={id} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1").scalar().await?,
         "action" if op.method == "patch" => {
             let action = params.get("action").cloned().or_abort(404)?;
-            db::query!("SELECT jsonb_build_object('description',description) FROM incident_action_revisions WHERE incident_id={id} AND action_id={action}::uuid ORDER BY revision DESC LIMIT 1").scalar().await?
+            db::query!("SELECT jsonb_build_object('description',description,'_revision',revision) FROM incident_action_revisions WHERE incident_id={id} AND action_id={action}::uuid ORDER BY revision DESC LIMIT 1").scalar().await?
         }
-        "observation" => db::query!("SELECT jsonb_build_object('interpretation',to_jsonb(o) || jsonb_build_object('numeric_value',numeric_value::text)) FROM observation_versions o WHERE variant_id={id} ORDER BY revision DESC LIMIT 1").scalar().await?,
-        "manual" | "withdrawal" => db::query!("SELECT jsonb_build_object('limits',snapshot->'applied','manual_id',active_manual_id) FROM chamber_controls WHERE chamber_id={id}").scalar().await?,
+        "observation" => db::query!("SELECT jsonb_build_object('expected_revision',revision,'interpretation',to_jsonb(o) || jsonb_build_object('numeric_value',numeric_value::text)) FROM observation_versions o WHERE variant_id={id} ORDER BY revision DESC LIMIT 1").scalar().await?,
+        "manual" | "withdrawal" => {
+            let current = crate::actions::chamber_control::current(id).await?;
+            Some(json!({"expected_revision":current["revision"],"limits":current["state"]["applied"],"manual_id":current["state"]["active_manual_id"]}))
+        }
         _ => None,
     };
     Ok(values.unwrap_or_else(|| json!({})))

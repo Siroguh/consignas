@@ -2,8 +2,7 @@ import { Form, Head, Link, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import type { NavLink } from '../components/ActionLinks';
-export type { NavLink } from '../components/ActionLinks';
-type Shared = { user: { name: string; email: string } | null; navigation: NavLink[]; [key: string]: unknown };
+type Shared = { user?: { name: string; email: string } | null; navigation?: NavLink[]; [key: string]: unknown };
 
 export default function Layout({ title, children }: { title: string; children: ReactNode }) {
     const { props, url, flash } = usePage<Shared>();
@@ -31,7 +30,7 @@ export default function Layout({ title, children }: { title: string; children: R
                 </header>
                 {props.user && (
                     <nav aria-label="Secciones" className="vbg-custom-nav">
-                        {props.navigation.map((link) => (
+                        {(props.navigation ?? []).map((link) => (
                             <Link
                                 key={link.href}
                                 href={link.href}

@@ -10,6 +10,57 @@ pub fn navigation() -> Value {
     ])
 }
 
+pub fn allowed_link(link: &Value, token: &crate::models::ApiToken) -> bool {
+    let Some(path) = link["href"].as_str().and_then(|href| href.strip_prefix("/workspace")) else {
+        return true;
+    };
+    operations::all()
+        .into_iter()
+        .find(|op| {
+            op.method != "get"
+                && path
+                    .strip_suffix(op.form_suffix())
+                    .is_some_and(|path| op.parameters(path).is_some())
+        })
+        .is_none_or(|op| !op.legacy() && op.allowed(token))
+}
+
+pub fn restrict_links(value: &mut Value, token: &crate::models::ApiToken) {
+    match value {
+        Value::Array(values) => {
+            values.retain(|value| value.get("kind").is_some() || allowed_link(value, token));
+            for value in values {
+                restrict_links(value, token);
+            }
+        }
+        Value::Object(_) => {
+            if !allowed_link(value, token) {
+                value["href"] = Value::Null;
+            }
+            for value in value.as_object_mut().unwrap().values_mut() {
+                restrict_links(value, token);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn available_link(link: &Value, data: &Value, path: &str) -> bool {
+    let href = link["href"].as_str().unwrap_or("");
+    if data["editable"] == false && href == format!("/workspace{path}/edit") {
+        return false;
+    }
+    if let Some(archived) = data.get("archived_at") {
+        if href == format!("/workspace{path}/archive/new") {
+            return archived.is_null() && data["kind"] != "terminal";
+        }
+        if href == format!("/workspace{path}/archive/restore") {
+            return !archived.is_null() && data["kind"] != "terminal";
+        }
+    }
+    !(data["kind"] == "terminal" && href == format!("/workspace{path}/edit"))
+}
+
 pub fn label(key: &str) -> String {
     match key {
         "data" => "Registros",
@@ -126,9 +177,9 @@ fn href(key: &str, value: &Value, path: &str) -> Option<String> {
         "sensor_id" => "sensors",
         "plan_id" => "plans",
         "incident_id" => "incidents",
-        "source_id" => return Some(format!("/workspace/sources/{id}/processing")),
+        "source_id" => "sources",
         "variant_id" => return Some(format!("/workspace/reading-variants/{id}/observations")),
-        "movement_id" => return Some(format!("/workspace/movements/{id}/revisions")),
+        "movement_id" => return Some(format!("/workspace/movements/{id}")),
         "portion_id" => return Some(format!("/workspace/lot-portions/{id}/movements/new")),
         "revision"
             if path.ends_with("/versions")
@@ -160,7 +211,7 @@ fn href(key: &str, value: &Value, path: &str) -> Option<String> {
                 return Some(format!("/workspace/reading-variants/{id}/observations"));
             }
             if path == "/sources" {
-                return Some(format!("/workspace/sources/{id}/processing"));
+                return Some(format!("/workspace/sources/{id}"));
             }
             return None;
         }
@@ -184,7 +235,7 @@ pub fn summary(value: &Value) -> Option<String> {
     Some(format!("Registros {}–{} de {total}", value["from"], value["to"]))
 }
 
-pub fn plan_view(data: &Value, path: &str) -> Value {
+pub fn plan_view(data: &Value, path: &str, historical: bool) -> Value {
     let plan = if data.get("plan").is_some() {
         &data["plan"]
     } else {
@@ -192,6 +243,7 @@ pub fn plan_view(data: &Value, path: &str) -> Value {
     };
     let chamber = plan["chamber_id"].as_i64().or_else(|| data["chamber_id"].as_i64());
     let version = &data["current_version"];
+    let historical = historical || (version.is_object() && version["plan_id"] != plan["id"]);
     let mut links = vec![
         json!({"label":if chamber.is_some(){"Volver a la cámara"}else{"Ver planes"},"href":chamber.map(|id|format!("/workspace/chambers/{id}")).unwrap_or("/workspace/plans".into()),"write":false}),
     ];
@@ -206,25 +258,55 @@ pub fn plan_view(data: &Value, path: &str) -> Value {
             links.push(json!({"label":"Definir y aplicar primera versión","href":format!("/workspace/plans/{id}/versions/new"),"write":true}));
         }
     } else if let Some(id) = chamber {
-        links.push(json!({"label":"Crear plan independiente desde otro","href":format!("/workspace/chambers/{id}/plan/new"),"write":true}));
+        links.push(json!({"label":"Crear y aplicar plan independiente","href":format!("/workspace/chambers/{id}/plan/new"),"write":true}));
+    }
+    if historical || !plan["archived_at"].is_null() {
+        links.retain(|link| link["write"] != true);
+    }
+    if historical {
+        links.retain(|link| {
+            !link["href"]
+                .as_str()
+                .is_some_and(|href| href.starts_with("/workspace/plans/"))
+        });
+        if let (Some(id), Some(revision)) = (version["plan_id"].as_i64(), version["revision"].as_i64()) {
+            links.push(json!({"label":"Ver versión consultada","href":format!("/workspace/plans/{id}/versions/{revision}"),"write":false}));
+        }
+        if let Some(chamber) = chamber {
+            links.push(json!({"label":"Ver plan actual de la cámara","href":format!("/workspace/chambers/{chamber}/plan"),"write":false}));
+        }
     }
     let summary = version["revision"].as_i64().map(|revision| {
         format!(
             "Versión {revision}. {}",
-            if version["editable"] == true {
+            if historical {
+                "Consulta histórica de la versión aplicada en ese momento."
+            } else if !plan["archived_at"].is_null() {
+                "Plan archivado: consulta del historial."
+            } else if version["editable"] == true {
                 "Todavía sin uso: puedes corregirla directamente."
             } else {
-                "Ya utilizada: al guardar cambios se creará una nueva versión."
+                "No admite corrección directa: al guardar cambios se creará una nueva versión."
             }
         )
     });
-    json!({"title":plan["name"].as_str().unwrap_or("Esta cámara todavía no tiene plan"),
-        "description":"Un plan independiente por cámara. Al guardar, los cambios se aplican a los lotes presentes y a las nuevas entradas, conservando su antigüedad y el historial anterior.",
+    json!({"title":if historical {version["title"].as_str().unwrap_or("Consulta histórica del plan")} else {plan["name"].as_str().unwrap_or("Esta cámara todavía no tiene plan")},
+        "description":if historical {"Esta consulta conserva la versión aplicada en el instante seleccionado. Para modificar el plan, abre su estado actual."} else {"Un plan independiente por cámara. Al guardar, los cambios se aplican a los lotes presentes y a las nuevas entradas, conservando su antigüedad y el historial anterior."},
         "content":node(&version["steps"],"steps",path),"links":links,"summary":summary,"details":content(data,path)})
 }
 
 fn node(value: &Value, key: &str, path: &str) -> Value {
-    let path = if key == "variants" { "/reading-variants" } else { path };
+    let path = match key {
+        "lots" | "lot" => "/lots",
+        "incidents" | "incident" => "/incidents",
+        "chambers" | "chamber" => "/chambers",
+        "sensors" | "sensor" => "/sensors",
+        "sources" | "source" => "/sources",
+        "plans" | "plan" => "/plans",
+        "variants" => "/reading-variants",
+        "steps" | "rules" | "findings" | "limits" | "management" => "",
+        _ => path,
+    };
     match value {
         Value::Array(rows) if !rows.is_empty() && rows.iter().all(Value::is_object) => {
             let priorities = [
@@ -302,7 +384,7 @@ pub fn links(op: &Operation, params: &BTreeMap<String, String>) -> Vec<Value> {
     operations::all()
         .into_iter()
         .filter(|other| {
-            !other.legacy_calendar()
+            !other.legacy()
                 && other.id != op.id
                 && other
                     .path
@@ -326,7 +408,7 @@ pub fn destination(op: &Operation, path: &str, data: &Value) -> String {
         return format!("/workspace/incidents/{id}");
     }
     if op.method == "post"
-        && ["/plans", "/sensors", "/incidents"].contains(&path)
+        && ["/plans", "/sensors", "/incidents", "/chambers"].contains(&path)
         && let Some(id) = data["id"].as_i64().or_else(|| data["data"]["id"].as_i64())
     {
         return format!("/workspace{path}/{id}");

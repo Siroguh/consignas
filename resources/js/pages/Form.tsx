@@ -13,6 +13,7 @@ export type FormProps = {
     fields: Field[];
     back: string;
     submit_label?: string;
+    blocked?: boolean;
 };
 
 export default function FormPage(props: FormProps) {
@@ -40,9 +41,11 @@ function FormDraft(props: FormProps) {
                 {({ errors, processing }) => (
                     <>
                         <ValidationErrors errors={errors} />
-                        {errors.conflict && (
+                        {(errors.conflict || props.blocked) && (
                             <p>
-                                Tu borrador conserva los datos y la revisión que abriste.{' '}
+                                {props.blocked
+                                    ? 'Esta edición ya no está disponible. Tu borrador se conserva.'
+                                    : 'Tu borrador conserva los datos y la revisión que abriste.'}{' '}
                                 <Link href={url} preserveState={false}>
                                     Descartar borrador y cargar datos actuales
                                 </Link>
@@ -52,7 +55,7 @@ function FormDraft(props: FormProps) {
                             <Fields fields={fields} errors={errors} />
                         </div>
                         <div className="vbg-custom-actions">
-                            <SubmitButton processing={processing}>
+                            <SubmitButton processing={processing} disabled={props.blocked}>
                                 {submit_label ?? (method === 'get' ? 'Consultar' : 'Guardar cambios')}
                             </SubmitButton>
                             <Link href={back}>Cancelar</Link>

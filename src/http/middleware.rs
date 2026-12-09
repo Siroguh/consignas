@@ -1,5 +1,5 @@
 use crate::http::workspace::{forms, operations, presentation};
-use crate::models::User;
+use crate::models::{ApiToken, User};
 use http_body_util::BodyExt;
 use laravel::http::{Method, Next, middleware};
 use laravel::inertia::{self, Props, props};
@@ -12,8 +12,9 @@ pub struct HandleInertiaRequests;
 impl inertia::Middleware for HandleInertiaRequests {
     async fn share(&self, request: &Request) -> laravel::Result<Props> {
         let user: Option<User> = request.user().await?;
+        let capabilities = user.as_ref().map(|u| json!({"catalogue":u.can_write_catalogue,"plans":u.can_write_plans,"production":u.can_write_production}));
         Ok(
-            props! { user => user.map(|u| json!({"name":u.name,"email":u.email})), navigation => presentation::navigation() },
+            props! { user => user.map(|u| json!({"name":u.name,"email":u.email})), capabilities, navigation => presentation::navigation() },
         )
     }
     fn error_page(&self) -> Option<&str> {
@@ -31,10 +32,15 @@ struct FormHeaders {
 }
 
 #[middleware]
-pub async fn present_resource(mut request: Request, next: Next) -> laravel::Result<Response> {
+pub async fn present_resource(
+    Authenticated(token): Authenticated<ApiToken>,
+    mut request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
     let path = request.path().strip_prefix("/workspace").unwrap_or("").to_string();
     let method = request.method().as_str().to_lowercase();
     let op = operations::find(&method, &path).or_abort(404)?;
+    laravel::abort_unless(op.allowed(&token), 403)?;
     let params = op.parameters(&path).or_abort(404)?;
     let mut fields = if method == "get" {
         forms::fields(&op, &params).await?
@@ -85,7 +91,7 @@ pub async fn present_resource(mut request: Request, next: Next) -> laravel::Resu
     });
     let response = next.run(request).await;
     if method != "get" && response.status().as_u16() == 409 {
-        invalid!(form => "Los datos han cambiado o la operación entra en conflicto con el registro actual. Revisa la ficha y vuelve a abrir el formulario antes de guardar.");
+        invalid!(conflict => "Los datos han cambiado o la operación entra en conflicto con el registro actual. Conserva tu borrador para revisarlo o descártalo y carga los datos actuales antes de guardar.");
     }
     if method != "get" && response.status().as_u16() == 422 {
         invalid!(form => "No se puede guardar con estos datos. Revisa los valores, las fechas y las revisiones indicadas.");
@@ -111,13 +117,28 @@ pub async fn present_resource(mut request: Request, next: Next) -> laravel::Resu
         let destination = presentation::destination(&op, &path, &data);
         return Ok(Redirect::to(destination).into_response());
     }
-    let content = presentation::content(&data, &path);
+    let mut content = presentation::content(&data, &path);
+    presentation::restrict_links(&mut content, &token);
     if data.get("current_version").is_some() {
-        let view = presentation::plan_view(&data, &path);
+        let mut view = presentation::plan_view(&data, &path, query.contains_key("on") || query.contains_key("at"));
+        presentation::restrict_links(&mut view, &token);
         return Ok(inertia::render("Resource",props! { title => view["title"].clone(), group => "Planes", description => view["description"].clone(), content => view["content"].clone(), links => view["links"].clone(), summary => view["summary"].clone(), details => view["details"].clone(), fields => Vec::<Value>::new(), action => format!("/workspace{path}"), pagination => Vec::<Value>::new() }).into_response());
     }
     let summary = presentation::summary(&data);
-    let links = presentation::links(&op, &params);
+    let mut links = presentation::links(&op, &params)
+        .into_iter()
+        .filter(|link| presentation::allowed_link(link, &token) && presentation::available_link(link, &data, &path))
+        .collect::<Vec<_>>();
+    if op.schema == "actions" {
+        let mut filters = query.clone();
+        filters.remove("before");
+        let history = query.get("view").is_some_and(|view| view == "history");
+        filters.insert("view".into(), if history { "current" } else { "history" }.into());
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(filters)
+            .finish();
+        links.push(json!({"label":if history {"Ver actuaciones vigentes"} else {"Ver historial de actuaciones"},"href":format!("/workspace{path}?{query}"),"write":false}));
+    }
     let pagination = presentation::pagination(&data, &path, &query);
     Ok(inertia::render("Resource", props! { title => op.title, group => op.group, content, summary, links, fields, action => format!("/workspace{path}"), pagination }).into_response())
 }

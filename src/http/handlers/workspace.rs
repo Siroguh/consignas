@@ -18,19 +18,20 @@ pub async fn account() -> Page {
     inertia::render("Account", ())
 }
 
-pub async fn operations() -> Page {
+pub async fn operations(Authenticated(token): Authenticated<ApiToken>) -> Page {
     let operations: Vec<_> = operations::all()
         .into_iter()
-        .filter(|op| !op.legacy_calendar())
+        .filter(|op| !op.legacy() && op.allowed(&token))
         .map(|op| json!({"title":op.title,"group":op.group,"method":op.method,"href":format!("/operations/{}",op.id)}))
         .collect();
     inertia::render("Operations", props! { operations })
 }
 
-pub async fn create(request: Request) -> laravel::Result<Page> {
+pub async fn create(Authenticated(token): Authenticated<ApiToken>, request: Request) -> laravel::Result<Page> {
     let path = request.path();
     let (op, params) = if let Some(id) = path.strip_prefix("/operations/") {
         let op = operations::all().into_iter().find(|op| op.id == id).or_abort(404)?;
+        laravel::abort_unless(op.allowed(&token), 403)?;
         let mut fields: Vec<_> = op
             .path
             .split('/')
@@ -57,11 +58,16 @@ pub async fn create(request: Request) -> laravel::Result<Page> {
             })
             .or_abort(404)?
     };
-    let fields = forms::fields(&op, &params).await?;
+    laravel::abort_unless(op.allowed(&token), 403)?;
+    let form = forms::form(&op, &params).await?;
+    let fields = form.fields;
+    let submit_label = form.submit_label;
+    let blocked = form.blocked;
+    let description = form.description.unwrap_or_else(|| form_description(op.schema).into());
     let action = op.url(&params, false).or_abort(404)?;
     Ok(inertia::render(
         "Form",
-        props! { title => op.title, description => form_description(op.schema), fields, action, method => op.method, back => "/operations" },
+        props! { title => op.title, description, submit_label, blocked, fields, action, method => op.method, back => "/operations" },
     ))
 }
 
@@ -81,7 +87,7 @@ fn form_description(schema: &str) -> &'static str {
             "Solo se puede editar una versión que todavía no se haya utilizado. Si ya tiene uso, vuelve al plan y elige Modificar y aplicar plan."
         }
         "chamber_plan" => {
-            "Crea una copia independiente para esta cámara y la aplica desde este momento. Después podrás modificarla sin afectar al plan de origen."
+            "Crea un plan desde cero indicando título y etapas, o copia un plan existente dejando título y etapas vacíos. El plan será independiente y se aplicará a esta cámara al guardar."
         }
         "movement_revision" => {
             "Indica la corrección y, cuando corresponda, cómo quedan los movimientos posteriores. Para cancelar, deja destino y cantidad vacíos."
@@ -94,13 +100,14 @@ fn form_description(schema: &str) -> &'static str {
     }
 }
 
-pub async fn show(request: Request) -> laravel::Result<Redirect> {
+pub async fn show(Authenticated(token): Authenticated<ApiToken>, request: Request) -> laravel::Result<Redirect> {
     let id = request
         .path()
         .strip_prefix("/operations/")
         .and_then(|p| p.strip_suffix("/open"))
         .or_abort(404)?;
     let op = operations::all().into_iter().find(|op| op.id == id).or_abort(404)?;
+    laravel::abort_unless(op.allowed(&token), 403)?;
     let values: BTreeMap<String, String> = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
         .into_owned()
         .collect();

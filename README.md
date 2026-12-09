@@ -35,12 +35,22 @@ Los formularios y las listas se definen en el backend. Las horas de los reportes
 
 En **Cámaras → Plan de la cámara**, se consulta la tabla vigente y se accede a **Modificar y aplicar plan**. Al guardar, el backend edita una versión sin uso o publica una nueva si ya fue utilizada. El cambio entra en vigor inmediatamente para los lotes presentes, conservando su antigüedad y el historial anterior.
 
-- `POST /api/chambers/{chamber}/plan`: copia de forma independiente la última versión de `source_plan_id`, con `command_id` y `reason`; crea el plan con el nombre de la cámara y lo aplica. Una cámara solo puede tener un plan propio.
+- `POST /api/chambers/{chamber}/plan`: crea el plan propio y lo aplica. Acepta una copia independiente de `source_plan_id` o una definición inicial con `title` y `steps`, nunca ambos. Requiere `command_id` y `reason`. Una cámara solo puede tener un plan propio.
 - `GET /api/chambers/{chamber}/plan`: consulta el plan y la versión vigentes; `at` permite consultar un instante ISO 8601 exacto, o `on` una fecha. No se combinan ambos filtros.
 - `PATCH /api/plans/{plan}`: modifica y aplica la definición completa (`title`, `steps`, `reason`, `command_id`, `expected_revision`, `expected_edit_revision`). Si ya tiene uso, publica una nueva versión.
 - `PATCH /api/plans/{plan}/versions/{revision}`: edita exclusivamente la versión actual sin uso, con el mismo cuerpo. Devuelve `409` si ya se utilizó o la revisión está desactualizada.
-- `POST /api/plans/{plan}/versions`: publica una nueva versión; para planes de cámara, la aplica automáticamente. Las versiones y las cámaras se consultan con sus endpoints habituales.
+- `POST /api/plans/{plan}/versions`: publica una nueva versión; para planes de cámara, la aplica automáticamente. Comprueba `expected_revision` y `expected_edit_revision` de la definición base. Las versiones y las cámaras se consultan con sus endpoints habituales.
 
 Las temperaturas y humedades son cadenas decimales exactas. Solo el último paso tiene `duration_days: null`, hasta finalizar el lote. Las escrituras requieren permiso de planes; los cambios son transaccionales y las repeticiones de edición/copia con el mismo `command_id` y contenido devuelven su recibo original.
+
+### Edición y trazabilidad
+
+- Las cámaras y almacenes se crean con `POST /api/chambers` y se renombran con `PATCH /api/chambers/{chamber}`. El código y el tipo son identidades estables. El historial de catálogo está en `/changes`.
+- `POST /api/chambers/{chamber}/archive` archiva una ubicación vacía y sin control activo; `DELETE` sobre ese subrecurso la restaura. Ambas operaciones conservan planes e historia y requieren `expected_revision` de catálogo. El destino terminal está protegido.
+- `PATCH /api/lots/{lot}` modifica `code` y/o `created_on`, conservando los valores omitidos, las piezas y el recorrido. Requiere motivo, clave de comando y revisiones esperadas del lote y del recorrido.
+- `GET /api/movements/{movement}` muestra el estado vigente; `PATCH` corrige sus campos o cancela el movimiento con `status: "cancelled"`. Las correcciones reconstruyen los descendientes afectados de forma transaccional. Cancelar un registro erróneo no representa un traslado físico.
+- Los historiales de lotes y movimientos incluyen el registro original y sus correcciones. Las porciones se modifican mediante movimientos, conservando su genealogía.
+- `GET /api/incidents/{incident}/actions?view=current` muestra una actuación por identidad; sin ese filtro conserva el historial completo. `action_id` permite consultar las revisiones de una actuación concreta.
+- Los formularios conservan el borrador y sus revisiones ante un conflicto. Cargar el estado actual exige descartar explícitamente el borrador; una respuesta de validación no renueva silenciosamente sus precondiciones.
 
 El diseño utiliza la base publicada en [vercel.com/design.md](https://vercel.com/design.md), conservada sin cambios en `public/assets/vercel-brand.css`. Los cambios de UI se verifican primero en local; su despliegue requiere autorización posterior.

@@ -12,8 +12,23 @@ pub struct Operation {
 }
 
 impl Operation {
-    pub fn legacy_calendar(&self) -> bool {
-        self.path.contains("/plan-revisions") || self.path.ends_with("/plan-previews")
+    pub fn allowed(&self, token: &crate::models::ApiToken) -> bool {
+        if self.method == "get" {
+            return true;
+        }
+        match self.schema {
+            "plan" | "version" | "plan_edit" | "version_edit" | "chamber_plan" | "calendar" => token.can_write_plans,
+            "lot" | "lot_revision" | "lot_edit" | "movement" | "movement_revision" | "movement_edit" | "manual"
+            | "withdrawal" | "incident" | "incident_edit" | "management" | "action" => token.can_write_production,
+            _ => token.can_write_catalogue,
+        }
+    }
+
+    pub fn legacy(&self) -> bool {
+        self.path.contains("/plan-revisions")
+            || self.path.ends_with("/plan-previews")
+            || (self.method == "post"
+                && matches!(self.path, "/lots/{lot}/revisions" | "/movements/{movement}/revisions"))
     }
     pub fn form_suffix(&self) -> &'static str {
         match self.method {
@@ -71,6 +86,7 @@ pub fn all() -> Vec<Operation> {
         ("get", "/lots", "Lotes", "Lotes", "page"),
         ("post", "/lots", "Registrar lote", "Lotes", "lot"),
         ("get", "/lots/{lot}", "Ficha del lote", "Lotes", ""),
+        ("patch", "/lots/{lot}", "Corregir lote", "Lotes", "lot_revision"),
         (
             "get",
             "/lots/{lot}/portions",
@@ -115,6 +131,14 @@ pub fn all() -> Vec<Operation> {
             "Lotes",
             "before",
         ),
+        ("get", "/movements/{movement}", "Ficha del movimiento", "Lotes", ""),
+        (
+            "patch",
+            "/movements/{movement}",
+            "Corregir o cancelar movimiento",
+            "Lotes",
+            "movement_revision",
+        ),
         (
             "post",
             "/movements/{movement}/revisions",
@@ -147,7 +171,36 @@ pub fn all() -> Vec<Operation> {
             "version",
         ),
         ("get", "/chambers", "Cámaras", "Cámaras", "catalogue"),
+        ("post", "/chambers", "Registrar cámara o almacén", "Cámaras", "chamber"),
         ("get", "/chambers/{chamber}", "Ficha de la cámara", "Cámaras", ""),
+        (
+            "patch",
+            "/chambers/{chamber}",
+            "Cambiar nombre de la cámara",
+            "Cámaras",
+            "chamber_edit",
+        ),
+        (
+            "get",
+            "/chambers/{chamber}/changes",
+            "Cambios de la cámara",
+            "Cámaras",
+            "before",
+        ),
+        (
+            "post",
+            "/chambers/{chamber}/archive",
+            "Archivar cámara",
+            "Cámaras",
+            "chamber_revision",
+        ),
+        (
+            "delete",
+            "/chambers/{chamber}/archive",
+            "Restaurar cámara",
+            "Cámaras",
+            "chamber_revision",
+        ),
         (
             "get",
             "/plans/{plan}/edits",
@@ -166,7 +219,7 @@ pub fn all() -> Vec<Operation> {
         (
             "post",
             "/chambers/{chamber}/plan",
-            "Crear plan independiente desde otro",
+            "Crear y aplicar plan independiente",
             "Cámaras",
             "chamber_plan",
         ),
@@ -311,7 +364,7 @@ pub fn all() -> Vec<Operation> {
             "/incidents/{incident}/actions",
             "Actuaciones",
             "Incidencias",
-            "before",
+            "actions",
         ),
         (
             "post",
@@ -450,6 +503,7 @@ pub fn all() -> Vec<Operation> {
             "",
         ),
         ("get", "/sources", "Fuentes de captura", "Captura", "catalogue"),
+        ("get", "/sources/{source}", "Ficha de la fuente", "Captura", ""),
         (
             "get",
             "/sources/{source}/processing",

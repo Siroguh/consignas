@@ -1,12 +1,14 @@
 import Layout from '../layouts/Layout';
 import PageHeader from '../components/PageHeader';
 import ActionLinks from '../components/ActionLinks';
+import { usePage } from '@inertiajs/react';
 
 export default function Home({
     summary,
 }: {
     summary: { lots: number; plans: number; chambers: number; sensors: number };
 }) {
+    const { capabilities } = usePage<{ capabilities?: { production: boolean } }>().props;
     return (
         <Layout title="Registro de producción">
             <PageHeader
@@ -23,7 +25,9 @@ export default function Home({
                     <ActionLinks
                         label="Acciones de lotes"
                         links={[
-                            { label: 'Registrar lote', href: '/workspace/lots/new', write: true },
+                            ...(capabilities?.production
+                                ? [{ label: 'Registrar lote', href: '/workspace/lots/new', write: true }]
+                                : []),
                             { label: `Consultar ${summary.lots} lotes`, href: '/workspace/lots' },
                         ]}
                     />

@@ -1,6 +1,32 @@
 use app::models::User;
 use laravel::{db, model::update, str, testing::prelude::*};
 
+#[laravel::test]
+fn incident_relations_link_to_their_own_resources() {
+    let content = app::http::workspace::presentation::content(
+        &json!({"data":[{"id":91,"title":"Incidencia","lots":[{"id":7,"code":"L-7"}]}]}),
+        "/incidents",
+    );
+    let encoded = serde_json::to_string(&content).unwrap();
+    assert!(encoded.contains("\"href\":\"/workspace/incidents/91\""));
+    assert!(encoded.contains("\"href\":\"/workspace/lots/7\""));
+    assert!(!encoded.contains("\"href\":\"/workspace/incidents/7\""));
+}
+
+#[laravel::test]
+fn historical_chamber_plans_link_to_the_resolved_versions_owner() {
+    let view = app::http::workspace::presentation::plan_view(
+        &json!({"chamber_id":5,"plan":{"id":9,"name":"Plan actual","chamber_id":5},"current_version":{"plan_id":2,"revision":3,"title":"Plan histórico","editable":false,"steps":[]}}),
+        "/chambers/5/plan",
+        true,
+    );
+    assert_eq!(view["title"], "Plan histórico");
+    let links = view["links"].as_array().unwrap();
+    assert!(links.iter().all(|link| link["write"] == false));
+    assert!(links.iter().any(|link| link["href"] == "/workspace/plans/2/versions/3"));
+    assert!(links.iter().any(|link| link["href"] == "/workspace/chambers/5/plan"));
+}
+
 async fn operator(write: bool) -> laravel::Result<User> {
     let mut user = User::factory().create().await?;
     let id = i64::try_from(user.id).unwrap();
@@ -83,6 +109,84 @@ async fn ui_operators_need_the_same_write_permission_as_api_clients(app: Applica
         .await
         .assert_forbidden();
     app.assert_database_missing("plans", json!({"code":"DENIED"})).await;
+    app.get("/workspace/plans/new")
+        .acting_as(&user)
+        .header("accept", "text/html")
+        .await
+        .assert_forbidden()
+        .assert_inertia()
+        .component("Error")
+        .equals("error.status", 403);
+    app.get("/operations/post-plans")
+        .acting_as(&user)
+        .await
+        .assert_forbidden();
+    app.get("/operations/post-plans/open")
+        .acting_as(&user)
+        .await
+        .assert_forbidden();
+    app.get("/operations")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("operations", |operations: Vec<serde_json::Value>| {
+            operations.iter().all(|op| op["method"] == "get")
+        });
+    app.get("/workspace/plans")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("links", |links: Vec<serde_json::Value>| {
+            links.iter().all(|link| link["write"] != true)
+        });
+    Ok(())
+}
+
+#[laravel::test]
+async fn workspace_exposes_only_actions_in_the_operators_write_domains(app: Application) -> laravel::Result<()> {
+    use serde_json::Value;
+    for domain in ["catalogue", "plans", "production"] {
+        let mut user = operator(false).await?;
+        update!(user {
+            can_write_catalogue: domain == "catalogue",
+            can_write_plans: domain == "plans",
+            can_write_production: domain == "production"
+        })
+        .await?;
+        app.get("/").acting_as(&user).await.assert_inertia().equals(
+            "capabilities",
+            json!({"catalogue":domain == "catalogue","plans":domain == "plans","production":domain == "production"}),
+        );
+        app.get("/operations")
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .satisfies("operations", |operations: Vec<Value>| {
+                [
+                    ("post-sensors", "catalogue"),
+                    ("post-plans", "plans"),
+                    ("post-lots", "production"),
+                ]
+                .iter()
+                .all(|(id, permission)| {
+                    operations.iter().any(|op| op["href"] == format!("/operations/{id}")) == (*permission == domain)
+                }) && operations.iter().all(|op| {
+                    !(op["method"] == "post"
+                        && matches!(
+                            op["title"].as_str(),
+                            Some("Corregir lote" | "Corregir o cancelar movimiento")
+                        ))
+                })
+            });
+        for (resource, permission) in [("sensors", "catalogue"), ("plans", "plans"), ("lots", "production")] {
+            let response = app.get(format!("/workspace/{resource}/new")).acting_as(&user).await;
+            if domain == permission {
+                response.assert_ok();
+            } else {
+                response.assert_forbidden();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -160,7 +264,7 @@ async fn ui_plan_forms_use_api_validation_and_keep_revision_conflicts(app: Appli
             ("steps[0][humidity_max]", "80".into()),
         ])
         .await
-        .assert_redirect();
+        .assert_redirect_back_with_errors(&["conflict"]);
     app.assert_database_missing("plan_versions", json!({"title":"Obsoleta"}))
         .await;
     Ok(())
@@ -182,6 +286,11 @@ async fn sensor_forms_preserve_mapping_precision_and_accept_browser_query_values
         .scalar::<i64>()
         .await?
         .unwrap();
+    app.get(format!("/workspace/sources/{source}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Resource");
     app.post("/workspace/sensors").acting_as(&user).json(json!({"command_id":str::uuid(),"source_id":source.to_string(),"entity_key":"sensor.ui_temperature","metric":"temperature","name":"Sensor UI","reason":"Alta"})).header("accept","text/html").await.assert_redirect();
     let sensor = db::query!("SELECT id FROM sensors WHERE source_id={source}")
         .scalar::<i64>()
@@ -281,6 +390,7 @@ async fn chamber_plan_ui_copies_displays_and_edits_the_owned_plan(app: Applicati
         .await
         .assert_inertia()
         .component("Form")
+        .equals("submit_label", "Guardar corrección en la versión 1")
         .satisfies("fields", |fields: Vec<Value>| {
             fields
                 .iter()
@@ -316,6 +426,30 @@ async fn chamber_plan_ui_copies_displays_and_edits_the_owned_plan(app: Applicati
         .equals("content.rows.0.cells.2.text", "11");
     app.assert_database_has("plan_versions", json!({"plan_id":plan,"revision":1,"edit_revision":1}))
         .await;
+    app.get(format!("/workspace/plans/{plan}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("submit_label", "Guardar corrección en la versión 1")
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "expected_revision" && field["value"] == 1)
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "expected_edit_revision" && field["value"] == 1)
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "title" && field["value"] == "Corrected")
+        });
+    let reader = operator(false).await?;
+    app.get(format!("/workspace/chambers/{chamber}/plan"))
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .satisfies("links", |links: Vec<Value>| {
+            links.iter().all(|link| link["write"] != true)
+        });
     Ok(())
 }
 
@@ -323,6 +457,204 @@ fn capture_app() -> Application {
     app::testing::configure()
         .with_env("HA_INGEST_SOURCE_ID", "100000")
         .create()
+}
+
+#[laravel::test]
+async fn workspace_creates_chambers_and_initial_plans_and_explains_version_changes(
+    app: Application,
+) -> laravel::Result<()> {
+    use serde_json::Value;
+    let user = operator(true).await?;
+    app.post("/workspace/chambers")
+        .acting_as(&user)
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("code", "UI-ROOM".into()),
+            ("name", "Cámara nueva".into()),
+            ("kind", "chamber".into()),
+            ("reason", "Alta".into()),
+        ])
+        .await
+        .assert_redirect();
+    let chamber = db::query!("SELECT id FROM chambers WHERE code='UI-ROOM'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get(format!("/workspace/chambers/{chamber}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "expected_revision" && field["value"] == 1)
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "name" && field["value"] == "Cámara nueva")
+        });
+    app.patch(format!("/workspace/chambers/{chamber}"))
+        .acting_as(&user)
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("expected_revision", "1".into()),
+            ("name", "Cámara corregida".into()),
+            ("reason", "Corregir nombre".into()),
+        ])
+        .await
+        .assert_redirect();
+    app.assert_database_has("chambers", json!({"id":chamber,"name":"Cámara corregida"}))
+        .await;
+    app.get(format!("/workspace/chambers/{chamber}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("links", |links: Vec<Value>| {
+            links
+                .iter()
+                .any(|link| link["href"] == format!("/workspace/chambers/{chamber}/archive/new"))
+                && !links
+                    .iter()
+                    .any(|link| link["href"] == format!("/workspace/chambers/{chamber}/archive/restore"))
+        });
+    app.post(format!("/workspace/chambers/{chamber}/archive"))
+        .acting_as(&user)
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("expected_revision", "2".into()),
+            ("reason", "Retirar temporalmente".into()),
+        ])
+        .await
+        .assert_redirect();
+    app.get(format!("/workspace/chambers/{chamber}/archive/restore"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "expected_revision" && field["value"] == 3)
+        });
+    app.get(format!("/workspace/chambers/{chamber}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("links", |links: Vec<Value>| {
+            links
+                .iter()
+                .any(|link| link["href"] == format!("/workspace/chambers/{chamber}/archive/restore"))
+                && links
+                    .iter()
+                    .any(|link| link["href"] == format!("/workspace/chambers/{chamber}/edit"))
+                && !links
+                    .iter()
+                    .any(|link| link["href"] == format!("/workspace/chambers/{chamber}/archive/new"))
+        });
+    app.delete(format!("/workspace/chambers/{chamber}/archive"))
+        .acting_as(&user)
+        .form([
+            ("command_id", str::uuid().to_string()),
+            ("expected_revision", "3".into()),
+            ("reason", "Volver a usar".into()),
+        ])
+        .await
+        .assert_redirect();
+    app.assert_database_has(
+        "chambers",
+        json!({"id":chamber,"archived_at":null,"catalogue_revision":4}),
+    )
+    .await;
+    app.get(format!("/workspace/chambers/{chamber}/plan/new"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            ["source_plan_id", "title", "steps"]
+                .iter()
+                .all(|name| fields.iter().any(|field| field["name"] == *name))
+        });
+    let steps = json!([{"name":"Final","duration_days":null,"temperature_min":"5","temperature_max":"15","humidity_min":"60","humidity_max":"80"}]);
+    app.post(format!("/workspace/chambers/{chamber}/plan")).acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"source_plan_id":null,"title":"Plan inicial","steps":steps,"reason":"Crear desde cero"}))
+        .header("accept", "text/html").await.assert_redirect();
+    let plan = db::query!("SELECT id FROM plans WHERE chamber_id={chamber}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get(format!("/workspace/plans/{plan}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("submit_label", "Guardar corrección en la versión 1")
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields.iter().any(|field| {
+                field["name"] == "expected_editable" && field["kind"] == "hidden" && field["value"] == true
+            })
+        });
+    let today = app::actions::production_commands::today()?.to_string();
+    app.post("/workspace/lots").acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"code":"UI-INITIAL-PLAN","created_on":today,"occurred_on":today,"quantity":"10","chamber_id":chamber,"reason":"Entrada"}))
+        .header("accept", "text/html").await.assert_redirect();
+    app.get(format!("/workspace/plans/{plan}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("submit_label", "Publicar y aplicar la versión 2")
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "expected_editable" && field["value"] == false)
+        })
+        .satisfies("description", |description: String| {
+            description.starts_with("Publicar y aplicar la versión 2.")
+        });
+    app.get(format!("/workspace/plans/{plan}/versions/1"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("links", |links: Vec<Value>| {
+            !links
+                .iter()
+                .any(|link| link["href"] == format!("/workspace/plans/{plan}/versions/1/edit"))
+        });
+    app.get(format!("/workspace/plans/{plan}/versions/1/edit"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Form")
+        .equals("blocked", true)
+        .equals("submit_label", "Guardar corrección en la versión 1")
+        .satisfies("description", |description: String| {
+            description.contains("ya no admite corrección directa")
+        });
+    for (path, blocked) in [
+        (format!("/workspace/plans/{plan}"), false),
+        (format!("/workspace/plans/{plan}/versions/1"), true),
+    ] {
+        let response = app.patch(&path).acting_as(&user).from(&format!("{path}/edit"))
+            .json(json!({"command_id":str::uuid(),"expected_revision":"1","expected_edit_revision":"0","expected_editable":"true","title":"Borrador original","steps":steps,"reason":"Corrección abierta antes del primer uso"}))
+            .header("accept", "text/html").await;
+        response.assert_redirect_back_with_errors(&["conflict"]);
+        app.get(format!("{path}/edit"))
+            .acting_as(&user)
+            .with_cookies_from(&response)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Form")
+            .equals("blocked", blocked)
+            .has("errors.conflict");
+    }
+    app.assert_database_count("plan_versions", 1).await;
+    app.patch(format!("/workspace/plans/{plan}")).acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"expected_revision":"1","expected_edit_revision":"0","expected_editable":"false","title":"Nueva versión confirmada","steps":steps,"reason":"Publicar después de revisar"}))
+        .header("accept", "text/html").await.assert_redirect();
+    app.assert_database_has(
+        "plan_versions",
+        json!({"plan_id":plan,"revision":2,"title":"Nueva versión confirmada"}),
+    )
+    .await;
+    Ok(())
 }
 
 #[laravel::test(app = capture_app)]
@@ -630,7 +962,15 @@ async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Applicati
         .await
         .assert_ok()
         .assert_inertia()
-        .component("Form");
+        .component("Form")
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "_revision" && field["value"] == 1)
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "description" && field["value"] == "Comprobación")
+        });
     app.patch(format!("/workspace/incidents/{incident}/actions/{action}"))
         .acting_as(&user)
         .json(json!({"_command_id":str::uuid(),"_revision":"1","description":"Comprobación corregida"}))
@@ -644,6 +984,92 @@ async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Applicati
     .await?
     .unwrap();
     assert_eq!(actions, json!(["Comprobación", "Comprobación corregida"]));
+    app.get(format!("/workspace/incidents/{incident}/actions"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            let rows = &content["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["label"] == "Registros")
+                .unwrap()["content"]["rows"];
+            rows.as_array().unwrap().len() == 1 && content.to_string().contains("Comprobación corregida")
+        })
+        .satisfies("links", |links: Vec<Value>| {
+            links
+                .iter()
+                .any(|link| link["href"] == format!("/workspace/incidents/{incident}/actions?view=history"))
+        });
+    app.get(format!("/workspace/incidents/{incident}/actions?view=history"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            content["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["label"] == "Registros")
+                .unwrap()["content"]["rows"]
+                .as_array()
+                .unwrap()
+                .len()
+                == 2
+        });
+    app.get(format!("/workspace/incidents/{incident}/actions/{action}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "_revision" && field["value"] == 2)
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "description" && field["value"] == "Comprobación corregida")
+        });
+    let reader = operator(false).await?;
+    app.get(format!("/workspace/incidents/{incident}/actions"))
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            !content.to_string().contains(&format!("/actions/{action}/edit"))
+        });
+    let route_revision = app::actions::movement_replay::route_revision(lot).await?;
+    app.patch(format!("/workspace/lots/{lot}")).acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"expected_revision":"0","expected_route_revision":route_revision.to_string(),"code":"UI-LOT-CORRECTED","reason":"Corregir código"}))
+        .header("accept", "text/html").await.assert_redirect();
+    app.get(format!("/workspace/lots/{lot}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "code" && field["value"] == "UI-LOT-CORRECTED")
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "expected_revision" && field["value"] == 1)
+        });
+    let route_revision = app::actions::movement_replay::route_revision(lot).await?;
+    app.patch(format!("/workspace/movements/{movement}")).acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"expected_revision":"0","expected_route_revision":route_revision.to_string(),"quantity":"5","reason":"Corregir piezas"}))
+        .header("accept", "text/html").await.assert_redirect();
+    app.get(format!("/workspace/movements/{movement}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields
+                .iter()
+                .any(|field| field["name"] == "quantity" && field["value"] == "5")
+                && fields
+                    .iter()
+                    .any(|field| field["name"] == "expected_revision" && field["value"] == 1)
+        });
     for suffix in ["", "/portions", "/trace", "/route", "/revisions", "/incidents"] {
         app.get(format!("/workspace/lots/{lot}{suffix}"))
             .acting_as(&user)
