@@ -148,7 +148,11 @@ class Spool:
         used = db.execute(
             "SELECT coalesce(sum(length(payload)),0) FROM outbox WHERE kind=?", (delivery.kind,)
         ).fetchone()[0]
-        maximum = MAX_HISTORY_BYTES if delivery.kind == "history_page" else 8 * 1024 * 1024
+        maximum = (
+            MAX_HISTORY_BYTES
+            if delivery.kind in ("history_page", "history_windows")
+            else 8 * 1024 * 1024
+        )
         if delivery.kind == "history_page":
             reports = dict(
                 db.execute(

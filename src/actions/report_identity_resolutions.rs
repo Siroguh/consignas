@@ -37,7 +37,7 @@ pub async fn publish(sensor: i64, actor: i64, input: &Resolution) -> laravel::Re
     }
     let payload = json!({"actor_id":actor,"sensor_id":sensor,"input":input});
     db::transaction(async |_| {
-        db::query!("SELECT s.id FROM sources s JOIN sensors t ON t.source_id = s.id WHERE t.id = {sensor} FOR UPDATE OF s")
+        let source=db::query!("SELECT s.id FROM sources s JOIN sensors t ON t.source_id = s.id WHERE t.id = {sensor} FOR UPDATE OF s")
             .scalar::<i64>().await?.or_abort(404)?;
         if let Some(stored) = db::query!("SELECT id,command_payload FROM report_identity_resolutions WHERE sensor_id = {sensor} AND command_id = {input.command_id}")
             .select_one_as::<Stored>().await? {
@@ -45,6 +45,7 @@ pub async fn publish(sensor: i64, actor: i64, input: &Resolution) -> laravel::Re
             return show(stored.id).await;
         }
         let pair = db::query!("SELECT count(*) FROM readings WHERE sensor_id = {sensor} AND id IN ({left},{right})").scalar::<i64>().await?;
+        if super::reading_windows::mode(source).await?.is_some() { return Err(laravel::abort(409)); }
         if pair != Some(2) { return Err(laravel::abort(422)); }
         let previous = db::query!("SELECT id,revision FROM current_report_identity_resolutions WHERE left_reading_id = {left} AND right_reading_id = {right}")
             .select_one_as::<Previous>().await?;

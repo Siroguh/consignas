@@ -15,9 +15,24 @@ pub async fn show(Authenticated(source): Authenticated<IngestionSource>) -> lara
     .select_as::<Value>()
     .await?;
 
-    Ok(Json(json!({
+    let mode = crate::actions::reading_windows::mode(source.id).await?;
+    let live_from = db::query!(
+        "SELECT date_bin(interval '5 minutes',started_at,timestamptz '1970-01-01 00:00:00+00') + interval '5 minutes'
+        FROM source_reading_storage WHERE source_id={source.id}"
+    )
+    .scalar::<laravel::time::Timestamp>()
+    .await?;
+    let storage_policy = mode.map(|mode| {
+        json!({"mode":mode,"interval_seconds":300,"protocol_version":crate::actions::reading_windows::POLICY,
+        "live_from":live_from,"overlap_policy":"live-window-preferred-recorder-fallback"})
+    });
+    let mut body = json!({
         "protocol_version": "1", "source_id": source.id,
         "epochs": epochs, "sensors": sensors,
         "max_batch_items": 500, "max_batch_bytes": 1_048_576,
-    })))
+    });
+    if let Some(policy) = storage_policy {
+        body["storage_policy"] = policy;
+    }
+    Ok(Json(body))
 }

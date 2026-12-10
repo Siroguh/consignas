@@ -65,6 +65,7 @@ pub async fn page(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
     }
     db::transaction_with_attempts(3, async |_| {
         let epoch = lock(source,&page.epoch_key).await?;
+        if super::reading_windows::mode(source).await?.is_some() { return Err(laravel::abort(503)); }
         if let Some(mut receipt) = replay(epoch,"history_page",&page.page_key,payload).await? {
             // Older receipts may have rounded a Recorder cursor; the exact original remains authoritative...
             if !receipt.conflict { receipt.body["cursor_after"] = page.cursor_after.clone(); }

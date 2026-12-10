@@ -65,6 +65,10 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
             .await?
             .or_abort(401)?;
 
+        if super::reading_windows::mode(source).await?.is_some() {
+            return Err(laravel::abort(503));
+        }
+
         let inserted = db::query!(
             "INSERT INTO ingestion_batches
                 (source_id, batch_key, protocol_version, lane, received_at, payload, payload_sha256, item_count)

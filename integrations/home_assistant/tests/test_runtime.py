@@ -89,6 +89,10 @@ async def test_setup_and_unload_flush_pending_capture(hass, entry, tmp_path):
     hass.config.config_dir = str(tmp_path)
     with (
         patch(
+            "custom_components.registros_camaras_v2.transport.Client.catalogue",
+            new=AsyncMock(side_effect=TransportError("connection_failed")),
+        ),
+        patch(
             "custom_components.registros_camaras_v2.transport.Client.send",
             new=AsyncMock(side_effect=TransportError("connection_failed")),
         ),

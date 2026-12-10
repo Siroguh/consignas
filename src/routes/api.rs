@@ -18,6 +18,13 @@ use crate::http::{
 };
 
 pub fn routes(route: &mut Router) {
+    route
+        .post(
+            "/ingestion/reading-windows",
+            crate::http::handlers::ingestion_windows::store,
+        )
+        .middleware(Authenticate::via::<HomeAssistantToken>())
+        .middleware(LimitBody::megabytes(1));
     route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
 
     route
@@ -43,6 +50,10 @@ pub fn routes(route: &mut Router) {
 }
 
 pub fn resources(route: &mut Router) {
+    route.get(
+        "/sensors/{sensor}/reading-windows",
+        crate::http::handlers::sensor_reading_windows::index,
+    );
     use crate::http::handlers::{
         lot_history, lot_registration_publications, lot_registration_revisions, lot_registrations,
     };

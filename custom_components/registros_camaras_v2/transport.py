@@ -84,7 +84,12 @@ class Client:
         return result
 
     async def publish(self, binding: Binding, delivery: Delivery) -> dict:
-        path = "history-pages" if delivery.kind == "history_page" else "capture-events"
+        path = {
+            "history_page": "history-pages",
+            "capture_event": "capture-events",
+            "live_windows": "reading-windows",
+            "history_windows": "reading-windows",
+        }[delivery.kind]
         result = await self.request("POST", f"/api/ingestion/{path}", delivery.payload)
         try:
             validate_delivery(binding, delivery, result)

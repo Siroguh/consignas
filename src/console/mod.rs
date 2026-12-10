@@ -1,4 +1,5 @@
 mod api_tokens;
+mod compact_readings;
 mod enroll_ingestion_source;
 mod import_sensor_assignments;
 mod inspire;

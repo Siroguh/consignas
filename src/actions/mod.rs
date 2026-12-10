@@ -22,6 +22,8 @@ pub mod plan_stages;
 pub mod plans;
 pub mod production;
 pub mod production_commands;
+pub mod reading_compaction;
+pub mod reading_windows;
 pub mod recovery;
 pub mod report_identity_resolutions;
 pub mod sensor_coverage;

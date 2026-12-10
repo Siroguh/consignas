@@ -8,6 +8,12 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, source: Source)
     token.authorize(CataloguePolicy::read, ()).await?;
     let status = db::query!(
         "SELECT jsonb_build_object(
+            'reading_storage',(SELECT to_jsonb(p) FROM source_reading_storage p WHERE p.source_id={source.id}),
+            'five_minute_sensors',COALESCE((SELECT jsonb_agg(row) FROM (
+                SELECT s.id AS sensor_id,count(w.id) AS window_count,min(w.starts_at) AS first_window,
+                    max(w.starts_at) AS last_window,max(w.generated_at) AS last_received_summary
+                FROM sensors s JOIN sensor_reading_windows w ON w.sensor_id=s.id
+                WHERE s.source_id={source.id} GROUP BY s.id ORDER BY s.id) row),'[]'::jsonb),
             'batches_by_state', COALESCE((SELECT jsonb_object_agg(state, amount) FROM (
                 SELECT w.state, count(*) AS amount FROM ingestion_work w JOIN ingestion_batches b ON b.id = w.batch_id
                 WHERE b.source_id = {source.id} GROUP BY w.state

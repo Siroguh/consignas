@@ -58,6 +58,8 @@ pub async fn publish(variant: i64, actor: i64, input: &Correction) -> laravel::R
     let payload = json!({"actor_id":actor,"variant_id":variant,"input":input});
     let key = input.command_id.to_string();
     db::transaction(async |_| {
+        db::query!("SELECT s.id FROM sources s JOIN reading_variants v ON v.source_id=s.id WHERE v.id={variant} FOR SHARE OF s")
+            .scalar::<i64>().await?.or_abort(404)?;
         let source = db::query!("SELECT source_id,reading_id FROM reading_variants WHERE id = {variant} FOR NO KEY UPDATE")
             .select_one_as::<Variant>().await?.or_abort(404)?;
         if let Some(stored) = db::query!("SELECT id,command_payload FROM observation_versions WHERE variant_id = {variant} AND change_key = {key}")
@@ -67,6 +69,7 @@ pub async fn publish(variant: i64, actor: i64, input: &Correction) -> laravel::R
         }
         let previous = db::query!("SELECT id,revision FROM observation_versions WHERE variant_id = {variant} ORDER BY revision DESC LIMIT 1")
             .select_one_as::<Previous>().await?.or_abort(409)?;
+        if super::reading_windows::mode(source.source_id).await?.is_some() { return Err(laravel::abort(409)); }
         if previous.revision != input.expected_revision { return Err(laravel::abort(409)); }
         let revision = previous.revision + 1;
         let now = laravel::now();

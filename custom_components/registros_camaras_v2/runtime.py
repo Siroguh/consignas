@@ -36,6 +36,7 @@ from .protocol import Binding
 from .recovery import Recovery
 from .spool import CapacityError, Spool
 from .transport import Client, TransportError
+from .windows import POLICY, WindowRecovery, WindowStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,6 +76,8 @@ class Runtime:
         self.recovery = Recovery(self)
         self.recovery_errors = {}
         self.last_heartbeat = 0
+        self.window_policy = None
+        self.windows = None
 
     async def disk(self, function, *args):
         future = self.hass.async_add_executor_job(function, *args)
@@ -87,6 +90,11 @@ class Runtime:
 
     async def start(self):
         await self.disk(self.spool.open)
+        store = WindowStore(self.spool)
+        self.window_policy = await self.disk(store.restore)
+        if self.window_policy:
+            self.windows = store
+            self.recovery = WindowRecovery(self)
         self._subscribe()
         self._start_tasks()
 
@@ -119,8 +127,40 @@ class Runtime:
             self.entry.async_create_background_task(
                 self.hass, self.publish_loop(kind), f"{DOMAIN} {kind}"
             )
-            for kind in ("history_page", "capture_event")
+            for kind in ("history_page", "capture_event", "live_windows", "history_windows")
         )
+        self.tasks.append(
+            self.entry.async_create_background_task(
+                self.hass, self.window_loop(), f"{DOMAIN} five-minute summaries"
+            )
+        )
+
+    async def window_loop(self):
+        while not self.stopping:
+            try:
+                catalogue = await self.client.catalogue()
+                policy = catalogue.get("storage_policy")
+                if policy and policy.get("protocol_version") == POLICY:
+                    if (
+                        catalogue["source_id"] != self.binding.source_id
+                        or self.binding.epoch_key not in catalogue["epochs"]
+                    ):
+                        raise ValueError("summary_destination_changed")
+                    if self.window_policy is None:
+                        store = WindowStore(self.spool)
+                        await self.disk(store.configure, policy, catalogue["sensors"])
+                        self.windows = store
+                        self.window_policy = policy
+                        self.recovery = WindowRecovery(self)
+                    while await self.disk(self.windows.migrate_pending):
+                        pass
+                    await self.disk(self.windows.stage_live, time.time())
+                self.transport_error = None
+            except TransportError as err:
+                self.transport_error = err.code
+            except (OSError, sqlite3.Error, ValueError) as err:
+                self.storage_error = str(err)
+            await asyncio.sleep(30)
 
     async def recovery_loop(self):
         while not self.stopping:
@@ -169,6 +209,8 @@ class Runtime:
             await asyncio.sleep(0.5 if progress else 60)
 
     async def publish_once(self, kind):
+        if self.window_policy and kind == "history_page":
+            return False
         delivery = await self.disk(self.spool.next_delivery, kind, time.time())
         if delivery is None:
             return False
@@ -252,7 +294,7 @@ class Runtime:
                 self.gap_started = None
         rows = list(self.pending)[:1000]
         if rows:
-            await self.disk(self.spool.append, rows)
+            await self.disk(self.windows.append if self.window_policy else self.spool.append, rows)
             for _, payload in rows:
                 self.pending.popleft()
                 self.memory_bytes -= len(payload)
@@ -275,6 +317,8 @@ class Runtime:
                 self.ready.set()
 
     async def deliver_once(self, lane: str) -> bool:
+        if self.window_policy:
+            return False
         if time.time() < self.retry_after:
             return False
         batch = await self.disk(self.spool.next_batch, lane, time.time())
@@ -320,6 +364,7 @@ class Runtime:
                 "dropped_this_session": self.total_lost,
                 "retry_after": self.retry_after,
                 "recovery_errors": dict(self.recovery_errors),
+                "storage_policy": self.window_policy,
             }
         )
         return self.status

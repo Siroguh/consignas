@@ -130,6 +130,9 @@ async fn coverage(sensor: &Sensor, from: Timestamp, to: Timestamp) -> laravel::R
                 for id in part.identity_resolution_ids {
                     result.references.insert(("identity_resolution_id", id));
                 }
+                for id in part.summary_ids {
+                    result.references.insert(("summary_id", id));
+                }
             }
             Err(error)
                 if error.status().as_u16() == 422 && to.as_nanosecond() - from.as_nanosecond() > 1_000_000_000 =>
@@ -229,6 +232,13 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
             entry.insert(Sensor::find_or_fail(mapping.sensor_id).await?);
         }
         result.references.insert(("mapping_revision_id", mapping.revision_id));
+    }
+    for sensor in sensors.values() {
+        if super::reading_windows::mode(sensor.source_id).await?.as_deref() == Some("five_minute") {
+            result.policy_version = "natural-plan-five-minute-means-v5";
+            result.sensor_policy = "all-mapped-sensors-required-five-minute-means";
+            break;
+        }
     }
     let mut from = plan_stages::midnight(first_day)?;
     while from < through {

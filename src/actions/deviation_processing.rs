@@ -93,7 +93,7 @@ pub async fn publish(claim: &Claim, prepared: &Prepared) -> laravel::Result<Outc
             let previous_id = previous.map(|p| p.id);
             let reference_count = prepared.context.references.len() as i32;
             let result_count = prepared.episodes.len() as i32;
-            let policy = deviation_context::POLICY;
+            let policy = prepared.context.policy_version;
             let run = db::query!("INSERT INTO deviation_runs(chamber_id,previous_id,generation,evaluated_through,recorded_at,actor_id,
                 policy_version,content_sha256,stream_sha256,content,reference_count,result_count)
                 VALUES ({claim.chamber_id},{previous_id},{generation},{prepared.through},{now},{actor},{policy},{hash},{stream_hashes},{content},{reference_count},{result_count}) RETURNING id")
@@ -102,10 +102,10 @@ pub async fn publish(claim: &Claim, prepared: &Prepared) -> laravel::Result<Outc
                 let mut value = json!({"ordinal":ordinal}); value[*kind] = json!(id); value
             }).collect();
             let references = json!(references);
-            db::query!("INSERT INTO deviation_run_references(run_id,ordinal,portion_id,plan_revision_id,step_id,rule_id,mapping_revision_id,variant_id,observation_id,movement_revision_id,production_command_id,lot_revision_id,identity_resolution_id)
-                SELECT {run},r.ordinal,r.portion_id,r.plan_revision_id,r.step_id,r.rule_id,r.mapping_revision_id,r.variant_id,r.observation_id,r.movement_revision_id,r.production_command_id,r.lot_revision_id,r.identity_resolution_id
+            db::query!("INSERT INTO deviation_run_references(run_id,ordinal,portion_id,plan_revision_id,step_id,rule_id,mapping_revision_id,variant_id,observation_id,movement_revision_id,production_command_id,lot_revision_id,identity_resolution_id,summary_id)
+                SELECT {run},r.ordinal,r.portion_id,r.plan_revision_id,r.step_id,r.rule_id,r.mapping_revision_id,r.variant_id,r.observation_id,r.movement_revision_id,r.production_command_id,r.lot_revision_id,r.identity_resolution_id,r.summary_id
                 FROM jsonb_to_recordset({references}::jsonb) AS r(ordinal integer,portion_id bigint,plan_revision_id bigint,step_id bigint,
-                    rule_id bigint,mapping_revision_id bigint,variant_id bigint,observation_id bigint,movement_revision_id bigint,production_command_id bigint,lot_revision_id bigint,identity_resolution_id bigint)").insert().await?;
+                    rule_id bigint,mapping_revision_id bigint,variant_id bigint,observation_id bigint,movement_revision_id bigint,production_command_id bigint,lot_revision_id bigint,identity_resolution_id bigint,summary_id bigint)").insert().await?;
             for (position,episode) in prepared.episodes.iter().enumerate() {
                 let position = position as i32;
                 let details = serde_json::to_value(episode)?;

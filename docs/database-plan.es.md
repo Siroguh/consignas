@@ -7,7 +7,7 @@
 - La aplicación expone una API y una interfaz React con Inertia, protegida por la autenticación de sesión de Laravel. La interfaz ofrece formularios para las operaciones de la API; las validaciones, permisos y reglas de negocio residen en el backend.
 - Las operaciones se presentan como creación, consulta, edición y archivo o cancelación según el recurso. Los componentes de cabeceras, acciones, tablas, campos, errores y formularios son compartidos; las reglas específicas y el historial de cada recurso se conservan. Antes de guardar se explica el efecto de la operación.
 - Home Assistant captura, conserva y entrega reportes. La aplicación resuelve planes, lotes, consignas, cálculos e incidencias.
-- Conservar originales, correcciones y atribución para la trazabilidad del producto.
+- Conservar originales productivos, correcciones y atribución para la trazabilidad del producto; las mediciones se conservan con la resolución indicada en la política de almacenamiento.
 - Documentar únicamente decisiones estables; no mantener inventarios del estado de desarrollo, diarios de cambios ni resultados de pruebas.
 - Verificar el comportamiento interno de la aplicación y confiar en las dependencias, sin añadir políticas especiales de sospecha de lecturas o relojes.
 - El detalle de formularios/documentos sanitarios y avisos queda aplazado.
@@ -77,9 +77,9 @@
 - Cada regla publicada conserva su configuración y versión. Si no se indican reglas, se usan ocho horas continuas para temperatura y humedad, sin margen adicional.
 - Las reglas configuradas pueden expresar tiempo continuo o tiempo acumulado en una ventana móvil. Los márgenes adicionales deben declararse expresamente.
 - El umbral se alcanza al completar la duración configurada. Se mide tiempo transcurrido real, incluidos los cambios de hora.
-- Una lectura cubre como máximo una hora desde su instante observado. Un estado no utilizable interrumpe la cobertura desde su instante; no se transforma en un valor numérico inventado.
+- En almacenamiento resumido, se evalúa la media de cada intervalo completo de cinco minutos. Mínimo y máximo permiten consultar los picos, pero no atribuirles una duración desconocida. Los cálculos históricos anteriores conservan su política de cobertura original.
 - La falta de datos cuenta como tiempo fuera de rango y no reinicia el periodo continuo. Solo una lectura utilizable dentro del rango lo termina. La ausencia se distingue de una medición fuera de rango.
-- Todos los sensores asignados son necesarios. No se promedian valores ni se usa un sensor conforme para ocultar otro fuera de rango o sin datos.
+- Todos los sensores asignados son necesarios. La media temporal se calcula por sensor; nunca se promedian sensores distintos ni se usa uno conforme para ocultar otro fuera de rango o sin datos.
 - La evaluación usa el plan natural de cada lote. Una consigna manual no sustituye ese requisito.
 - Una división dentro de una estancia continua no reinicia el contador. Una nueva regla/etapa o una estancia discontinua inicia su propio cómputo. Las porciones simultáneas no multiplican el tiempo transcurrido.
 - Las estancias de cámaras diferentes se evalúan en sus contextos. Una lectura anterior a la instalación del sensor en una cámara no se arrastra a ella.
@@ -89,7 +89,19 @@
 
 ## Reportes, correcciones y recuperación
 
-- Conservar los reportes que produce Home Assistant, sin imponer otra frecuencia de muestreo. Dos reportes distintos con igual valor siguen siendo dos reportes.
+### Almacenamiento resumido
+
+- El histórico y las nuevas mediciones se conservan en intervalos UTC de cinco minutos `[inicio, fin)`, por sensor: media aritmética de las muestras numéricas, mínimo, máximo y número de muestras; se distingue el número de muestras no utilizables. La frecuencia física de los sensores no cambia.
+- Los resúmenes sustituyen el almacenamiento permanente de los reportes granulares: como máximo 288 intervalos por sensor y día UTC. Un intervalo vacío queda sin datos, nunca como cero ni como repetición del último valor. Los extremos temporales conservan el primer y último instante realmente observado.
+- La captura directa tiene prioridad por intervalo; Recorder completa intervalos sin captura directa. No se suman ambas vías ni se deducen equivalencias entre identidades por coincidencia de valor. Recorder solo aporta las filas que conserva y puede carecer de reportes repetidos sin cambio.
+- Las entregas contienen resúmenes completos, no incrementos. Un reintento no suma muestras; un resumen anterior no sustituye uno más reciente y una recuperación con menos muestras no reduce el resumen conservado.
+- Las evidencias originales referenciadas por cálculos anteriores, las correcciones y las decisiones de identidad se conservan como excepciones de auditoría. Sus referencias no se convierten en referencias ficticias a una media. Los resúmenes con correcciones revisadas no se sobrescriben con una recuperación automática.
+- La compactación es reanudable. Al activarla, la fuente pasa al protocolo resumido y deja de admitir entregas granulares. El índice de lecturas originales pasa a representar únicamente la evidencia de auditoría conservada.
+- La evaluación usa las medias de intervalos completos. Un intervalo con muestras inválidas, contradictorias o una frontera que impida atribuir su media completa queda explícitamente sin cobertura utilizable. Se mantienen los umbrales de duración y la distinción entre ausencia y medición fuera de rango.
+
+### Evidencia granular anterior a la compactación
+
+- Antes de activar la compactación, conservar los reportes que produce Home Assistant, sin imponer otra frecuencia de muestreo. Dos reportes distintos con igual valor siguen siendo dos reportes.
 - La identidad del reporte es independiente de su valor, instante y cámara. Se distingue la fuente, la continuidad de sus identificadores y la vía de captura.
 - Un reenvío con la misma identidad y contenido devuelve su recibo original. Un contenido contradictorio conserva sus variantes y conflicto; no sobrescribe el original.
 - Conservar el contenido recibido y los instantes observado y de recepción por separado. Una lectura tardía se atribuye según su instante observado y el mapa histórico del sensor.

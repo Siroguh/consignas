@@ -512,6 +512,13 @@ pub fn all() -> Vec<Operation> {
         ),
         (
             "get",
+            "/sensors/{sensor}/reading-windows",
+            "Mediciones de cinco minutos",
+            "Sensores",
+            "range",
+        ),
+        (
+            "get",
             "/sensors/{sensor}/coverage",
             "Cobertura de lecturas",
             "Sensores",

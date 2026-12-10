@@ -204,6 +204,49 @@ async fn temperature_incident(s: &Setup) -> laravel::Result<Value> {
 }
 
 #[laravel::test]
+async fn five_minute_compaction_preserves_prior_incidents_and_references_new_means(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::reading_compaction;
+    let s = setup(&app, None).await?;
+    readings(&s, Some("12")).await?;
+    process().await?;
+    let old_incident = temperature_incident(&s).await?;
+    let old_run_id = old_incident["deviation_run_id"].as_i64().unwrap();
+    let old_run = detector::show(old_run_id).await?;
+    let before = db::query!("SELECT count(*) FROM reading_variants WHERE source_id={s.source}")
+        .scalar::<i64>()
+        .await?;
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
+    reading_compaction::begin(s.source).await?;
+    while reading_compaction::aggregate_chunk(s.source, 3).await? {}
+    reading_compaction::prepare_pruning(s.source).await?;
+    while reading_compaction::prune_chunk(s.source, 3).await? {}
+    reading_compaction::finish_pruning(s.source).await?;
+    assert_eq!(detector::show(old_run_id).await?, old_run);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM reading_variants WHERE source_id={s.source}")
+            .scalar::<i64>()
+            .await?,
+        before
+    );
+    db::query!("SET CONSTRAINTS ALL DEFERRED").statement().await?;
+    process().await?;
+    let summaries = db::query!("SELECT count(*) FROM deviation_run_references WHERE summary_id IS NOT NULL")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    assert!(summaries > 0);
+    let policy =
+        db::query!("SELECT policy_version FROM deviation_runs WHERE chamber_id={s.chamber} ORDER BY id DESC LIMIT 1")
+            .scalar::<String>()
+            .await?;
+    assert_eq!(policy.as_deref(), Some("natural-plan-five-minute-means-v5"));
+    assert_eq!(detector::show(old_run_id).await?, old_run);
+    Ok(())
+}
+
+#[laravel::test]
 async fn operational_observation_corrections_retract_exposure_with_exact_version_references(
     app: Application,
 ) -> laravel::Result<()> {

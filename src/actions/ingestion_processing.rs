@@ -32,7 +32,8 @@ pub async fn claim(lane: &str) -> laravel::Result<Option<Claim>> {
     db::query!(
         "WITH candidate AS (
             SELECT w.batch_id FROM ingestion_work w JOIN ingestion_batches b ON b.id = w.batch_id
-            WHERE b.sealed_at IS NOT NULL AND b.lane = {lane} AND (
+             WHERE b.sealed_at IS NOT NULL AND b.lane = {lane}
+             AND NOT EXISTS(SELECT 1 FROM source_reading_storage WHERE source_id=b.source_id) AND (
                 (w.state IN ('pending', 'retry') AND w.available_at <= {now})
                 OR (w.state = 'running' AND w.leased_until <= {now}))
             ORDER BY w.available_at, w.batch_id FOR UPDATE OF w SKIP LOCKED LIMIT 1
@@ -66,6 +67,16 @@ pub async fn process(claim: &Claim) -> laravel::Result<Outcome> {
         .scalar::<i64>()
         .await?;
         if owner.is_none() {
+            return Ok(Outcome::LostLease);
+        }
+        let source = db::query!(
+            "SELECT s.id FROM sources s JOIN ingestion_batches b ON b.source_id=s.id
+            WHERE b.id={claim.batch_id} FOR SHARE OF s"
+        )
+        .scalar::<i64>()
+        .await?
+        .or_abort(500)?;
+        if super::reading_windows::mode(source).await?.is_some() {
             return Ok(Outcome::LostLease);
         }
         let actor = db::query!(

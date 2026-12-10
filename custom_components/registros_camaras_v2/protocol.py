@@ -65,6 +65,11 @@ class Delivery:
 
 
 def validate_delivery(binding: Binding, delivery: Delivery, receipt: object) -> bool:
+    if delivery.kind in ("live_windows", "history_windows"):
+        from .windows import validate
+
+        validate(binding, delivery, receipt)
+        return False
     expected = {
         "protocol_version": "1",
         "source_id": binding.source_id,

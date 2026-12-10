@@ -64,7 +64,10 @@ pub async fn index(
     let next_after = more
         .then(|| data.last().and_then(|row| row["variant_id"].as_i64()))
         .flatten();
+    let storage_mode = crate::actions::reading_windows::mode(sensor.source_id).await?;
     Ok(Json(
-        json!({"data": data, "next_after": next_after, "time_basis": "received_at"}),
+        json!({"data": data, "next_after": next_after, "time_basis": "received_at",
+            "storage_mode":storage_mode,"raw_scope":if storage_mode.is_some(){"retained_audit_evidence"}else{"all_reports"},
+            "summaries_url":format!("/api/sensors/{}/reading-windows",sensor.id)}),
     ))
 }

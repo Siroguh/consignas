@@ -31,6 +31,8 @@ pub struct Coverage {
     pub intervals: Vec<Interval>,
     pub retained_evidence: Vec<Evidence>,
     pub identity_resolution_ids: Vec<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub summary_ids: Vec<i64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -44,6 +46,8 @@ pub struct Interval {
     pub unit: Option<String>,
     pub observed_at: Option<Timestamp>,
     pub evidence: Vec<Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<Value>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -63,6 +67,11 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
         || to.as_nanosecond() % 1000 != 0
     {
         invalid!(from => "Choose a past interval of at most 31 days, with microsecond precision.");
+    }
+    match super::reading_windows::mode(sensor.source_id).await?.as_deref() {
+        Some("five_minute") => return summarized(sensor, from, to, calculated_at).await,
+        Some(_) => return Err(laravel::abort(503)),
+        None => (),
     }
     let lookback = from
         .checked_sub(MAX_SILENCE_SECONDS.seconds())
@@ -139,6 +148,7 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
         intervals,
         retained_evidence: input.retained_evidence,
         identity_resolution_ids: input.identity_resolution_ids,
+        summary_ids: vec![],
     })
 }
 
@@ -231,7 +241,107 @@ fn interval(from: Timestamp, to: Timestamp, reports: &[Report], reason: Option<&
                 observation_id: report.observation_id,
             })
             .collect(),
+        summary: None,
     }
+}
+
+#[derive(db::FromRow, Serialize)]
+struct Summary {
+    id: i64,
+    revision: i64,
+    starts_at: Timestamp,
+    ends_at: Timestamp,
+    first_observed_at: Timestamp,
+    last_observed_at: Timestamp,
+    sample_count: i64,
+    numeric_count: i64,
+    invalid_count: i64,
+    mean: Option<String>,
+    minimum: Option<String>,
+    maximum: Option<String>,
+    conflicted: bool,
+    unit: String,
+}
+
+async fn summarized(
+    sensor: &Sensor,
+    from: Timestamp,
+    to: Timestamp,
+    calculated_at: Timestamp,
+) -> laravel::Result<Coverage> {
+    let rows = db::query!(
+        "SELECT id,revision,starts_at,ends_at,first_observed_at,last_observed_at,sample_count,numeric_count,
+        invalid_count,mean::text AS mean,minimum::text AS minimum,maximum::text AS maximum,conflicted,unit
+        FROM sensor_reading_window_values WHERE sensor_id={sensor.id} AND starts_at<{to} AND ends_at>{from}
+            AND ends_at<={calculated_at} ORDER BY starts_at,id"
+    )
+    .select_as::<Summary>()
+    .await?;
+    let mut intervals = vec![];
+    let mut cursor = from;
+    let mut summary_ids = vec![];
+    for row in rows {
+        let start = row.starts_at.max(from);
+        let end = row.ends_at.min(to);
+        if cursor < start {
+            intervals.push(interval(cursor, start, &[], Some("no_readings_in_window")));
+        }
+        let reason = if row.conflicted {
+            Some("conflicting_report")
+        } else if row.invalid_count > 0 {
+            Some("invalid_readings_in_window")
+        } else if row.numeric_count == 0 {
+            Some("no_numeric_readings")
+        } else if start != row.starts_at || end != row.ends_at {
+            Some("partial_aggregate_window")
+        } else {
+            None
+        };
+        let mut item = interval(start, end, &[], reason);
+        item.numeric_value = if reason.is_none() { row.mean.clone() } else { None };
+        item.unit = Some(row.unit.clone());
+        item.observed_at = Some(row.first_observed_at);
+        item.summary = Some(serde_json::to_value(&row)?);
+        summary_ids.push(row.id);
+        intervals.push(item);
+        cursor = end;
+    }
+    if cursor < to {
+        intervals.push(interval(cursor, to, &[], Some("no_readings_in_window")));
+    }
+    let covered_microseconds = intervals
+        .iter()
+        .filter(|i| i.state == "covered")
+        .map(|i| i.duration_microseconds)
+        .sum();
+    let missing_microseconds = intervals
+        .iter()
+        .filter(|i| i.state == "missing")
+        .map(|i| i.duration_microseconds)
+        .sum();
+    let unplaced_report_count=db::query!("SELECT count(*) FROM reading_variants v JOIN readings r ON r.id=v.reading_id
+        LEFT JOIN LATERAL(SELECT observed_at,excluded FROM observation_versions WHERE variant_id=v.id ORDER BY revision DESC LIMIT 1) o ON true
+        WHERE r.sensor_id={sensor.id} AND v.observed_at IS NULL AND NOT COALESCE(o.excluded,false)")
+        .scalar::<i64>().await?.unwrap_or(0);
+    Ok(Coverage {
+        sensor_id: sensor.id,
+        metric: sensor.metric.clone(),
+        policy_version: super::reading_windows::POLICY,
+        max_silence_seconds: 300,
+        time_basis: "observed_at",
+        interval_bounds: "[from,to)",
+        from,
+        to,
+        calculated_at,
+        covered_microseconds,
+        missing_microseconds,
+        unplaced_report_count,
+        unplaced_report_scope: "retained_unplaced_evidence",
+        intervals,
+        retained_evidence: vec![],
+        identity_resolution_ids: vec![],
+        summary_ids,
+    })
 }
 
 #[derive(Deserialize)]
