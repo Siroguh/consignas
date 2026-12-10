@@ -46,6 +46,25 @@ fn window() -> Value {
         "first_observed_at":"2026-12-10T10:00:30Z","last_observed_at":"2026-12-10T10:04:59.999999Z","unit":"°C"})
 }
 
+#[laravel::test(app = configured)]
+async fn recorder_snapshot_queued_during_compaction_can_complete_a_partial_legacy_window(
+    app: Application,
+) -> laravel::Result<()> {
+    setup(&app).await?;
+    legacy(vec![raw("partial", "1", "2026-12-10T10:00:30Z")]).await?;
+    activate().await?;
+    let payload = delivery(vec![window()]);
+    app.post(ENDPOINT).token(TOKEN).json(payload.clone()).await.assert_ok();
+    app.post(ENDPOINT).token(TOKEN).json(payload).await.assert_ok();
+    app.assert_database_has(
+        "sensor_reading_windows",
+        json!({"sample_count":3,"value_sum":"12","origin":"summary_5m_v1"}),
+    )
+    .await;
+    app.assert_database_count("sensor_reading_windows", 1).await;
+    Ok(())
+}
+
 fn delivery(windows: Vec<Value>) -> Value {
     json!({"protocol_version":reading_windows::POLICY,"epoch_key":"epoch","lane":"history","generated_at":"2026-12-10T11:00:00Z","windows":windows})
 }

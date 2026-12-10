@@ -106,7 +106,7 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Value> {
              WHERE NOT sensor_reading_windows.reviewed AND (
                 (sensor_reading_windows.lane='history' AND EXCLUDED.lane='live')
                 OR (sensor_reading_windows.lane=EXCLUDED.lane
-                    AND sensor_reading_windows.generated_at < EXCLUDED.generated_at
+                    AND (sensor_reading_windows.origin='legacy_compaction' OR sensor_reading_windows.generated_at < EXCLUDED.generated_at)
                     AND EXCLUDED.sample_count >= sensor_reading_windows.sample_count))
             ")
             .insert().await?;
