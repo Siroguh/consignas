@@ -320,8 +320,10 @@ async fn summarized(
         .map(|i| i.duration_microseconds)
         .sum();
     let unplaced_report_count=db::query!("SELECT count(*) FROM reading_variants v JOIN readings r ON r.id=v.reading_id
-        LEFT JOIN LATERAL(SELECT observed_at,excluded FROM observation_versions WHERE variant_id=v.id ORDER BY revision DESC LIMIT 1) o ON true
-        WHERE r.sensor_id={sensor.id} AND v.observed_at IS NULL AND NOT COALESCE(o.excluded,false)")
+        LEFT JOIN LATERAL(SELECT id,observed_at,excluded FROM observation_versions WHERE variant_id=v.id ORDER BY revision DESC LIMIT 1) o ON true
+        WHERE r.sensor_id={sensor.id} AND (CASE WHEN o.id IS NULL THEN v.observed_at ELSE o.observed_at END) IS NULL
+            AND NOT COALESCE(o.excluded,false)
+            AND NOT EXISTS(SELECT 1 FROM effective_report_identity_resolutions d WHERE d.duplicate_reading_id=r.id AND d.applicable)")
         .scalar::<i64>().await?.unwrap_or(0);
     Ok(Coverage {
         sensor_id: sensor.id,
