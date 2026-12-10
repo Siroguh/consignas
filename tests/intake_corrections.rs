@@ -248,6 +248,14 @@ async fn historical_intake_correction_replays_descendants_without_rewriting_orig
     let mut body = correction(&app, &s, lot).await;
     body["received_on"] = json!("2026-11-12");
     body["destination_id"] = json!(s.other);
+    let preview = app
+        .patch(format!("/api/lots/{lot}/intake"))
+        .token(&s.token)
+        .json(body.clone())
+        .await;
+    preview.assert_ok().assert_json_path("review_required", true);
+    app.assert_database_count("lot_intake_revisions", 0).await;
+    body["reviewed_changes"] = preview.json()["changes"].clone();
     app.patch(format!("/api/lots/{lot}/intake"))
         .token(&s.token)
         .json(body)
@@ -430,6 +438,13 @@ async fn historical_date_correction_keeps_an_archived_destination_without_reopen
         .assert_ok();
     let mut body = correction(&app, &s, lot).await;
     body["received_on"] = json!("2026-11-16");
+    let preview = app
+        .patch(format!("/api/lots/{lot}/intake"))
+        .token(&s.token)
+        .json(body.clone())
+        .await;
+    preview.assert_ok().assert_json_path("review_required", true);
+    body["reviewed_changes"] = preview.json()["changes"].clone();
     app.patch(format!("/api/lots/{lot}/intake"))
         .token(&s.token)
         .json(body)

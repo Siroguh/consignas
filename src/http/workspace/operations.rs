@@ -18,10 +18,22 @@ impl Operation {
         }
         match self.schema {
             "plan" | "version" | "plan_edit" | "version_edit" | "chamber_plan" | "calendar" => token.can_write_plans,
-            "lot" | "lot_intake" | "lot_revision" | "lot_edit" | "movement" | "movement_revision" | "movement_edit"
-            | "manual" | "withdrawal" | "incident" | "incident_edit" | "management" | "action" => {
-                token.can_write_production
-            }
+            "registration"
+            | "registration_publication"
+            | "history_knowledge"
+            | "lot"
+            | "lot_intake"
+            | "lot_revision"
+            | "lot_edit"
+            | "movement"
+            | "movement_revision"
+            | "movement_edit"
+            | "manual"
+            | "withdrawal"
+            | "incident"
+            | "incident_edit"
+            | "management"
+            | "action" => token.can_write_production,
             _ => token.can_write_catalogue,
         }
     }
@@ -85,6 +97,62 @@ impl Operation {
 
 pub fn all() -> Vec<Operation> {
     let rows = [
+        (
+            "get",
+            "/lot-registrations",
+            "Registros pendientes e históricos",
+            "Lotes",
+            "before",
+        ),
+        (
+            "post",
+            "/lot-registrations",
+            "Guardar datos de un lote",
+            "Lotes",
+            "registration",
+        ),
+        (
+            "get",
+            "/lot-registrations/{registration}",
+            "Datos guardados del lote",
+            "Lotes",
+            "",
+        ),
+        (
+            "patch",
+            "/lot-registrations/{registration}",
+            "Completar datos conocidos",
+            "Lotes",
+            "registration",
+        ),
+        (
+            "get",
+            "/lot-registrations/{registration}/revisions",
+            "Historial de datos guardados",
+            "Lotes",
+            "before",
+        ),
+        (
+            "post",
+            "/lot-registrations/{registration}/publication",
+            "Publicar recorrido confirmado",
+            "Lotes",
+            "registration_publication",
+        ),
+        (
+            "get",
+            "/lots/{lot}/history-knowledge",
+            "Tramos pendientes del recorrido",
+            "Lotes",
+            "",
+        ),
+        (
+            "patch",
+            "/lots/{lot}/history-knowledge",
+            "Actualizar tramos pendientes",
+            "Lotes",
+            "history_knowledge",
+        ),
         ("get", "/lots", "Lotes", "Lotes", "page"),
         ("post", "/lots", "Registrar lote", "Lotes", "lot"),
         ("get", "/lots/{lot}", "Ficha del lote", "Lotes", ""),

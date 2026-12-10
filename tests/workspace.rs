@@ -45,6 +45,73 @@ async fn operator(write: bool) -> laravel::Result<User> {
     Ok(user)
 }
 
+#[laravel::test]
+async fn historical_registration_forms_save_partial_data_and_review_descendant_changes(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to("2026-12-10T10:00:00Z".parse::<laravel::time::Timestamp>()?);
+    let user = operator(true).await?;
+    let destination = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-407'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let next = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-103'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.get("/workspace/lot-registrations/new")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Form")
+        .equals("submit_label", "Guardar datos conocidos");
+    app.post("/workspace/lot-registrations").acting_as(&user).json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Datos parciales","document":{"code":"UI-HISTORY"}}))
+        .header("accept","text/html").await.assert_redirect();
+    app.assert_database_count("lots", 0).await;
+    let id = db::query!("SELECT id FROM lot_registrations")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.patch(format!("/workspace/lot-registrations/{id}")).acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"reason":"Completar hechos","document":{"code":"UI-HISTORY","quantity":"100","received_on":"2026-11-12","destination_id":destination,"current_confirmed":true,
+            "movements":[{"input":"intake","quantity":"40","destination_id":next,"occurred_on":"2026-12-01"}]}}))
+        .header("accept","text/html").await.assert_redirect();
+    app.post(format!("/workspace/lot-registrations/{id}/publication"))
+        .acting_as(&user)
+        .json(json!({"command_id":str::uuid(),"expected_revision":2,"reason":"Confirmar distribución"}))
+        .header("accept", "text/html")
+        .await
+        .assert_redirect();
+    let lot = db::query!("SELECT lot_id FROM lot_registration_publications WHERE registration_id={id}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let route = app::actions::movement_replay::route_revision(lot).await?;
+    let path = format!("/workspace/lots/{lot}/intake");
+    let mut input = json!({"command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route,"received_on":"2026-11-13","reason":"Corregir fecha inicial"});
+    let preview = app
+        .patch(&path)
+        .acting_as(&user)
+        .json(input.clone())
+        .header("x-inertia", "true")
+        .await;
+    preview
+        .assert_inertia()
+        .component("Review")
+        .equals("action", path.clone())
+        .has("changes.movements");
+    app.assert_database_count("lot_intake_revisions", 0).await;
+    input["reviewed_changes"] = preview.json()["props"]["changes"].clone();
+    app.patch(&path)
+        .acting_as(&user)
+        .json(input)
+        .header("accept", "text/html")
+        .await
+        .assert_redirect_to(format!("/workspace/lots/{lot}"));
+    app.assert_database_count("lot_intake_revisions", 1).await;
+    Ok(())
+}
+
 fn proxied_app() -> Application {
     app::testing::configure()
         .with_env("APP_URL", "http://localhost")
@@ -390,7 +457,7 @@ async fn chamber_plan_ui_copies_displays_and_edits_the_owned_plan(app: Applicati
         .await
         .assert_inertia()
         .component("Form")
-        .equals("submit_label", "Guardar corrección en la versión 1")
+        .equals("submit_label", "Publicar y aplicar la versión 2")
         .satisfies("fields", |fields: Vec<Value>| {
             fields
                 .iter()
@@ -424,20 +491,20 @@ async fn chamber_plan_ui_copies_displays_and_edits_the_owned_plan(app: Applicati
         .assert_inertia()
         .component("Resource")
         .equals("content.rows.0.cells.2.text", "11");
-    app.assert_database_has("plan_versions", json!({"plan_id":plan,"revision":1,"edit_revision":1}))
+    app.assert_database_has("plan_versions", json!({"plan_id":plan,"revision":2,"edit_revision":0}))
         .await;
     app.get(format!("/workspace/plans/{plan}/edit"))
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("submit_label", "Guardar corrección en la versión 1")
+        .equals("submit_label", "Publicar y aplicar la versión 3")
         .satisfies("fields", |fields: Vec<Value>| {
             fields
                 .iter()
-                .any(|field| field["name"] == "expected_revision" && field["value"] == 1)
+                .any(|field| field["name"] == "expected_revision" && field["value"] == 2)
                 && fields
                     .iter()
-                    .any(|field| field["name"] == "expected_edit_revision" && field["value"] == 1)
+                    .any(|field| field["name"] == "expected_edit_revision" && field["value"] == 0)
                 && fields
                     .iter()
                     .any(|field| field["name"] == "title" && field["value"] == "Corrected")
@@ -584,10 +651,10 @@ async fn workspace_creates_chambers_and_initial_plans_and_explains_version_chang
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("submit_label", "Guardar corrección en la versión 1")
+        .equals("submit_label", "Publicar y aplicar la versión 2")
         .satisfies("fields", |fields: Vec<Value>| {
             fields.iter().any(|field| {
-                field["name"] == "expected_editable" && field["kind"] == "hidden" && field["value"] == true
+                field["name"] == "expected_editable" && field["kind"] == "hidden" && field["value"] == false
             })
         });
     let entry_on = app::actions::production_commands::today()?

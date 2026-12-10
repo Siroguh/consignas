@@ -73,6 +73,15 @@ pub async fn create(Authenticated(token): Authenticated<ApiToken>, request: Requ
 
 fn form_description(schema: &str) -> &'static str {
     match schema {
+        "registration" => {
+            "Puedes dejar vacíos los datos desconocidos. Guardar conserva la información y su historial; todavía no crea ocupación, consignas ni incidencias. Completa la distribución actual antes de publicar."
+        }
+        "registration_publication" => {
+            "Publica los hechos guardados en una sola operación, conserva los tramos desconocidos y actualiza las consignas únicamente con la distribución final confirmada. La evaluación histórica se ejecutará después con los planes y lecturas efectivos."
+        }
+        "history_knowledge" => {
+            "Indica todos los tramos que siguen pendientes. Quitar un tramo afirma que su recorrido ya se conoce; registra antes los movimientos que lo aclaren. Las revisiones anteriores se conservan."
+        }
         "calendar" => {
             "Publica el calendario completo de aplicación. Los periodos anteriores se conservan en el historial."
         }
@@ -81,10 +90,10 @@ fn form_description(schema: &str) -> &'static str {
             "Al publicar, esta versión se aplica inmediatamente a los lotes de la cámara, conservando su antigüedad. El historial anterior se mantiene."
         }
         "plan_edit" => {
-            "Los cambios se aplican al guardar. Si la versión ya se utilizó, se crea una nueva y se conserva la anterior. Los lotes mantienen su antigüedad."
+            "Los cambios crean y aplican una nueva versión desde este instante, aunque todavía no haya lotes registrados. Las condiciones históricas se conservan y los lotes mantienen su antigüedad."
         }
         "version_edit" => {
-            "Solo se puede editar una versión que todavía no se haya utilizado. Si ya tiene uso, vuelve al plan y elige Modificar y aplicar plan."
+            "Las versiones publicadas conservan su contenido. Vuelve al plan y elige Modificar y aplicar plan para publicar una nueva versión."
         }
         "chamber_plan" => {
             "Crea un plan desde cero indicando título y etapas, o copia un plan existente dejando título y etapas vacíos. El plan será independiente y se aplicará a esta cámara al guardar."

@@ -601,16 +601,14 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
     app.patch(format!("/api/lots/{lot}")).token(&production_token).json(json!({"command_id":str::uuid(),
         "expected_revision":0,"expected_route_revision":route_revision,"code":"CORRECTED-HISTORICAL","reason":"Correct historical lot"}))
         .await.assert_ok();
-    app.post(format!("/api/movements/{}/revisions", moved.json()["operation_id"])).token(&production_token)
-        .json(json!({"command_id":str::uuid(),"expected_revision":0,"status":"cancelled","destination_id":null,
-            "quantity":null,"occurred_on":today,"reason":"Correct mistaken departure","reference_choices":[],"descendants":[]}))
-        .await.assert_ok().assert_json_path("status", "cancelled");
+    let cancellation = json!({"command_id":str::uuid(),"expected_revision":0,"status":"cancelled","destination_id":null,
+            "quantity":null,"occurred_on":today,"reason":"Correct mistaken departure","reference_choices":[],"descendants":[]});
+    app.post(format!("/api/movements/{}/revisions", moved.json()["operation_id"]))
+        .token(&production_token)
+        .json(cancellation.clone())
+        .await
+        .assert_status(422);
     assert!(Chamber::find_or_fail(chamber.id).await?.archived_at.is_some());
-    app.assert_database_has(
-        "chamber_controls",
-        json!({"chamber_id":chamber.id,"reference_lot_id":lot}),
-    )
-    .await;
     chambers::restore(
         chamber.id,
         actor,
@@ -621,6 +619,17 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
         },
     )
     .await?;
+    app.post(format!("/api/movements/{}/revisions", moved.json()["operation_id"]))
+        .token(&production_token)
+        .json(cancellation)
+        .await
+        .assert_ok()
+        .assert_json_path("status", "cancelled");
+    app.assert_database_has(
+        "chamber_controls",
+        json!({"chamber_id":chamber.id,"reference_lot_id":lot}),
+    )
+    .await;
     db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
     Ok(())
 }

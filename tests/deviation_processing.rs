@@ -369,7 +369,7 @@ async fn missing_readings_create_an_attributed_incident_and_sealed_evidence_afte
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("policy_version", "natural-plan-effective-instant-v3");
+        .assert_json_path("policy_version", "natural-plan-known-history-v4");
     app.get(format!("/api/deviation-runs/{run}"))
         .header("Accept", "application/json")
         .await
@@ -593,6 +593,7 @@ async fn movement_corrections_recalculate_both_chambers_and_finalization_ends_ex
         moved["operation_id"].as_i64().unwrap(),
         s.actor,
         &movement_revisions::Correction {
+            reviewed_changes: None,
             expected_route_revision: None,
             descendants: vec![],
             command_id: str::uuid(),
@@ -694,10 +695,15 @@ async fn replaying_an_ancestor_recalculates_historical_stays_and_retracts_descen
     .await?;
     let route = app.get(format!("/api/lots/{}/route", s.lot)).token(&s.token).await;
     route.assert_ok();
-    let response = app.post(format!("/api/movements/{}/revisions",moved["operation_id"])).token(&s.token).json(json!({
+    let path = format!("/api/movements/{}/revisions", moved["operation_id"]);
+    let mut input = json!({
         "command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route.json()["route_revision"],
         "status":"corrected","destination_id":s.other,"quantity":"10","occurred_on":"2026-12-10","reason":"Correct arrival day"
-    })).await;
+    });
+    let preview = app.post(&path).token(&s.token).json(input.clone()).await;
+    preview.assert_ok().assert_json_path("review_required", true);
+    input["reviewed_changes"] = preview.json()["changes"].clone();
+    let response = app.post(&path).token(&s.token).json(input).await;
     response.assert_ok();
     process().await?;
     let withdrawn = incidents::show(destination).await?;
@@ -1119,5 +1125,67 @@ async fn withdrawing_mappings_or_plans_keeps_the_authority_for_absence_and_retra
         calendar
     );
     assert_eq!(calculation["content"]["context"]["unassigned"][0]["reason"], "no_plan");
+    Ok(())
+}
+
+#[laravel::test]
+async fn retrospective_reappearances_link_previous_evidence_and_closed_incidents_flag_new_facts(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, None).await?;
+    readings(&s, Some("9")).await?;
+    process().await?;
+    let original = temperature_incident(&s).await?;
+    let id = original["id"].as_i64().unwrap();
+    incidents::manage(id, s.actor, str::uuid(), None, "closed", None).await?;
+    assert_eq!(incidents::show(id).await?["data"]["new_evidence_since_closure"], false);
+    app.travel_to("2026-12-08T12:00:00Z".parse::<Timestamp>()?);
+    process().await?;
+    let updated = incidents::show(id).await?;
+    assert_eq!(updated["data"]["status"], "closed");
+    assert_eq!(updated["data"]["new_evidence_since_closure"], true);
+    let version = chamber_plans::resolve_at(s.chamber, None, laravel::now().timestamp())
+        .await?
+        .plan_version_id
+        .unwrap();
+    chamber_plans::publish(
+        s.chamber,
+        s.actor,
+        &chamber_plans::Revision {
+            command_id: str::uuid(),
+            expected_revision: 1,
+            reason: "Withdraw mistaken attribution".into(),
+            intervals: vec![],
+        },
+    )
+    .await?;
+    process().await?;
+    assert_eq!(incidents::show(id).await?["data"]["fact_status"], "superseded");
+    chamber_plans::publish(
+        s.chamber,
+        s.actor,
+        &chamber_plans::Revision {
+            command_id: str::uuid(),
+            expected_revision: 2,
+            reason: "Restore verified attribution".into(),
+            intervals: vec![chamber_plans::Interval {
+                plan_version_id: version,
+                starts_on: "2026-12-01".parse()?,
+                ends_on: None,
+            }],
+        },
+    )
+    .await?;
+    process().await?;
+    let reappeared = temperature_incident(&s).await?;
+    assert_ne!(reappeared["id"], id);
+    assert!(
+        reappeared["recalculation_links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["previous_incident_id"] == id && link["next_incident_id"] == reappeared["id"])
+    );
+    assert_eq!(incidents::show(id).await?["data"]["status"], "closed");
     Ok(())
 }

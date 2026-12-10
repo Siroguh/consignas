@@ -17,11 +17,19 @@ pub struct Patch {
     pub received_on: Sometimes<Date>,
     pub destination_id: Sometimes<i64>,
     pub reason: String,
+    pub descendants: Vec<movement_revisions::Descendant>,
+    pub reviewed_changes: Option<Value>,
 }
 
 pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value> {
     let mut fields = json!({"command_id":input.command_id,"expected_revision":input.expected_revision,
         "expected_route_revision":input.expected_route_revision,"reason":input.reason});
+    if !input.descendants.is_empty() {
+        fields["descendants"] = json!(input.descendants);
+    }
+    if let Some(reviewed) = &input.reviewed_changes {
+        fields["reviewed_changes"] = reviewed.clone();
+    }
     if let Some(on) = input.received_on.present() {
         fields["received_on"] = json!(on);
     }
@@ -57,8 +65,15 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
             invalid!(destination_id => "Choose a processing chamber other than chamber 102.");
         }
         let due_on = lot_intakes::due_on(received_on)?;
-        let chambers = db::query!("SELECT chamber_id FROM lot_portions WHERE lot_id = {lot}
+        let knowledge=super::lot_history::show(lot).await?;
+        if knowledge["gaps"].as_array().is_some_and(|gaps|gaps.iter().any(|gap|gap["from"].as_str().is_some_and(|from|from<due_on.to_string().as_str()))) {
+            invalid!(received_on => "Resolve history gaps overlapping the corrected mandatory stay before changing the intake date.");
+        }
+        let mut chambers = db::query!("SELECT chamber_id FROM lot_portions WHERE lot_id = {lot}
             UNION SELECT {destination}::bigint ORDER BY chamber_id").select_as::<i64>().await?;
+        chambers.extend(input.descendants.iter().filter_map(|descendant|descendant.definition.destination_id));
+        chambers.sort_unstable();
+        chambers.dedup();
         for chamber in &chambers {
             chamber_control::lock(*chamber).await?;
         }
@@ -69,6 +84,29 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
         let historical_destination = destination == intake.destination_id && due_on <= today
             && movement.as_ref().is_some_and(|movement| movement.status == "corrected");
         lot_intakes::validate_destination(destination, historical_destination).await?;
+        let movement_correction = movement.as_ref().map(|movement| {
+            let (status, target, quantity, occurred_on) = if due_on <= today {
+                ("corrected", Some(destination), Some(current.initial_quantity.to_string()), due_on)
+            } else {
+                ("cancelled", None, None, received_on)
+            };
+            movement_revisions::Correction {
+                command_id:str::uuid(),expected_revision:movement.revision,expected_route_revision:Some(input.expected_route_revision),
+                status:status.into(),destination_id:target,quantity,occurred_on,reason:input.reason.clone(),
+                reference_choices:vec![],descendants:input.descendants,reviewed_changes:None,
+            }
+        });
+        if let (Some(movement),Some(correction)) = (&movement,&movement_correction) {
+            let plan = movement_replay::prepare_intake(lot,movement.movement_id,correction,received_on).await?;
+            if plan.steps.len()>1 {
+                let changes = json!({"received_on":received_on,"destination_id":destination,"movements":movement_replay::changes(&plan)});
+                match &input.reviewed_changes {
+                    None=>return Ok(json!({"review_required":true,"changes":changes,"input":payload["input"],"route_revision":input.expected_route_revision})),
+                    Some(reviewed) if reviewed==&changes=>{},
+                    _=>return Err(laravel::abort(409)),
+                }
+            }
+        }
         for chamber in &chambers {
             chamber_control::sync(*chamber, today, actor, "synchronized", None).await?;
         }
@@ -84,23 +122,13 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
             code: current.code.clone(), created_on: received_on, reason: input.reason.clone(), reference_choices: vec![],
         };
         let lot_payload = json!({"actor_id":actor,"operation":"correct_lot","lot_id":lot,"intake_command_id":command,"input":lot_correction});
-        let quantity = current.initial_quantity.to_string();
         // Make reference selection observe the final origin before any route replay changes occupancy...
         let staged_lot = lot_revisions::stage(actor, &lot_correction, &lot_payload, current).await?;
-        let movement_receipt = if let Some(movement) = movement {
-            let (status, target, quantity, occurred_on) = if due_on <= today {
-                ("corrected", Some(destination), Some(quantity), due_on)
-            } else {
-                ("cancelled", None, None, received_on)
-            };
-            Some(movement_revisions::replay_managed(movement.movement_id, actor, &movement_revisions::Correction {
-                command_id: str::uuid(), expected_revision: movement.revision,
-                expected_route_revision: Some(movement_replay::route_revision(lot).await?),
-                status: status.into(), destination_id: target, quantity, occurred_on,
-                reason: input.reason.clone(), reference_choices: vec![], descendants: vec![],
-            }).await?)
+        let movement_receipt = if let (Some(movement),Some(mut correction)) = (movement,movement_correction) {
+            correction.expected_route_revision=Some(movement_replay::route_revision(lot).await?);
+            Some(movement_revisions::replay_managed(movement.movement_id, actor, &correction).await?)
         } else {
-            lot_intakes::transfer_due(lot).await?;
+            lot_intakes::transfer_due_without_initial_sync(lot).await?;
             None
         };
         let lot_receipt = lot_revisions::complete(actor, &lot_correction, staged_lot, &chambers, true).await?;

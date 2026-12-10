@@ -59,11 +59,20 @@ Las tres salidas coinciden con entrada más 15 días naturales. Suman **2.078 pi
 
 - La fecha inicial y el destino se corrigen mediante la admisión, no cambiando aisladamente la salida de 102.
 - Una corrección recalcula el vencimiento y reconstruye la transición y los movimientos posteriores compatibles.
+- Antes de publicar una corrección que afecte a hechos de movimientos posteriores, mostrar cada cambio y obtener su revisión y confirmación expresa. Vincular la confirmación a las revisiones examinadas y rechazarla si el recorrido cambia entretanto.
 - Si una corrección deja una salida posterior antes de su entrada o rompe las cantidades, rechazarla íntegramente y explicar el conflicto.
 - Si la fecha corregida deja el vencimiento en el futuro, conservar la transición anterior en el historial y dejar la transición vigente programada hasta su nuevo vencimiento.
 - Incrementar las revisiones necesarias para que un formulario abierto antes de la corrección no pueda sobrescribirla silenciosamente.
 - Conservar el borrador ante conflictos. Cargar el estado actual exige una acción explícita del usuario.
 - Impedir archivar la cámara 102 y las cámaras necesarias como destino de admisiones todavía pendientes.
+
+### Información incompleta
+
+- Permitir guardar los datos conocidos con campos o tramos pendientes; conservar información no exige declarar un recorrido completo.
+- Diferenciar el guardado parcial de la publicación de operaciones productivas, que siguen requiriendo datos suficientes para validar fechas, cantidades y procedencias.
+- Distinguir primer destino, última ubicación conocida y distribución actual confirmada. Una distribución actual puede estar confirmada aunque falten tramos históricos; no rellenar estos tramos como estancias continuas por defecto.
+- Calcular el control desde la ocupación actual confirmada, incluidas sus posibles divisiones. No convertir ubicaciones desconocidas en ocupación supuesta ni piezas pendientes de localizar en cantidades cero o finalizadas.
+- Evaluar únicamente las estancias conocidas con los planes y asignaciones efectivos. Separar falta de recorrido, falta de plan y falta de lecturas, conservando la política de ausencia de lecturas cuando sí existe una estancia evaluable.
 
 ## 6. Interfaz y componentes compartidos
 

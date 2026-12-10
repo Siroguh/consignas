@@ -225,6 +225,22 @@ async fn reconcile(
             recalculation_run_id:Some(run),
         };
         incidents::append(id, actor, None, &snapshot).await?;
+        if matches[position].is_empty() {
+            let scope = &episode.scope_key;
+            let start = if episode.mode == "cumulative" {
+                episode.threshold_at
+            } else {
+                episode.starts_at
+            };
+            db::query!("INSERT INTO deviation_incident_links(run_id,previous_incident_id,next_incident_id,relation)
+                SELECT {run},i.id,{id},'recomputed' FROM incidents i
+                JOIN LATERAL(SELECT * FROM incident_revisions WHERE incident_id=i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
+                JOIN deviation_results d ON d.run_id=r.deviation_run_id AND d.position=r.deviation_result_position
+                WHERE i.chamber_id={chamber} AND i.id<>{id} AND r.fact_status='superseded' AND d.scope_key={scope}
+                AND (d.threshold_at={episode.threshold_at} OR
+                    (CASE WHEN d.details->>'mode'='cumulative' THEN d.threshold_at ELSE d.starts_at END < {episode.ends_at} AND {start}<d.ends_at))")
+                .insert().await?;
+        }
         created.push(id);
     }
     for existing in &old {

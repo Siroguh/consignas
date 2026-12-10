@@ -21,6 +21,10 @@ pub struct UpdateIntake {
     destination_id: Sometimes<i64>,
     #[validate(required, max_length(4096))]
     reason: String,
+    #[serde(default)]
+    #[validate(max_items(999))]
+    descendants: Vec<crate::actions::movement_revisions::Descendant>,
+    reviewed_changes: Option<Value>,
 }
 
 pub async fn update(
@@ -38,6 +42,8 @@ pub async fn update(
             received_on: input.received_on,
             destination_id: input.destination_id,
             reason: input.reason,
+            descendants: input.descendants,
+            reviewed_changes: input.reviewed_changes,
         },
     )
     .await

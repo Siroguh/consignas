@@ -13,6 +13,14 @@ pub async fn load(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
         return Ok(json!({}));
     }
     let values = match op.schema {
+        "registration" | "registration_publication" => {
+            let saved=crate::actions::lot_registrations::show(id).await?;
+            Some(json!({"document":saved["content"],"expected_revision":saved["revision"],"published":!saved["lot_id"].is_null()}))
+        },
+        "history_knowledge" => {
+            let knowledge=crate::actions::lot_history::show(id).await?;
+            Some(json!({"expected_revision":knowledge["revision"],"gaps":knowledge["gaps"]}))
+        },
         "chamber_edit" | "chamber_revision" => db::query!("SELECT jsonb_build_object('name',name,'expected_revision',catalogue_revision) FROM chambers WHERE id={id}").scalar().await?,
         "sensor_edit" | "revision" => db::query!("SELECT jsonb_build_object('name',name,'expected_revision',COALESCE((SELECT max(revision) FROM sensor_changes WHERE sensor_id=s.id),0)) FROM sensors s WHERE id={id}").scalar().await?,
         "lot_revision" | "lot_edit" => db::query!("SELECT to_jsonb(l) || jsonb_build_object('expected_revision',l.revision,'expected_route_revision',(SELECT count(DISTINCT command_id) FROM lot_portions WHERE lot_id={id})+(SELECT count(*) FROM lot_revisions WHERE lot_id={id})) FROM effective_lots l WHERE id={id}").scalar().await?,

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{chamber_plans, plan_stages, sensor_coverage};
 use crate::models::Sensor;
 
-pub const POLICY: &str = "natural-plan-effective-instant-v3";
+pub const POLICY: &str = "natural-plan-known-history-v4";
 
 #[derive(Serialize)]
 pub struct Context {
@@ -170,6 +170,13 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
     )
     .select_as::<Portion>()
     .await?;
+    let knowledge = db::query!(
+        "SELECT h.lot_id,h.command_id,h.gaps FROM lot_history_revisions h
+        WHERE EXISTS(SELECT 1 FROM lot_portions p WHERE p.lot_id=h.lot_id AND p.chamber_id={chamber})
+        AND h.revision=(SELECT max(revision) FROM lot_history_revisions WHERE lot_id=h.lot_id)"
+    )
+    .select_as::<HistoryKnowledge>()
+    .await?;
     let mappings = db::query!("SELECT i.id,i.revision_id,r.sensor_id,s.metric,i.starts_at,i.ends_at,i.certainty
         FROM sensors s JOIN LATERAL (SELECT id,sensor_id FROM sensor_mapping_revisions WHERE sensor_id = s.id
             AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
@@ -196,6 +203,9 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
     }
     for id in &result.authority.lot_revision_ids {
         result.references.insert(("lot_revision_id", *id));
+    }
+    for history in &knowledge {
+        result.references.insert(("production_command_id", history.command_id));
     }
     for portion in &portions {
         result.references.insert(("portion_id", portion.id));
@@ -228,10 +238,25 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         let to = plan_stages::midnight(next)?
             .min(through)
             .min(assignment.next_assignment_at.unwrap_or(through));
-        let present: Vec<_> = portions
+        let mut present: Vec<_> = portions
             .iter()
             .filter(|p| p.starts_on <= day && p.ends_on.is_none_or(|end| day < end))
             .collect();
+        let unknown: Vec<_> = present
+            .iter()
+            .filter(|p| {
+                knowledge.iter().any(|history| {
+                    history.lot_id == p.lot_id && history.gaps.iter().any(|gap| gap.from <= day && day < gap.to)
+                })
+            })
+            .copied()
+            .collect();
+        if !unknown.is_empty() {
+            result
+                .unassigned
+                .push(json!({"from":from,"to":to,"portions":unknown,"reason":"unknown_route"}));
+            present.retain(|p| !unknown.iter().any(|other| other.id == p.id));
+        }
         if present.is_empty() {
             from = to;
             continue;
@@ -389,6 +414,14 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         }
     }
     Ok(result)
+}
+
+#[derive(db::FromRow)]
+struct HistoryKnowledge {
+    lot_id: i64,
+    command_id: i64,
+    #[db(json)]
+    gaps: Vec<super::lot_registrations::Gap>,
 }
 
 fn rule(step: i64, stage: &Value, rule: &Value) -> laravel::Result<Rule> {

@@ -76,7 +76,10 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
             control::lock(id).await?;
             validate_destination(id, false).await?;
         }
-        control::sync(chamber, today, actor, "synchronized", None).await?;
+        let today = commands::today()?;
+        for id in chambers {
+            control::sync(id, today, actor, "synchronized", None).await?;
+        }
         let command = commands::begin(
             input.command_id,
             actor,
@@ -100,12 +103,25 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
         )
         .insert()
         .await?;
-        production::reselect_automatic(chamber, today, actor, command, "reference_replaced").await?;
-        production::touch(chamber, input.occurred_on).await?;
-        let state = control::sync(chamber, today, actor, "lot_received", Some(command)).await?;
+        let (current_chamber, current_portion) = if due_on(input.occurred_on)? <= today {
+            transfer_due_without_initial_sync(lot).await?;
+            let current = db::query!(
+                "SELECT p.id FROM lot_portions p WHERE p.lot_id={lot}
+                AND NOT EXISTS(SELECT 1 FROM portion_consumptions c WHERE c.portion_id=p.id)"
+            )
+            .scalar::<i64>()
+            .await?
+            .or_abort(500)?;
+            (input.destination_id, current)
+        } else {
+            production::reselect_automatic(chamber, today, actor, command, "reference_replaced").await?;
+            production::touch(chamber, input.occurred_on).await?;
+            (chamber, portion)
+        };
+        let state = control::sync(current_chamber, today, actor, "lot_received", Some(command)).await?;
         commands::seal(
             command,
-            json!({"operation_id":command,"lot_id":lot,"portion_id":portion,
+            json!({"operation_id":command,"lot_id":lot,"portion_id":current_portion,"initial_portion_id":portion,
             "quantity":input.quantity,"unit":"pieces","setpoint":state,"intake":snapshot(lot).await?}),
         )
         .await
@@ -158,6 +174,14 @@ pub async fn sync_due() -> laravel::Result<usize> {
 }
 
 pub async fn transfer_due(lot: i64) -> laravel::Result<bool> {
+    Box::pin(transfer(lot, true)).await
+}
+
+pub(crate) async fn transfer_due_without_initial_sync(lot: i64) -> laravel::Result<bool> {
+    Box::pin(transfer(lot, false)).await
+}
+
+async fn transfer(lot: i64, sync_before: bool) -> laravel::Result<bool> {
     db::transaction(async |_| {
         db::query!("SELECT id FROM lots WHERE id={lot} FOR NO KEY UPDATE")
             .scalar::<i64>().await?.or_abort(404)?;
@@ -170,6 +194,12 @@ pub async fn transfer_due(lot: i64) -> laravel::Result<bool> {
             .select_one_as::<DueIntake>().await? else { return Ok(false); };
         let actor = control::system_actor().await?;
         if let Some(movement) = intake.movement_id {
+            if sync_before {
+                let chambers=db::query!("SELECT chamber_id FROM lot_portions WHERE lot_id={lot}
+                    UNION SELECT {intake.destination_id}::bigint ORDER BY chamber_id").select_as::<i64>().await?;
+                for chamber in &chambers {control::lock(*chamber).await?;}
+                for chamber in &chambers {control::sync(*chamber,commands::today()?,actor,"synchronized",None).await?;}
+            }
             validate_destination(intake.destination_id, false).await?;
             let quantity = db::query!("SELECT initial_quantity::text FROM lots WHERE id={lot}")
                 .scalar::<String>().await?.or_abort(404)?;
@@ -184,6 +214,7 @@ pub async fn transfer_due(lot: i64) -> laravel::Result<bool> {
                 reason: "Automatic transfer after 15 calendar days in chamber 102".into(),
                 reference_choices: vec![],
                 descendants: vec![],
+                reviewed_changes:None,
             }).await?;
             return Ok(true);
         }
@@ -198,8 +229,10 @@ pub async fn transfer_due(lot: i64) -> laravel::Result<bool> {
             AND NOT EXISTS(SELECT 1 FROM portion_consumptions c WHERE c.portion_id=p.id)")
             .select_as::<Portion>().await?;
         let [portion] = portions.as_slice() else { return Err(laravel::abort(409)); };
-        for chamber in chambers {
-            control::sync(chamber, today, actor, "synchronized", None).await?;
+        if sync_before {
+            for chamber in chambers {
+                control::sync(chamber, today, actor, "synchronized", None).await?;
+            }
         }
         let key = str::uuid();
         let payload = json!({"actor_id":actor,"operation":"automatic_intake_transfer","lot_id":lot,

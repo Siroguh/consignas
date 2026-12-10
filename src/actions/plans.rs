@@ -219,7 +219,7 @@ pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
             'recorded_at', v.recorded_at, 'published_at', v.published_at, 'reason', v.reason, 'title', v.title,
             'temperature_unit', v.temperature_unit, 'humidity_unit', v.humidity_unit,
             'edit_revision', v.edit_revision, 'used_at', v.used_at, 'editable',
-                v.used_at IS NULL AND p.archived_at IS NULL
+                 v.published_at IS NULL AND p.archived_at IS NULL
                 AND NOT EXISTS(SELECT 1 FROM plan_versions newer WHERE newer.plan_id=v.plan_id AND newer.revision>v.revision)
                 AND NOT EXISTS(SELECT 1 FROM chamber_plan_intervals i JOIN chamber_plan_revisions r ON r.id=i.revision_id
                     WHERE i.plan_version_id=v.id AND p.chamber_id IS DISTINCT FROM r.chamber_id),

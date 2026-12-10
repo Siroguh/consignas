@@ -33,12 +33,12 @@ Los formularios y las listas se definen en el backend. Las horas de los reportes
 
 ### Plan propio de cada cámara
 
-En **Cámaras → Plan de la cámara**, se consulta la tabla vigente y se accede a **Modificar y aplicar plan**. Al guardar, el backend edita una versión sin uso o publica una nueva si ya fue utilizada. El cambio entra en vigor inmediatamente para los lotes presentes, conservando su antigüedad y el historial anterior.
+En **Cámaras → Plan de la cámara**, se consulta la tabla vigente y se accede a **Modificar y aplicar plan**. Al guardar, el backend publica una nueva versión, incluso si todavía no se han registrado lotes. El cambio entra en vigor desde su instante exacto de publicación, conservando la antigüedad de los lotes y las condiciones históricas anteriores.
 
 - `POST /api/chambers/{chamber}/plan`: crea el plan propio y lo aplica. Acepta una copia independiente de `source_plan_id` o una definición inicial con `title` y `steps`, nunca ambos. Requiere `command_id` y `reason`. Una cámara solo puede tener un plan propio.
 - `GET /api/chambers/{chamber}/plan`: consulta el plan y la versión vigentes; `at` permite consultar un instante ISO 8601 exacto, o `on` una fecha. No se combinan ambos filtros.
-- `PATCH /api/plans/{plan}`: modifica y aplica la definición completa (`title`, `steps`, `reason`, `command_id`, `expected_revision`, `expected_edit_revision`). Si ya tiene uso, publica una nueva versión.
-- `PATCH /api/plans/{plan}/versions/{revision}`: edita exclusivamente la versión actual sin uso, con el mismo cuerpo. Devuelve `409` si ya se utilizó o la revisión está desactualizada.
+- `PATCH /api/plans/{plan}`: publica y aplica la definición completa (`title`, `steps`, `reason`, `command_id`, `expected_revision`, `expected_edit_revision`) en una nueva versión.
+- `PATCH /api/plans/{plan}/versions/{revision}`: las versiones publicadas son inmutables; devuelve `409` para nuevas ediciones. Los reintentos de operaciones anteriores conservan sus recibos originales.
 - `POST /api/plans/{plan}/versions`: publica una nueva versión; para planes de cámara, la aplica automáticamente. Comprueba `expected_revision` y `expected_edit_revision` de la definición base. Las versiones y las cámaras se consultan con sus endpoints habituales.
 
 Las temperaturas y humedades son cadenas decimales exactas. Solo el último paso tiene `duration_days: null`, hasta finalizar el lote. Las escrituras requieren permiso de planes; los cambios son transaccionales y las repeticiones de edición/copia con el mismo `command_id` y contenido devuelven su recibo original.
@@ -47,7 +47,7 @@ Las temperaturas y humedades son cadenas decimales exactas. Solo el último paso
 
 Toda recepción nueva entra en la cámara 102. La estancia inicial es de **15 días naturales de Europe/Madrid**: una entrada en jueves sale el viernes de dos semanas después, también cuando el intervalo cruza un cambio de hora. La salida de 102 y la entrada en la cámara siguiente son la misma fecha calculada, sin reiniciar la antigüedad.
 
-El alta requiere código, piezas enteras, fecha de entrada y cámara siguiente. El backend fija la cámara inicial, la fecha de origen y el vencimiento; la duración no depende de la tabla editable de condiciones. Una transición futura permanece programada, y `production:sync` procesa las vencidas de forma transaccional e idempotente. El contenedor ejecuta este comando cada minuto mediante el programador de Laravel.
+El alta requiere código, piezas enteras, fecha de entrada y cámara siguiente. El backend fija la cámara inicial, la fecha de origen y el vencimiento; la duración no depende de la tabla editable de condiciones. Si el vencimiento ya pasó, el alta materializa el traslado dentro de la misma transacción y publica el control de la ubicación actual. Una transición futura permanece programada, y `production:sync` procesa las vencidas de forma transaccional e idempotente. El contenedor ejecuta este comando cada minuto mediante el programador de Laravel.
 
 Las correcciones de fecha inicial y destino se hacen conjuntamente en la admisión del lote. La salida inicial no se puede trasladar, dividir, cancelar ni corregir por las operaciones manuales de movimientos. Las revisiones conservan los hechos originales y reconstruyen los movimientos posteriores cuando son compatibles. Los lotes anteriores a esta regla conservan su historial y sus operaciones de corrección.
 
@@ -58,12 +58,30 @@ Las correcciones de fecha inicial y destino se hacen conjuntamente en la admisi�
 
 ### Edición y trazabilidad
 
+Las correcciones de entrada o de movimientos que afectan a movimientos posteriores devuelven primero `review_required: true`, `changes` e `input`, sin modificar la producción. La interfaz muestra estos cambios. Para confirmarlos, se reenvía el mismo `input` con `reviewed_changes` igual al documento revisado. Una revisión de recorrido obsoleta o una confirmación diferente devuelve `409`. `descendants` permite declarar explícitamente correcciones de los movimientos posteriores y sus procedencias.
+
 - Las cámaras y almacenes se crean con `POST /api/chambers` y se renombran con `PATCH /api/chambers/{chamber}`. El código y el tipo son identidades estables. El historial de catálogo está en `/changes`.
 - `POST /api/chambers/{chamber}/archive` archiva una ubicación vacía, sin control activo ni entradas iniciales pendientes; `DELETE` sobre ese subrecurso la restaura. Ambas operaciones conservan planes e historia y requieren `expected_revision` de catálogo. La cámara 102 y el destino terminal están protegidos.
 - `PATCH /api/lots/{lot}` modifica el código, conservando las piezas y el recorrido. Para lotes anteriores también permite corregir `created_on`; en los nuevos la fecha se corrige mediante la admisión. Requiere motivo, clave de comando y revisiones esperadas del lote y del recorrido.
 - `GET /api/movements/{movement}` muestra el estado vigente; `PATCH` corrige sus campos o cancela el movimiento con `status: "cancelled"`. Las correcciones reconstruyen los descendientes afectados de forma transaccional. Cancelar un registro erróneo no representa un traslado físico.
 - Los historiales de lotes y movimientos incluyen el registro original y sus correcciones. Las porciones se modifican mediante movimientos, conservando su genealogía.
 - `GET /api/incidents/{incident}/actions?view=current` muestra una actuación por identidad; sin ese filtro conserva el historial completo. `action_id` permite consultar las revisiones de una actuación concreta.
+- Las desviaciones que reaparecen después de una rectificación enlazan con la evidencia anterior. Una incidencia cerrada conserva su gestión y expone `new_evidence_since_closure` cuando cambian los hechos evaluados después del cierre; su detalle permite revisar la evidencia nueva.
 - Los formularios conservan el borrador y sus revisiones ante un conflicto. Cargar el estado actual exige descartar explícitamente el borrador; una respuesta de validación no renueva silenciosamente sus precondiciones.
 
-El diseño utiliza la base publicada en [vercel.com/design.md](https://vercel.com/design.md), conservada sin cambios en `public/assets/vercel-brand.css`. Los cambios de UI se verifican primero en local; su despliegue requiere autorización posterior.
+### Datos incompletos y registro histórico
+
+**Registros pendientes → Guardar datos de un lote** conserva lo conocido sin crear ocupación. Código, piezas, fecha inicial y primer destino pueden quedar vacíos. La publicación exige esos datos y confirmación de toda la distribución actual. El registro publicado conserva su declaración original; las correcciones posteriores se hacen en el lote, su admisión, sus movimientos o su conocimiento histórico.
+
+- `POST /api/lot-registrations` y `PATCH /api/lot-registrations/{registration}`: `command_id`, `expected_revision` (0 al crear), `reason` y `document`.
+- `document`: `code`, `quantity`, `received_on`, `destination_id`, `current_confirmed`, `movements`, `gaps` y `pending`. Los campos desconocidos son `null` u omitidos. Las listas vacías no confirman por sí solas la ubicación actual.
+- Cada hecho en `movements` incluye `input`, `quantity`, `destination_id`, `occurred_on` y `position_confirmation` (false por defecto). `intake` identifica la salida de 102; `1:moved` y `1:remainder` identifican las ramas del primer hecho, y así sucesivamente. Las cantidades siguen siendo piezas enteras, con un máximo de 999 hechos posteriores a la transición inicial.
+- Una confirmación de presencia acredita la ubicación desde su fecha de observación, no la fecha física de traslado. Requiere un tramo desconocido que termine ese día. `fact_basis` diferencia esta declaración de un traslado con fecha conocida en movimientos, porciones, recorrido y trazabilidad.
+- `gaps` contiene intervalos `{from,to}` de días de Madrid, con final excluido. Son lagunas del lote completo, no de una porción aislada; no se solapan entre sí ni con la estancia inicial obligatoria en 102. El evaluador las clasifica como `unknown_route`, distinto de `no_plan` y de falta de lecturas durante una estancia evaluable. La ausencia de lecturas mantiene la política de ocho horas continuas del plan.
+- `POST /api/lot-registrations/{registration}/publication`: `command_id`, `expected_revision` y `reason`; publica el recorrido y su distribución final en una única transacción. Un error conserva el borrador y revierte toda la publicación.
+- `GET /api/lot-registrations`, `GET /api/lot-registrations/{registration}` y `GET /api/lot-registrations/{registration}/revisions`: consulta e historial atribuido, con paginación `before` y `limit` en las listas.
+- `GET` y `PATCH /api/lots/{lot}/history-knowledge`: consulta o reemplaza la lista completa de lagunas; la escritura requiere `command_id`, `expected_revision`, `reason` y `gaps`. Quitar una laguna afirma que el recorrido declarado ya está verificado: deben corregirse antes los movimientos que lo aclaren.
+
+La reconstrucción histórica no crea consignas aplicadas ni actuaciones físicas pasadas. El control actual se publica desde la distribución confirmada y la evaluación histórica utiliza únicamente planes y lecturas efectivos.
+
+El diseño utiliza la base publicada en [vercel.com/design.md](https://vercel.com/design.md), conservada sin cambios en `public/assets/vercel-brand.css`. Los cambios de UI se verifican primero en local y se despliegan con autorización del usuario.

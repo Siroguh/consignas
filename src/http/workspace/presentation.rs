@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub fn navigation() -> Value {
     json!([
         {"label":"Lotes","href":"/workspace/lots"}, {"label":"Cámaras","href":"/workspace/chambers"},
+        {"label":"Registros pendientes","href":"/workspace/lot-registrations"},
         {"label":"Planes","href":"/workspace/plans"}, {"label":"Incidencias","href":"/workspace/incidents"},
         {"label":"Sensores","href":"/workspace/sensors"}, {"label":"Captura","href":"/workspace/sources"}
     ])
@@ -146,6 +147,12 @@ fn remove_intake_links(value: &mut Value, blocked: &BTreeSet<String>) {
 
 pub fn available_link(link: &Value, data: &Value, path: &str) -> bool {
     let href = link["href"].as_str().unwrap_or("");
+    if path.starts_with("/lot-registrations/")
+        && data["status"] == "published"
+        && (href == format!("/workspace{path}/edit") || href == format!("/workspace{path}/publication/new"))
+    {
+        return false;
+    }
     if href.ends_with("/intake/edit") {
         return data["intake"].is_object() || path.ends_with("/intake") && data["data"].is_object();
     }
@@ -196,6 +203,26 @@ pub fn label(key: &str) -> String {
         "reason" => "Motivo",
         "revision" => "Revisión",
         "lot_id" => "Lote",
+        "registration_id" => "Registro de datos",
+        "gaps" => "Tramos desconocidos",
+        "pending" => "Información pendiente",
+        "current_confirmed" => "Distribución actual confirmada",
+        "fact_basis" => "Naturaleza del hecho",
+        "new_evidence_since_closure" => "Evidencia nueva desde el cierre",
+        "content" => "Datos conocidos",
+        "movement_id" => "Movimiento",
+        "expected_revision" => "Revisión examinada",
+        "input" => "Procedencia",
+        "input_portion_id" | "portion_id" => "Porción",
+        "branch" => "Rama",
+        "outputs" => "Porciones resultantes",
+        "command_id" => "Operación",
+        "history_knowledge" => "Conocimiento del recorrido histórico",
+        "from" => "Desde (incluido)",
+        "to" => "Hasta (excluido)",
+        "before" => "Antes",
+        "after" => "Después",
+        "position_confirmation" => "Confirmación de presencia",
         "chamber_id" => "Cámara",
         "sensor_id" => "Sensor",
         "source_id" => "Fuente",
@@ -265,6 +292,15 @@ fn text(value: &Value) -> String {
             "following" => "En seguimiento",
             "closed" => "Cerrada",
             "pending" => "Pendiente",
+            "position_confirmation" => "Presencia confirmada; fecha física del traslado desconocida",
+            "declared_movement" => "Traslado declarado",
+            "unknown_route" => "Recorrido desconocido; evaluación pendiente",
+            "corrected" => "Vigente",
+            "cancelled" => "Cancelado",
+            "moved" => "Trasladada",
+            "remainder" => "Remanente",
+            "restored" => "Restituida",
+            "published" => "Publicado",
             "transferred" => "Trasladado",
             "completed" => "Completado",
             "terminal" => "Destino final",
@@ -284,6 +320,7 @@ fn href(key: &str, value: &Value, path: &str) -> Option<String> {
     let id = value.as_i64()?;
     let resource = match key {
         "lot_id" => "lots",
+        "registration_id" => "lot-registrations",
         "chamber_id" | "destination_id" => "chambers",
         "sensor_id" => "sensors",
         "plan_id" => "plans",
@@ -346,6 +383,17 @@ pub fn summary(value: &Value) -> Option<String> {
     Some(format!("Registros {}–{} de {total}", value["from"], value["to"]))
 }
 
+pub fn description(value: &Value) -> Option<String> {
+    let gaps = value["history_knowledge"]["gaps"].as_array()?;
+    if gaps.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} tramos del recorrido siguen pendientes. La distribución actual está registrada, pero esos periodos históricos no se atribuyen a ninguna cámara ni se evalúan como falta de lecturas. Consulta Conocimiento del recorrido histórico para ver sus fechas.",
+        gaps.len()
+    ))
+}
+
 pub fn plan_view(data: &Value, path: &str, historical: bool) -> Value {
     let plan = if data.get("plan").is_some() {
         &data["plan"]
@@ -395,7 +443,7 @@ pub fn plan_view(data: &Value, path: &str, historical: bool) -> Value {
             } else if !plan["archived_at"].is_null() {
                 "Plan archivado: consulta del historial."
             } else if version["editable"] == true {
-                "Todavía sin uso: puedes corregirla directamente."
+                "Los cambios se publican en una nueva versión."
             } else {
                 "No admite corrección directa: al guardar cambios se creará una nueva versión."
             }
@@ -514,6 +562,9 @@ pub fn links(op: &Operation, params: &BTreeMap<String, String>) -> Vec<Value> {
 pub fn destination(op: &Operation, path: &str, data: &Value) -> String {
     if let Some(id) = data["lot_id"].as_i64() {
         return format!("/workspace/lots/{id}");
+    }
+    if let Some(id) = data["registration_id"].as_i64() {
+        return format!("/workspace/lot-registrations/{id}");
     }
     if let Some(id) = data["incident_id"].as_i64() {
         return format!("/workspace/incidents/{id}");

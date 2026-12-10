@@ -35,7 +35,7 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, lot: Lot) -> la
     Ok(Json(
         json!({"data": lot, "unfinished_quantity": remaining, "finished": remaining == "0",
             "route_revision": movement_replay::route_revision(lot.id).await?,
-            "intake": lot_intakes::snapshot(lot.id).await?}),
+            "intake": lot_intakes::snapshot(lot.id).await?,"history_knowledge":crate::actions::lot_history::show(lot.id).await?}),
     ))
 }
 

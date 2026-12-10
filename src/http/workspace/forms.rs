@@ -319,6 +319,20 @@ pub fn schema(name: &str) -> Vec<Field> {
             field("name", "Nombre", "text"),
             reason(),
         ],
+        "history_knowledge" => vec![command(),revision(),reason(),history_gaps()],
+        "registration_publication"=>vec![command(),revision(),reason()],
+        "registration"=>vec![command(),revision(),reason(),group("document","Datos conocidos","object",vec![
+            field("code","Código del lote","text").optional(),field("quantity","Piezas de entrada","decimal").optional(),
+            field("received_on","Entrada en 102","date").optional(),field("destination_id","Primer destino después de 102","lookup").optional(),
+            choice("current_confirmed","¿El recorrido y las confirmaciones describen todas las piezas que quedan hoy?",&[("false","Pendiente de confirmar"),("true","Sí, distribución actual confirmada")]).value("false"),
+            group("movements","Hechos posteriores a la estancia inicial","list",vec![
+                field("input","Porción de origen","text").optional().value("intake").help("intake: salida inicial de 102. Para usar la salida de una fila anterior: 1:moved (trasladada) o 1:remainder (remanente), cambiando 1 por el número de fila."),
+                field("quantity","Piezas","decimal").optional(),field("destination_id","Destino o ubicación confirmada","lookup").optional(),
+                field("occurred_on","Fecha del movimiento o de confirmación de presencia","date").optional(),
+                choice("position_confirmation","Tipo de hecho",&[("false","Traslado realizado con fecha conocida"),("true","Presencia confirmada; traslado desconocido")]).value("false"),
+            ]).optional().help("Solo hechos conocidos. Una confirmación de presencia no acredita cuándo se trasladaron las piezas. Declara el tramo histórico desconocido hasta esa fecha."),
+            history_gaps(),field("pending","Información pendiente de completar","textarea").optional(),
+        ])],
         "lot" => {
             let mut fields = vec![
                 command(),
@@ -337,6 +351,7 @@ pub fn schema(name: &str) -> Vec<Field> {
             ];
             fields.extend(intake("received_on"));
             fields.push(reason());
+            fields.extend(schema("movement_revision").into_iter().filter(|field|field.name=="descendants"));
             fields
         }
         "movement" => vec![
@@ -597,6 +612,12 @@ pub fn schema(name: &str) -> Vec<Field> {
     }
 }
 
+fn history_gaps() -> Field {
+    group("gaps","Tramos históricos sin ubicación conocida","list",vec![
+        field("from","Desde (incluido)","date"),field("to","Hasta (excluido)","date"),
+    ]).optional().help("Estos intervalos afectan al lote completo: no se atribuyen lecturas a ninguna cámara en ellos. No incluyen los 15 días obligatorios en 102. El final debe ser conocido y no posterior a hoy.")
+}
+
 pub async fn fields(op: &Operation, params: &BTreeMap<String, String>) -> laravel::Result<Vec<Field>> {
     Ok(form(op, params).await?.fields)
 }
@@ -664,10 +685,15 @@ pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
         field.options = db::query!("SELECT jsonb_build_object('value',id::text,'label',code || ' · ' || name) FROM chambers WHERE kind='chamber' AND archived_at IS NULL AND code <> 'villarroya-01-01-102' ORDER BY code,id")
             .select_as().await?;
     }
-    let blocked = op.schema == "version_edit" && defaults["editable"] == false
+    let blocked = defaults["published"] == true
+        || op.schema == "version_edit" && defaults["editable"] == false
         || defaults["initial_stay_pending"] == true
         || defaults["managed_transition"] == true;
-    let submit_label = if matches!(op.schema, "plan_edit" | "version_edit" | "version") {
+    let submit_label = if op.schema == "registration" {
+        Some("Guardar datos conocidos".into())
+    } else if op.schema == "registration_publication" {
+        Some("Publicar recorrido y actualizar ocupación".into())
+    } else if matches!(op.schema, "plan_edit" | "version_edit" | "version") {
         let revision = defaults["expected_revision"].as_i64().unwrap_or(0);
         Some(
             if op.schema == "version_edit" || op.schema == "plan_edit" && defaults["editable"] == true {
@@ -691,6 +717,8 @@ pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
         Some("Corrige el código del lote. Para cambiar la fecha de entrada o la cámara siguiente, abre «Corregir entrada y destino inicial» en la ficha del lote.".into())
     } else if blocked {
         Some("Esta versión ya no admite corrección directa. Tu borrador puede conservarse para consultarlo, pero no se puede guardar en esta versión. Abre el plan actual para publicar los cambios en una nueva versión.".into())
+    } else if matches!(op.schema, "registration" | "registration_publication") {
+        None
     } else {
         submit_label.as_ref().map(|label| format!("{label}. Los cambios se aplican al guardar, conservando la antigüedad de los lotes y el historial anterior."))
     };

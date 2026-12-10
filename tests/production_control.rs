@@ -1114,6 +1114,10 @@ async fn partial_ancestor_edits_replay_descendants_atomically_and_preserve_prove
     assert_eq!(route(&app, &s, &lot).await, before);
     app.assert_database_count("movement_revisions", 0).await;
     input["descendants"] = json!([descendant(&child, Some(s.terminal), Some("2"), Value::Null)]);
+    let preview = app.patch(&path).token(&s.token).json(input.clone()).await;
+    preview.assert_ok().assert_json_path("review_required", true);
+    assert_eq!(route(&app, &s, &lot).await, before);
+    input["reviewed_changes"] = preview.json()["changes"].clone();
     let edited = app.patch(&path).token(&s.token).json(input).await;
     edited.assert_ok().assert_json_count_at("replayed_movements", 2);
     let receipt = edited.json();
@@ -1750,6 +1754,7 @@ async fn replay_checks_descendant_dates_and_route_reads_require_authentication(
     assert_eq!(route(&app, &s, &lot).await, before);
     body["descendants"] = json!([descendant(&second, Some(s.terminal), Some("4"), Value::Null)]);
     body["descendants"][0]["definition"]["occurred_on"] = json!("2026-12-05");
+    review_post(&app, &s, &path, &mut body).await;
     app.post(&path).token(&s.token).json(body).await.assert_ok();
     let updated = route(&app, &s, &lot).await;
     assert_eq!(updated["movements"][0]["occurred_on"], "2026-12-04");
@@ -1808,6 +1813,12 @@ fn descendant(moved: &Value, destination: Option<i64>, quantity: Option<&str>, i
             "destination_id":destination,"quantity":quantity,"occurred_on":"2026-12-08"}})
 }
 
+async fn review_post(app: &Application, s: &Setup, path: &str, body: &mut Value) {
+    let preview = app.post(path).token(&s.token).json(body.clone()).await;
+    preview.assert_ok().assert_json_path("review_required", true);
+    body["reviewed_changes"] = preview.json()["changes"].clone();
+}
+
 #[laravel::test]
 async fn correcting_an_ancestor_replays_both_branches_and_preserves_original_receipts(
     app: Application,
@@ -1820,6 +1831,7 @@ async fn correcting_an_ancestor_replays_both_branches_and_preserves_original_rec
     let mut body = correction(0, Some(s.other), Some("7"));
     body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
     let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    review_post(&app, &s, &path, &mut body).await;
     let response = app.post(&path).token(&s.token).json(body.clone()).await;
     response.assert_ok();
     let result = response.json();
@@ -1880,6 +1892,7 @@ async fn descendant_quantity_conflicts_roll_back_every_effect_and_allow_an_expli
     assert_eq!(route(&app, &s, &lot).await, before);
     app.assert_database_count("movement_revisions", 0).await;
     body["descendants"] = json!([descendant(&second, Some(s.terminal), Some("2"), Value::Null)]);
+    review_post(&app, &s, &path, &mut body).await;
     app.post(&path).token(&s.token).json(body).await.assert_ok();
     app.get(format!("/api/lots/{}", lot["lot_id"]))
         .token(&s.token)
@@ -1920,6 +1933,7 @@ async fn cancelling_a_split_can_explicitly_reconnect_descendants_without_merging
             json!({"movement_id":second["operation_id"],"branch":"remainder"})
         )
     ]);
+    review_post(&app, &s, &path, &mut body).await;
     let response = app.post(&path).token(&s.token).json(body).await;
     response.assert_ok();
     assert_eq!(current(&app, &s, s.other).await["state"]["mode"], "empty");
@@ -2021,6 +2035,7 @@ async fn rebuilt_descendants_can_be_corrected_and_moved_again_using_their_curren
     let mut body = correction(0, Some(s.other), Some("7"));
     body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
     let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    review_post(&app, &s, &path, &mut body).await;
     app.post(&path).token(&s.token).json(body).await.assert_ok();
     let response = app
         .post(format!("/api/movements/{}/revisions", second["operation_id"]))
@@ -2032,6 +2047,7 @@ async fn rebuilt_descendants_can_be_corrected_and_moved_again_using_their_curren
     move_to(&app, &s, &remaining, s.chamber, "1").await;
     let mut body = correction(1, Some(s.other), Some("8"));
     body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
+    review_post(&app, &s, &path, &mut body).await;
     app.post(&path).token(&s.token).json(body).await.assert_ok();
     app.get(format!("/api/lots/{}", lot["lot_id"]))
         .token(&s.token)

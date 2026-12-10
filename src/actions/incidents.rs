@@ -258,6 +258,9 @@ pub async fn append(id: i64, actor: i64, command: Option<i64>, snapshot: &Snapsh
 pub async fn show(id: i64) -> laravel::Result<Value> {
     let data = db::query!("SELECT to_jsonb(i) || (to_jsonb(r)-'id'-'actor_id'-'recorded_at') || jsonb_build_object(
         'revision_id',r.id,'category_name',c.name,'updated_at',r.recorded_at,'updated_by',r.actor_id,
+        'new_evidence_since_closure',r.status='closed' AND EXISTS(SELECT 1 FROM incident_revisions managed
+            WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
+            AND (managed.deviation_run_id IS DISTINCT FROM r.deviation_run_id OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)),
         'deviation',(SELECT to_jsonb(d) FROM deviation_results d WHERE d.run_id = r.deviation_run_id AND d.position = r.deviation_result_position),
         'recalculation_links',COALESCE((SELECT jsonb_agg(to_jsonb(link) ORDER BY link.run_id,link.previous_incident_id,link.next_incident_id)
             FROM deviation_incident_links link WHERE link.previous_incident_id = i.id OR link.next_incident_id = i.id),'[]'::jsonb),
@@ -275,6 +278,9 @@ pub async fn list(lot: Option<i64>, before: Option<i64>, limit: u32) -> laravel:
     let take = i64::from(limit) + 1;
     let mut data = db::query!("SELECT jsonb_build_object('id',i.id,'category',i.category,'category_name',c.name,'origin',i.origin,
         'title',r.title,'description',r.description,'occurred_on',r.occurred_on,'status',r.status,'fact_status',r.fact_status,'revision',r.revision,
+        'new_evidence_since_closure',r.status='closed' AND EXISTS(SELECT 1 FROM incident_revisions managed
+            WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
+            AND (managed.deviation_run_id IS DISTINCT FROM r.deviation_run_id OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)),
         'lots',(SELECT jsonb_agg(jsonb_build_object('id',l.id,'code',l.code) ORDER BY l.id) FROM incident_lots t JOIN effective_lots l ON l.id = t.lot_id WHERE t.revision_id = r.id))
         FROM incidents i JOIN incident_categories c ON c.code = i.category
         JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true

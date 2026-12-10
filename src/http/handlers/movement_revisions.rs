@@ -29,6 +29,7 @@ pub struct StoreRevision {
     #[serde(default)]
     #[validate(max_items(999))]
     descendants: Vec<Descendant>,
+    reviewed_changes: Option<Value>,
 }
 
 pub async fn store(
@@ -50,6 +51,7 @@ pub async fn store(
             reason: input.reason,
             reference_choices: input.reference_choices,
             descendants: input.descendants,
+            reviewed_changes: input.reviewed_changes,
         },
     )
     .await

@@ -29,7 +29,7 @@
 - Cada cámara tiene su propio plan independiente. Copiar otro plan copia sus valores una sola vez; los cambios posteriores no se propagan entre cámaras.
 - Publicar una versión de un plan de cámara la aplica automáticamente desde ese instante, también a los lotes que ya estaban dentro. La antigüedad del lote selecciona el paso y nunca se reinicia al cambiar de versión o cámara.
 - Los registros anteriores conservan la versión aplicada entonces. Los cambios de versión dividen las evaluaciones en el instante exacto de publicación, incluso dentro de un mismo día.
-- Una versión sin uso puede corregirse directamente. Cuando ya intervino en producción o evaluación, su contenido queda protegido: «Modificar y aplicar plan» crea y aplica una nueva versión. Cada edición registra autor, motivo y contenido anterior, y comprueba la revisión esperada.
+- Toda versión publicada conserva su contenido, aunque todavía no existan lotes registrados. «Modificar y aplicar plan» crea y aplica una nueva versión desde el instante exacto de publicación, sin alterar condiciones anteriores que puedan necesitar las altas tardías. Cada cambio registra autor, motivo y contenido anterior, y comprueba la revisión esperada.
 - La interfaz no requiere administrar calendarios. Las revisiones de asignación anteriores se conservan como evidencia interna; la API antigua de calendarios rechaza cambios en cámaras que ya tienen un plan propio.
 
 ## Piezas, división y movimientos
@@ -48,8 +48,18 @@
 - Para relacionar los días con las mediciones se usa la frontera de medianoche de Europe/Madrid. Una porción creada y consumida el mismo día no aporta horas de estancia entre esas operaciones.
 - La hora de registro y su autor son datos de auditoría, no la hora física del traslado.
 - La corrección de un movimiento conserva sus originales y reconstruye coherentemente los movimientos posteriores, sin perder cantidades ni procedencias. No se infieren uniones de ramas ni se usa FIFO para inventar procedencias.
+- Cuando una corrección cambia hechos de movimientos posteriores, se muestran los cambios propuestos y se exige su revisión y confirmación expresa antes de publicarlos. La confirmación corresponde al recorrido y a las revisiones examinadas; si cambian, se debe revisar de nuevo. La coherencia matemática no sustituye la confirmación de los hechos.
 - Corregir el código publica otra ficha atribuida, conservando la recepción. En lotes con admisión obligatoria, la fecha de origen se corrige mediante la admisión para mantener las fechas vinculadas. Los lotes anteriores conservan la corrección histórica de origen, que no puede ser posterior a la recepción.
 - La fecha de origen corregida rige la edad de todas las porciones, también al reevaluar estancias de lotes finalizados.
+
+### Información parcial y altas tardías
+
+- Se permite guardar la información conocida aunque el registro o el recorrido estén incompletos. Los datos desconocidos quedan vacíos o pendientes, identificados como tales; no se exige inventarlos para conservar el resto.
+- Guardar información parcial no equivale a afirmar una recepción, un traslado o una estancia completos. Las operaciones productivas requieren sus datos obligatorios y conservan la regla de entrada en 102, los 15 días naturales y la conservación de piezas.
+- Se distinguen el primer destino, la última ubicación conocida, la ocupación actual confirmada y la completitud del recorrido. La ausencia de movimientos aportados no confirma por sí sola la permanencia continua en la última cámara conocida.
+- Una ubicación actual confirmada puede coexistir con lagunas históricas. El control actual se basa en ocupación confirmada; un dato pendiente no se convierte en una ocupación supuesta. La distribución puede incluir varias cámaras y piezas finalizadas.
+- Una laguna de recorrido no es una cantidad cero, una finalización ni una estancia en una cámara inventada. No se atribuyen lecturas ni desviaciones de una cámara a un tramo cuya presencia allí no se conoce. La ausencia de lecturas durante una estancia conocida mantiene su tratamiento específico.
+- Al completar información o corregirla se conservan la declaración anterior, su autor y la fecha real de registro, además de las fechas efectivas de los hechos. Completar la historia no autoriza a inventar consignas registradas ni actuaciones físicas pasadas.
 
 ## Consignas manuales
 

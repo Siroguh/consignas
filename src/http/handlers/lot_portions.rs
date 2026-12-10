@@ -24,9 +24,13 @@ pub async fn index(
     let mut data = db::query!(
         "SELECT jsonb_build_object('id', p.id, 'lot_id', p.lot_id, 'chamber_id', p.chamber_id,
         'quantity', p.quantity::text, 'unit', l.unit, 'parent_id', p.parent_id, 'command_id', p.command_id,
-        'occurred_on', cmd.occurred_on, 'consumed_by', x.command_id, 'finished', c.kind = 'terminal')
+        'occurred_on', COALESCE(e.starts_on,cmd.occurred_on), 'consumed_by', x.command_id, 'finished', c.kind = 'terminal',
+        'fact_basis',CASE WHEN origin.payload->>'operation'='position_confirmation' THEN 'position_confirmation' ELSE 'declared_movement' END)
         FROM lot_portions p JOIN lots l ON l.id = p.lot_id JOIN chambers c ON c.id = p.chamber_id
         JOIN production_commands cmd ON cmd.id = p.command_id LEFT JOIN portion_consumptions x ON x.portion_id = p.id
+        LEFT JOIN effective_portions e ON e.id=p.id
+        LEFT JOIN movement_revisions r ON r.command_id=p.command_id
+        LEFT JOIN production_commands origin ON origin.id=COALESCE(r.movement_id,p.command_id)
         WHERE p.lot_id = {lot.id} AND ({filters.include_consumed} OR x.portion_id IS NULL)
             AND ({filters.after}::bigint IS NULL OR p.id > {filters.after}) ORDER BY p.id LIMIT {take}"
     )

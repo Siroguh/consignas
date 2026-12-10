@@ -24,6 +24,8 @@ pub struct Correction {
     pub reference_choices: Vec<ReferenceChoice>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub descendants: Vec<Descendant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewed_changes: Option<Value>,
 }
 
 pub struct Patch {
@@ -37,6 +39,7 @@ pub struct Patch {
     pub reason: String,
     pub reference_choices: Vec<ReferenceChoice>,
     pub descendants: Vec<Descendant>,
+    pub reviewed_changes: Option<Value>,
 }
 
 #[laravel::input]
@@ -116,6 +119,9 @@ pub async fn patch(movement: i64, actor: i64, input: Patch) -> laravel::Result<V
     let mut fields = json!({"command_id":input.command_id,"expected_revision":input.expected_revision,
         "expected_route_revision":input.expected_route_revision,"reason":input.reason,
         "reference_choices":input.reference_choices,"descendants":input.descendants});
+    if let Some(reviewed) = &input.reviewed_changes {
+        fields["reviewed_changes"] = reviewed.clone();
+    }
     if let Some(status) = input.status.present() {
         fields["status"] = json!(status);
     }
@@ -160,6 +166,7 @@ pub async fn patch(movement: i64, actor: i64, input: Patch) -> laravel::Result<V
             reason: input.reason,
             reference_choices: input.reference_choices,
             descendants: input.descendants,
+            reviewed_changes: input.reviewed_changes,
         };
         apply(lot, movement, actor, &correction, &payload, false).await
     }).await
@@ -226,6 +233,18 @@ async fn apply(
     } else {
         replay::prepare(lot, movement, input).await?
     };
+    if !automatic && plan.steps.len() > 1 {
+        let changes = replay::changes(&plan);
+        match &input.reviewed_changes {
+            None => {
+                return Ok(
+                    json!({"review_required":true,"changes":changes,"input":payload["input"],"route_revision":replay::route_revision(lot).await?}),
+                );
+            }
+            Some(reviewed) if reviewed == &changes => {}
+            _ => return Err(laravel::abort(409)),
+        }
+    }
     if !automatic {
         let managed = db::query!("SELECT command_id FROM lot_intake_transfers WHERE lot_id = {lot}")
             .scalar::<i64>()
@@ -243,8 +262,11 @@ async fn apply(
     let today = commands::today()?;
     for chamber in &plan.chambers {
         control::lock(*chamber).await?;
-        control::sync(*chamber, today, actor, "synchronized", None).await?;
+        if !automatic {
+            control::sync(*chamber, today, actor, "synchronized", None).await?;
+        }
     }
+    let archived_before = archived_stock(lot).await?;
     let root = commands::begin(
         input.command_id,
         actor,
@@ -303,6 +325,13 @@ async fn apply(
         receipts.push(receipt);
     }
     db::query!("SELECT validate_lot_route({lot})").statement().await?;
+    if archived_stock(lot)
+        .await?
+        .iter()
+        .any(|(chamber, quantity)| archived_before.get(chamber).is_none_or(|old| quantity > old))
+    {
+        invalid!(destination_id => "Restore the archived chamber before restoring current stock into it.");
+    }
     let mut setpoints = Vec::new();
     for chamber in &plan.chambers {
         if automatic {
@@ -326,4 +355,11 @@ async fn apply(
     receipt["replayed_movements"] = json!(receipts);
     receipt["route_revision"] = json!(replay::route_revision(lot).await?);
     commands::seal(root, receipt).await
+}
+
+async fn archived_stock(lot: i64) -> laravel::Result<BTreeMap<i64, laravel::numeric::Decimal>> {
+    let rows=db::query!("SELECT p.chamber_id,sum(p.quantity) AS quantity FROM lot_portions p JOIN chambers c ON c.id=p.chamber_id
+        WHERE p.lot_id={lot} AND c.archived_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id=p.id)
+        GROUP BY p.chamber_id").select_as::<(i64,laravel::numeric::Decimal)>().await?;
+    Ok(rows.into_iter().collect())
 }

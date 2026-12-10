@@ -5,6 +5,7 @@ use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::time::civil::Date;
 use laravel::validation::invalid;
+use serde_json::{Value, json};
 
 use super::movement_revisions::{Correction, Definition, PortionReference};
 
@@ -66,14 +67,40 @@ pub async fn route_revision(lot: i64) -> laravel::Result<i64> {
 }
 
 pub async fn prepare(lot: i64, movement: i64, correction: &Correction) -> laravel::Result<Replay> {
-    prepare_route(lot, movement, correction, false).await
+    prepare_route(lot, movement, correction, false, None).await
 }
 
 pub(crate) async fn prepare_managed(lot: i64, movement: i64, correction: &Correction) -> laravel::Result<Replay> {
-    prepare_route(lot, movement, correction, true).await
+    prepare_route(lot, movement, correction, true, None).await
 }
 
-async fn prepare_route(lot: i64, movement: i64, correction: &Correction, automatic: bool) -> laravel::Result<Replay> {
+pub(crate) async fn prepare_intake(
+    lot: i64,
+    movement: i64,
+    correction: &Correction,
+    origin: Date,
+) -> laravel::Result<Replay> {
+    prepare_route(lot, movement, correction, true, Some(origin)).await
+}
+
+pub fn changes(plan: &Replay) -> Value {
+    json!(plan.steps.iter().map(|step| json!({
+        "movement_id":step.previous.movement_id,"expected_revision":step.previous.revision,
+        "before":{"status":step.previous.status,"destination_id":step.previous.destination_id,
+            "quantity":step.previous.quantity,"occurred_on":step.previous.occurred_on,"input_portion_id":step.previous.input_portion_id},
+        "after":step.definition,
+        "input":match &step.input {Input::Existing(p)=>json!({"portion_id":p.id,"chamber_id":p.chamber_id,"starts_on":p.starts_on}),Input::Rebuilt(r)=>json!(r)},
+        "outputs":step.outputs.iter().map(|p|json!({"branch":p.branch,"chamber_id":p.chamber_id,"quantity":p.quantity.to_string(),"starts_on":p.starts_on})).collect::<Vec<_>>()
+    })).collect::<Vec<_>>())
+}
+
+async fn prepare_route(
+    lot: i64,
+    movement: i64,
+    correction: &Correction,
+    automatic: bool,
+    origin: Option<Date>,
+) -> laravel::Result<Replay> {
     let route = db::query!("SELECT movement_id,input_portion_id,command_id,revision_id,revision,status,
         destination_id,quantity::text AS quantity,occurred_on FROM effective_movements WHERE lot_id = {lot} ORDER BY movement_id LIMIT 1001")
         .select_as::<Movement>().await?;
@@ -161,7 +188,11 @@ async fn prepare_route(lot: i64, movement: i64, correction: &Correction, automat
             super::production::destination(destination, true).await?;
         }
         let input = if node.movement_id == movement {
-            Input::Existing(old_input.clone())
+            let mut input = old_input.clone();
+            if let Some(origin) = origin {
+                input.starts_on = origin;
+            }
+            Input::Existing(input)
         } else if let Some(reference) = overrides.get(&node.movement_id).and_then(|entry| entry.input.as_ref()) {
             if !affected.contains(&reference.movement_id) || reference.movement_id == node.movement_id {
                 invalid!(descendants => "An input must name another movement in the affected route.");

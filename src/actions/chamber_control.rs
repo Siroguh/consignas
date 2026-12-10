@@ -48,7 +48,14 @@ pub async fn current(chamber: i64) -> laravel::Result<Value> {
 }
 
 pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Option<i64>) -> laravel::Result<Value> {
+    Box::pin(synchronize(chamber, on, actor, cause, command)).await
+}
+
+async fn synchronize(chamber: i64, on: Date, actor: i64, cause: &str, command: Option<i64>) -> laravel::Result<Value> {
     let control = load(chamber).await?;
+    if deferred().await? {
+        return Ok(json!({"chamber_id":chamber,"deferred":true}));
+    }
     let assignment = chamber_plans::resolve_at(chamber, None, chamber_plans::instant(on)?).await?;
     let reference = if let Some(lot) = control.reference_lot_id {
         db::query!("SELECT created_on,revision_id FROM effective_lots WHERE id = {lot}")
@@ -88,14 +95,31 @@ pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Opti
     } else {
         "automatic"
     };
-    let state = json!({"mode": mode, "reference_lot_id": control.reference_lot_id, "reference_created_on": origin,
+    let occupants = db::query!(
+        "SELECT p.lot_id,l.created_on,l.revision_id,sum(p.quantity)::text AS quantity,
+        jsonb_agg(p.id ORDER BY p.id) AS portion_ids FROM lot_portions p JOIN effective_lots l ON l.id=p.lot_id
+        WHERE p.chamber_id={chamber} AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id=p.id)
+        GROUP BY p.lot_id,l.created_on,l.revision_id ORDER BY p.lot_id"
+    )
+    .select_as::<Occupant>()
+    .await?;
+    let mut participants = Vec::new();
+    for occupant in occupants {
+        let step = match assignment.plan_version_id {
+            Some(version) => Some(plan_stages::apply(version, occupant.created_on, on).await?.definition["id"].clone()),
+            None => None,
+        };
+        participants.push(json!({"lot_id":occupant.lot_id,"revision_id":occupant.revision_id,
+            "quantity":occupant.quantity,"portion_ids":occupant.portion_ids,"step_id":step}));
+    }
+    let state = json!({"mode": mode, "participants":participants,"reference_lot_id": control.reference_lot_id, "reference_created_on": origin,
         "reference_lot_revision_id": reference.as_ref().and_then(|lot| lot.revision_id),
         "plan_revision_id": assignment.revision_id, "plan_version_id": assignment.plan_version_id,
         "step_id": stage.as_ref().map(|s| &s.definition["id"]), "nominal": nominal, "applied": applied,
         "active_manual_id": active, "next_stage_on": stage.as_ref().and_then(|s| s.next_stage_on)});
     let mut revision = control.revision;
     let has_production = control.snapshot.is_some() || control.reference_lot_id.is_some();
-    if (has_production && control.snapshot.as_ref() != Some(&state)) || command.is_some() {
+    if has_production && control.snapshot.as_ref() != Some(&state) {
         revision += 1;
         let now = laravel::now();
         db::query!(
@@ -122,6 +146,15 @@ pub async fn sync(chamber: i64, on: Date, actor: i64, cause: &str, command: Opti
         super::setpoint_incidents::sync(chamber, history, on, actor, command, &state).await?;
     }
     Ok(json!({"chamber_id": chamber, "revision": revision, "on": on, "state": state}))
+}
+
+pub(crate) async fn deferred() -> laravel::Result<bool> {
+    Ok(
+        db::query!("SELECT COALESCE(current_setting('consignas.defer_control',true),'off')='on'")
+            .scalar::<bool>()
+            .await?
+            .unwrap_or(false),
+    )
 }
 
 async fn due(
@@ -215,4 +248,14 @@ struct ManualTiming {
 struct LotOrigin {
     created_on: Date,
     revision_id: Option<i64>,
+}
+
+#[derive(db::FromRow)]
+struct Occupant {
+    lot_id: i64,
+    created_on: Date,
+    revision_id: Option<i64>,
+    quantity: String,
+    #[db(json)]
+    portion_ids: Vec<i64>,
 }

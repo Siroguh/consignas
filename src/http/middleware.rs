@@ -112,6 +112,16 @@ pub async fn present_resource(
         .map_err(|_| laravel::abort(500))?
         .to_bytes();
     let data: Value = serde_json::from_slice(&bytes)?;
+    if data["review_required"] == true {
+        return Ok(inertia::render(
+            "Review",
+            props! { title => "Revisar movimientos afectados",
+            content => presentation::content(&data["changes"],&path), input => data["input"].clone(),
+            changes => data["changes"].clone(), action => format!("/workspace{path}"), method,
+            back => op.url(&params,true).or_abort(500)? },
+        )
+        .into_response());
+    }
     if method != "get" {
         inertia::flash("notice", "Operación guardada.")?;
         let destination = presentation::destination(&op, &path, &data);
@@ -125,6 +135,7 @@ pub async fn present_resource(
         return Ok(inertia::render("Resource",props! { title => view["title"].clone(), group => "Planes", description => view["description"].clone(), content => view["content"].clone(), links => view["links"].clone(), summary => view["summary"].clone(), details => view["details"].clone(), fields => Vec::<Value>::new(), action => format!("/workspace{path}"), pagination => Vec::<Value>::new() }).into_response());
     }
     let summary = presentation::summary(&data);
+    let description = presentation::description(&data);
     let mut links = presentation::links(&op, &params)
         .into_iter()
         .filter(|link| presentation::allowed_link(link, &token) && presentation::available_link(link, &data, &path))
@@ -141,5 +152,5 @@ pub async fn present_resource(
     }
     presentation::restrict_intake_links(&mut content, &mut links).await?;
     let pagination = presentation::pagination(&data, &path, &query);
-    Ok(inertia::render("Resource", props! { title => op.title, group => op.group, content, summary, links, fields, action => format!("/workspace{path}"), pagination }).into_response())
+    Ok(inertia::render("Resource", props! { title => op.title, group => op.group, content, summary, description, links, fields, action => format!("/workspace{path}"), pagination }).into_response())
 }

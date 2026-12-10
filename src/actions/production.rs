@@ -62,18 +62,27 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
 }
 
 pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel::Result<Value> {
+    move_declared(portion, actor, input, false).await
+}
+
+pub(crate) async fn move_declared(
+    portion: i64,
+    actor: i64,
+    input: &Movement,
+    position_confirmation: bool,
+) -> laravel::Result<Value> {
     let quantity = quantity(&input.quantity)?;
     if input.occurred_on.year() < 1 || input.occurred_on > commands::today()? {
         return Err(laravel::abort(422));
     }
-    let payload = json!({"actor_id": actor, "operation": "move", "portion_id": portion, "input": input});
+    let payload = json!({"actor_id": actor, "operation": if position_confirmation {"position_confirmation"}else{"move"}, "portion_id": portion, "input": input});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
         }
         let original = db::query!(
-            "SELECT p.lot_id, p.chamber_id, p.quantity, c.occurred_on FROM lot_portions p
-            JOIN production_commands c ON c.id = p.command_id WHERE p.id = {portion}"
+            "SELECT p.lot_id, p.chamber_id, p.quantity, p.starts_on AS occurred_on FROM effective_portions p
+            WHERE p.id = {portion}"
         )
         .select_one_as::<Portion>()
         .await?
@@ -83,6 +92,11 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
             .scalar::<i64>()
             .await?
             .or_abort(404)?;
+        let count = db::query!("SELECT count(*) FROM effective_movements WHERE lot_id={original.lot_id}")
+            .scalar::<i64>().await?.unwrap_or(0);
+        if count >= 1000 {
+            invalid!(portion => "A lot supports at most 1000 movements; this operation would exceed the editable route limit.");
+        }
         if db::query!("SELECT EXISTS(SELECT 1 FROM lot_intakes i LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
             LEFT JOIN effective_movements m ON m.movement_id=t.command_id
             WHERE i.lot_id={original.lot_id} AND (t.lot_id IS NULL OR m.status='cancelled'))")
@@ -107,8 +121,8 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
         chambers.sort();
         for chamber in chambers {
             control::lock(chamber).await?;
-            chronology(chamber, input.occurred_on).await?;
         }
+        let today = commands::today()?;
         let terminal = destination(input.destination_id, true).await?;
         let source_kind = db::query!("SELECT kind FROM chambers WHERE id = {original.chamber_id}")
             .scalar::<String>()
@@ -118,8 +132,8 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
             return Err(laravel::abort(409));
         }
         // Expire scheduled overrides before processing the movement's reference change.
-        control::sync(original.chamber_id, input.occurred_on, actor, "synchronized", None).await?;
-        control::sync(input.destination_id, input.occurred_on, actor, "synchronized", None).await?;
+        control::sync(original.chamber_id, today, actor, "synchronized", None).await?;
+        control::sync(input.destination_id, today, actor, "synchronized", None).await?;
         let command = commands::begin(
             input.command_id,
             actor,
@@ -141,7 +155,7 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
         };
         reselect(
             original.chamber_id,
-            input.occurred_on,
+            today,
             actor,
             command,
             input.next_reference_lot_id,
@@ -149,14 +163,14 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
         )
         .await?;
         if !terminal {
-            reselect(input.destination_id, input.occurred_on, actor, command, None, "reference_replaced").await?;
+            reselect(input.destination_id, today, actor, command, None, "reference_replaced").await?;
         }
         for chamber in chambers {
             touch(chamber, input.occurred_on).await?;
         }
         let source_state = control::sync(
             original.chamber_id,
-            input.occurred_on,
+            today,
             actor,
             "portion_departed",
             Some(command),
@@ -164,7 +178,7 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
         .await?;
         let destination_state = control::sync(
             input.destination_id,
-            input.occurred_on,
+            today,
             actor,
             "portion_arrived",
             Some(command),
@@ -173,7 +187,8 @@ pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel
         commands::seal(
             command,
             json!({"operation_id": command, "lot_id": original.lot_id, "consumed_portion_id": portion, "moved_portion_id": moved,
-            "remainder_portion_id": remainder, "source": source_state, "destination": destination_state}),
+            "remainder_portion_id": remainder, "source": source_state, "destination": destination_state,
+            "fact_basis":if position_confirmation {"position_confirmation"}else{"declared_movement"}}),
         )
         .await
     })
@@ -230,6 +245,9 @@ async fn reselect_with_policy(
     selection: ReferenceSelection,
     cause: &str,
 ) -> laravel::Result<()> {
+    if control::deferred().await? {
+        return Ok(());
+    }
     let state = control::load(chamber).await?;
     let candidates = db::query!(
         "WITH occupants AS (SELECT DISTINCT l.id, l.created_on FROM effective_lots l JOIN lot_portions p ON p.lot_id = l.id

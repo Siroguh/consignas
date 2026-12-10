@@ -146,7 +146,7 @@ async fn interleaved_backdated_intakes_and_transfers_keep_effective_dates_and_re
         ("2026-11-05", "2026-11-20"),
     ] {
         let lot = receive(&app, &s, received).await["lot_id"].as_i64().unwrap();
-        assert_eq!(lot_intakes::sync_due().await?, 1);
+        assert_eq!(lot_intakes::sync_due().await?, 0);
         assert_eq!(location(lot).await?, s.destination);
         let facts = db::query!("SELECT jsonb_build_object('received',r.occurred_on,'moved',m.occurred_on,
             'recorded',to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD'))
@@ -168,10 +168,11 @@ async fn interleaved_backdated_intakes_and_transfers_keep_effective_dates_and_re
 async fn automatic_reference_ties_do_not_block_transfers_and_choices_are_attributed(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, "2026-12-09T11:00:00Z").await?;
+    let s = setup(&app, "2026-11-06T11:00:00Z").await?;
     let first = receive(&app, &s, "2026-11-01").await["lot_id"].as_i64().unwrap();
     let second = receive(&app, &s, "2026-11-05").await["lot_id"].as_i64().unwrap();
     let third = receive(&app, &s, "2026-11-05").await["lot_id"].as_i64().unwrap();
+    app.travel_to("2026-11-16T11:00:00Z".parse::<Timestamp>()?);
     assert!(lot_intakes::transfer_due(first).await?);
     assert_eq!(
         chamber_control::load(s.initial).await?.reference_lot_id,
@@ -181,6 +182,7 @@ async fn automatic_reference_ties_do_not_block_transfers_and_choices_are_attribu
         .scalar::<Value>().await?.unwrap();
     assert_eq!(evidence["reference_policy"], "retain-oldest-otherwise-lowest-lot-id");
     assert_eq!(evidence["actor_id"], chamber_control::system_actor().await?);
+    app.travel_to("2026-11-20T11:00:00Z".parse::<Timestamp>()?);
     assert_eq!(lot_intakes::sync_due().await?, 2);
     assert_eq!(lot_intakes::sync_due().await?, 0);
     Ok(())
@@ -334,7 +336,7 @@ async fn destination_uses_its_current_plan_and_retained_age_without_retroactive_
             .plan_version_id
             .is_none()
     );
-    assert!(lot_intakes::transfer_due(lot).await?);
+    assert!(!lot_intakes::transfer_due(lot).await?);
     let state = chamber_control::current(s.destination).await?;
     assert_eq!(state["state"]["nominal"]["temperature_min"], "10");
     assert_eq!(state["state"]["reference_created_on"], "2026-11-05");

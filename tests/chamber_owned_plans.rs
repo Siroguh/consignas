@@ -84,7 +84,7 @@ async fn receive_legacy(source_plan: i64, chamber: i64, code: &str) -> laravel::
 }
 
 #[laravel::test]
-async fn independent_copies_activate_and_unused_edits_do_not_change_other_chambers(
+async fn independent_copies_activate_and_changes_publish_new_versions_without_changing_other_chambers(
     app: Application,
 ) -> laravel::Result<()> {
     let (token, source, a, b) = setup(&app).await?;
@@ -105,8 +105,8 @@ async fn independent_copies_activate_and_unused_edits_do_not_change_other_chambe
         .await;
     changed
         .assert_ok()
-        .assert_json_path("revision", 1)
-        .assert_json_path("edit_revision", 1)
+        .assert_json_path("revision", 2)
+        .assert_json_path("edit_revision", 0)
         .assert_json_path("steps.1.temperature_min", "11");
     app.patch(format!("/api/plans/{plan}"))
         .token(&token)
@@ -245,8 +245,7 @@ async fn plan_edits_validate_permissions_and_rollback_invalid_content(app: Appli
         .token(&token)
         .json(edit(&first, "11"))
         .await
-        .assert_ok()
-        .assert_json_path("edit_revision", 1);
+        .assert_status(409);
     let incomplete: laravel::Result<()> = db::transaction(async |_| {
         let version = first["id"].as_i64().unwrap();
         db::query!("UPDATE plan_versions SET editing=true WHERE id={version}")
@@ -261,14 +260,16 @@ async fn plan_edits_validate_permissions_and_rollback_invalid_content(app: Appli
 }
 
 #[laravel::test]
-async fn editing_intent_rejects_first_use_until_the_operator_reloads(app: Application) -> laravel::Result<()> {
+async fn obsolete_in_place_intent_requires_reloading_the_versioned_publication(
+    app: Application,
+) -> laravel::Result<()> {
     let (token, source, chamber, _) = setup(&app).await?;
     let opened = copy(&app, &token, source, chamber).await;
-    assert_eq!(opened["editable"], true);
+    assert_eq!(opened["editable"], false);
     let plan = opened["plan_id"].as_i64().unwrap();
     let path = format!("/api/plans/{plan}");
     let mut body = edit(&opened, "11");
-    body["expected_editable"] = opened["editable"].clone();
+    body["expected_editable"] = json!(true);
 
     app.travel_to("2026-12-09T09:00:00Z".parse::<Timestamp>()?);
     receive_legacy(source, chamber, "FIRST-USE").await?;
@@ -327,7 +328,9 @@ async fn editing_intent_rejects_first_use_until_the_operator_reloads(app: Applic
 }
 
 #[laravel::test]
-async fn explicit_in_place_intent_replays_its_receipt_after_first_use(app: Application) -> laravel::Result<()> {
+async fn published_versions_never_allow_in_place_edits_and_replacement_receipts_replay_after_first_use(
+    app: Application,
+) -> laravel::Result<()> {
     let (token, source, chamber, _) = setup(&app).await?;
     let opened = copy(&app, &token, source, chamber).await;
     let plan = opened["plan_id"].as_i64().unwrap();
@@ -340,11 +343,18 @@ async fn explicit_in_place_intent_replays_its_receipt_after_first_use(app: Appli
         .await
         .assert_status(409);
     body["expected_editable"] = json!(true);
-    let edited = app.patch(&path).token(&token).json(body.clone()).await;
+    app.patch(&path)
+        .token(&token)
+        .json(body.clone())
+        .await
+        .assert_status(409);
+    body["expected_editable"] = json!(false);
+    let update_path = format!("/api/plans/{plan}");
+    let edited = app.patch(&update_path).token(&token).json(body.clone()).await;
     edited
         .assert_ok()
-        .assert_json_path("revision", 1)
-        .assert_json_path("edit_revision", 1);
+        .assert_json_path("revision", 2)
+        .assert_json_path("edit_revision", 0);
 
     app.travel_to("2026-12-09T09:00:00Z".parse::<Timestamp>()?);
     receive_legacy(source, chamber, "USE-AFTER-EDIT").await?;
@@ -353,15 +363,15 @@ async fn explicit_in_place_intent_replays_its_receipt_after_first_use(app: Appli
         .await
         .assert_ok()
         .assert_json_path("editable", false);
-    app.patch(&path)
+    app.patch(&update_path)
         .token(&token)
         .json(body.clone())
         .await
         .assert_ok()
         .assert_exact_json(edited.json());
-    body["expected_editable"] = json!(false);
+    body["expected_editable"] = json!(true);
     app.patch(&path).token(&token).json(body).await.assert_status(409);
-    app.assert_database_count("chamber_plan_revisions", 1).await;
+    app.assert_database_count("chamber_plan_revisions", 2).await;
     app.assert_database_count("plan_edits", 2).await;
     Ok(())
 }
@@ -549,7 +559,7 @@ async fn new_owned_plan_creation_is_authorized_atomic_and_repeatable(app: Applic
     created
         .assert_ok()
         .assert_json_path("revision", 1)
-        .assert_json_path("editable", true);
+        .assert_json_path("editable", false);
     app.post(&path)
         .token(&token)
         .json(body.clone())
@@ -570,16 +580,19 @@ async fn new_owned_plan_creation_is_authorized_atomic_and_repeatable(app: Applic
 }
 
 #[laravel::test]
-async fn publishing_from_an_edited_base_requires_its_edit_revision(app: Application) -> laravel::Result<()> {
+async fn publishing_requires_the_current_immutable_base_revision(app: Application) -> laravel::Result<()> {
     let (token, source, chamber, _) = setup(&app).await?;
     let first = copy(&app, &token, source, chamber).await;
     let plan = first["plan_id"].as_i64().unwrap();
     let edited = app
-        .patch(format!("/api/plans/{plan}/versions/1"))
+        .patch(format!("/api/plans/{plan}"))
         .token(&token)
         .json(edit(&first, "11"))
         .await;
-    edited.assert_ok().assert_json_path("edit_revision", 1);
+    edited
+        .assert_ok()
+        .assert_json_path("revision", 2)
+        .assert_json_path("edit_revision", 0);
     let mut next = definition();
     next["expected_revision"] = json!(1);
     let path = format!("/api/plans/{plan}/versions");
@@ -594,9 +607,10 @@ async fn publishing_from_an_edited_base_requires_its_edit_revision(app: Applicat
         .json(next.clone())
         .await
         .assert_status(409);
-    next["expected_edit_revision"] = json!(1);
+    next["expected_revision"] = json!(2);
+    next["expected_edit_revision"] = json!(0);
     let published = app.post(&path).token(&token).json(next.clone()).await;
-    published.assert_ok().assert_json_path("revision", 2);
+    published.assert_ok().assert_json_path("revision", 3);
     app.post(&path)
         .token(&token)
         .json(next)

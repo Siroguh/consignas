@@ -43,6 +43,31 @@ pub fn routes(route: &mut Router) {
 }
 
 pub fn resources(route: &mut Router) {
+    use crate::http::handlers::{
+        lot_history, lot_registration_publications, lot_registration_revisions, lot_registrations,
+    };
+    route.get("/lot-registrations", lot_registrations::index);
+    route
+        .post("/lot-registrations", lot_registrations::store)
+        .middleware(LimitBody::megabytes(1));
+    route.get("/lot-registrations/{registration}", lot_registrations::show);
+    route
+        .patch("/lot-registrations/{registration}", lot_registrations::update)
+        .middleware(LimitBody::megabytes(1));
+    route.get(
+        "/lot-registrations/{registration}/revisions",
+        lot_registration_revisions::index,
+    );
+    route
+        .post(
+            "/lot-registrations/{registration}/publication",
+            lot_registration_publications::store,
+        )
+        .middleware(LimitBody::megabytes(1));
+    route.get("/lots/{lot}/history-knowledge", lot_history::show);
+    route
+        .patch("/lots/{lot}/history-knowledge", lot_history::update)
+        .middleware(LimitBody::megabytes(1));
     route.get("/deviation-runs/{run}", deviation_runs::show);
     route.get("/chambers/{chamber}/deviation-runs", deviation_runs::index);
     route.get("/lots", lots::index);
