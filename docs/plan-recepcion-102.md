@@ -115,7 +115,6 @@ Las tres salidas coinciden con entrada más 15 días naturales. Suman **2.078 pi
 - Ejecutar la suite de pruebas sobre los cambios de la publicación, preservando el trabajo local ajeno.
 - Ejecutar Clippy, comprobación de tipos, formato, lint y compilación del frontend.
 - Verificar en Browse los formularios, la ficha, las fechas calculadas, las correcciones y la presentación responsive usando datos sintéticos locales.
-- Mantener intacta la aplicación original `https://registros.villarroya.app` y su integración con Home Assistant.
 
 ## 9. Publicación e instalación en Dokploy
 
