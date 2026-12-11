@@ -11,6 +11,7 @@ pub mod chamber_setpoints;
 pub mod chambers;
 pub mod deviation_runs;
 pub mod history_pages;
+pub mod home_assistant;
 pub mod incident_actions;
 pub mod incident_management;
 pub mod incident_revisions;

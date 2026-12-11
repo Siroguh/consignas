@@ -18,6 +18,14 @@ _LOGGER = logging.getLogger(__name__)
 type CaptureEntry = ConfigEntry[Runtime]
 
 
+async def async_setup(hass, config):
+    from . import frontend, management
+
+    management.register(hass)
+    await frontend.setup(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: CaptureEntry) -> bool:
     runtime = Runtime(hass, entry)
     try:
@@ -27,6 +35,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: CaptureEntry) -> bool:
     except ValueError as err:
         raise ConfigEntryError("Stored capture belongs to another destination or schema") from err
     entry.runtime_data = runtime
+
+    async def options_updated(hass, entry):
+        await hass.config_entries.async_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(options_updated))
 
     async def shutdown(_event):
         try:

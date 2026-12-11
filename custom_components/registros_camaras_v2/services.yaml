@@ -1,0 +1,30 @@
+request:
+    name: Operación de Consignas
+    description: Consulta o ejecuta una operación nativa de la aplicación. Los cambios conservan UUID, revisión y recibo.
+    fields:
+        config_entry_id:
+            name: Conexión
+            required: true
+            selector:
+                config_entry:
+                    integration: registros_camaras_v2
+        method:
+            name: Método
+            default: GET
+            selector:
+                select:
+                    options: [GET, POST, PATCH, DELETE]
+        path:
+            name: Ruta de operación
+            required: true
+            example: /workspace/lots
+            selector:
+                text:
+        query:
+            name: Filtros de consulta
+            selector:
+                object:
+        data:
+            name: Datos del formulario
+            selector:
+                object:

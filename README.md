@@ -16,6 +16,62 @@ Las reglas acordadas se conservan en [Decisiones de la aplicación](docs/databas
 - Las correcciones conservan la evidencia y atribución anteriores.
 - El detalle de documentos sanitarios y avisos queda aplazado.
 
+## Aplicación dentro de Home Assistant
+
+La misma instalación HACS de **Siroguh/consignas** incluye la captura, las acciones
+nativas y las tarjetas, escritas para la API actual. No requiere otro repositorio
+de tarjetas ni copiar archivos a Home Assistant.
+
+1. Actualiza **Consignas · Registros Cámaras** en HACS y reinicia Home Assistant.
+2. En **Dispositivos y servicios → Consignas → Configurar**, introduce una clave
+   API de operador de la aplicación. La clave de captura se mantiene separada.
+   Sus permisos de catálogo, planes y producción determinan las acciones disponibles.
+   Las claves se emiten con `api:token <actor> <nombre> --write --plans --production --days 365`
+   en el servidor de Consignas; pueden revocarse con `api:revoke-token <id>`.
+3. Recarga el navegador. En **Añadir tarjeta** aparecen **Cámara**, **Nuevo lote**,
+   **Movimientos** y **Aplicación**. Selecciona la conexión en el editor visual.
+   Para una cámara, selecciona su código y sus sensores físicos.
+
+```yaml
+type: custom:consignas-camera-card
+entry_id: ID_DE_LA_CONEXION_DE_CONSIGNAS
+chamber_code: villarroya-01-01-407
+title: 407 Postsalado
+temperature_entity: sensor.secadero_407_temperature
+humidity_entity: sensor.secadero_407_humidity
+```
+
+Las otras tarjetas usan `custom:consignas-lot-card`, `custom:consignas-movement-card`
+y `custom:consignas-app-card`, con el mismo `entry_id`. Funcionan tanto en un panel
+normal como dentro de un popup de Bubble Card. Las tarjetas antiguas
+`custom:registros-*` deben sustituirse explícitamente por estos tipos y la entrada
+actual. El recurso antiguo deja de ser necesario cuando ya no se usa en ningún panel.
+
+El módulo `/consignas/consignas-cards.js?v=0.10.0` se registra automáticamente en
+los recursos Lovelace de almacenamiento. En modo YAML, añade esa URL como `module`.
+El JavaScript se sirve desde la propia integración y su versión se actualiza con HACS.
+
+La tarjeta **Aplicación** permite consultar y editar lotes, movimientos, planes,
+cámaras, incidencias y sensores usando los mismos formularios y políticas del servidor.
+Los formularios conservan revisiones y cantidades decimales como texto. Las
+correcciones con descendientes muestran el cambio concreto antes de confirmarlo.
+Una respuesta perdida conserva el comando y su UUID en la sesión del navegador;
+al volver a abrir la tarjeta se recupera el mismo borrador para reintentar. No cierres
+la sesión del navegador ni borres su almacenamiento mientras haya operaciones sin recibo.
+
+Las lecturas físicas son entidades HA independientes de la consigna. Cada cámara
+expone también una entidad **Consigna** con modo, límites, `active_lots`, cantidad,
+lote de referencia y siguiente etapa. Un fallo de conexión marca la entidad como
+no disponible. Las acciones `registros_camaras_v2.request` requieren administrador
+de HA (o una automatización interna) y permiten `return_response`.
+
+El contrato de interfaz está bajo `/api/home-assistant`: catálogo de operaciones,
+formularios y recursos presentados. Reutiliza los handlers existentes y una clave
+API de operador; la credencial de ingestión no autoriza gestionar producción.
+Las fuentes de las tarjetas están en `integrations/home_assistant/cards/`;
+`npm run cards:build` genera el módulo incluido en la integración y
+`npm run cards:test` verifica navegación, lecturas, reintentos y revisiones.
+
 ## Desarrollo local de la interfaz
 
 Con PostgreSQL local disponible y `DATABASE_URL` apuntando a él:

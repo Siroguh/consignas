@@ -71,7 +71,7 @@ pub async fn create(Authenticated(token): Authenticated<ApiToken>, request: Requ
     ))
 }
 
-fn form_description(schema: &str) -> &'static str {
+pub(crate) fn form_description(schema: &str) -> &'static str {
     match schema {
         "registration" => {
             "Puedes dejar vacíos los datos desconocidos. Guardar conserva la información y su historial; todavía no crea ocupación, consignas ni incidencias. Completa la distribución actual antes de publicar."

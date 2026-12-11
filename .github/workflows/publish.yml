@@ -10,6 +10,28 @@ permissions:
     packages: write
 
 jobs:
+    home-assistant:
+        name: Publish Home Assistant integration and cards
+        runs-on: ubuntu-latest
+        if: startsWith(github.ref, 'refs/tags/v')
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: '24'
+                  cache: npm
+            - run: npm ci
+            - run: npm run cards:build
+            - run: git diff --exit-code -- custom_components/registros_camaras_v2/frontend
+            - run: python integrations/home_assistant/package.py
+            - name: Publish normal HACS release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ github.ref_name }}
+              run: |
+                  gh release create "$TAG" --verify-tag --generate-notes integrations/home_assistant/dist/registros_camaras_v2.zip
     image:
         runs-on: ubuntu-latest
         steps:

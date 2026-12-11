@@ -27,6 +27,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 
 #[laravel::input]
 struct FormHeaders {
+    command_id: Option<String>,
     _command_id: Option<String>,
     _revision: Option<String>,
 }
@@ -37,11 +38,19 @@ pub async fn present_resource(
     mut request: Request,
     next: Next,
 ) -> laravel::Result<Response> {
-    let path = request.path().strip_prefix("/workspace").unwrap_or("").to_string();
+    let home_assistant = request.path().starts_with("/api/home-assistant/workspace");
+    let prefix = if home_assistant {
+        "/api/home-assistant/workspace"
+    } else {
+        "/workspace"
+    };
+    let path = request.path().strip_prefix(prefix).unwrap_or("").to_string();
     let method = request.method().as_str().to_lowercase();
     let op = operations::find(&method, &path).or_abort(404)?;
+    laravel::abort_unless(!home_assistant || !op.legacy(), 404)?;
     laravel::abort_unless(op.allowed(&token), 403)?;
     let params = op.parameters(&path).or_abort(404)?;
+    let mut command_id = None;
     let mut fields = if method == "get" {
         forms::fields(&op, &params).await?
     } else {
@@ -67,11 +76,26 @@ pub async fn present_resource(
                 && matches!(f.kind.as_str(), "date" | "datetime-local" | "decimal")
         }) || op.schema == "preview" && !query.contains_key("revision");
         if needs_query {
+            if home_assistant {
+                return Ok(Json(json!({"kind":"form","phase":"input","title":op.title,
+                    "description":"Elige los datos de la consulta. El cálculo se realiza en el servidor.",
+                    "action":format!("/workspace{path}"),"method":"get","fields":fields}))
+                .into_response());
+            }
             return Ok(inertia::render("Form", props! { title => op.title, description => "Elige los datos de la consulta. El cálculo se realiza en el servidor.", action => format!("/workspace{path}"), method => "get", fields, back => "/operations" }).into_response());
         }
     } else {
         request.load_input().await?;
         let headers: FormHeaders = request.parse()?;
+        command_id = headers.command_id.or_else(|| headers._command_id.clone());
+        if home_assistant {
+            laravel::abort_unless(
+                command_id
+                    .as_ref()
+                    .is_some_and(|id| id.parse::<laravel::str::Uuid>().is_ok()),
+                422,
+            )?;
+        }
         if let Some(key) = headers._command_id {
             request
                 .headers_mut()
@@ -90,10 +114,10 @@ pub async fn present_resource(
         input.remove("_revision");
     });
     let response = next.run(request).await;
-    if method != "get" && response.status().as_u16() == 409 {
+    if !home_assistant && method != "get" && response.status().as_u16() == 409 {
         invalid!(conflict => "Los datos han cambiado o la operación entra en conflicto con el registro actual. Conserva tu borrador para revisarlo o descártalo y carga los datos actuales antes de guardar.");
     }
-    if method != "get" && response.status().as_u16() == 422 {
+    if !home_assistant && method != "get" && response.status().as_u16() == 422 {
         invalid!(form => "No se puede guardar con estos datos. Revisa los valores, las fechas y las revisiones indicadas.");
     }
     if !response.status().is_success()
@@ -113,6 +137,11 @@ pub async fn present_resource(
         .to_bytes();
     let data: Value = serde_json::from_slice(&bytes)?;
     if data["review_required"] == true {
+        if home_assistant {
+            return Ok(Json(json!({"kind":"review","title":"Revisar movimientos afectados",
+                "content":presentation::content(&data["changes"],&path),"input":data["input"],
+                "changes":data["changes"],"command_id":command_id,"action":format!("/workspace{path}"),"method":method})).into_response());
+        }
         return Ok(inertia::render(
             "Review",
             props! { title => "Revisar movimientos afectados",
@@ -123,8 +152,13 @@ pub async fn present_resource(
         .into_response());
     }
     if method != "get" {
-        inertia::flash("notice", "Operación guardada.")?;
         let destination = presentation::destination(&op, &path, &data);
+        if home_assistant {
+            return Ok(Json(json!({"kind":"receipt","data":data,"destination":destination,
+                "command_id":command_id,"action":format!("/workspace{path}"),"method":method}))
+            .into_response());
+        }
+        inertia::flash("notice", "Operación guardada.")?;
         return Ok(Redirect::to(destination).into_response());
     }
     let mut content = presentation::content(&data, &path);
@@ -132,6 +166,12 @@ pub async fn present_resource(
     if data.get("current_version").is_some() {
         let mut view = presentation::plan_view(&data, &path, query.contains_key("on") || query.contains_key("at"));
         presentation::restrict_links(&mut view, &token);
+        if home_assistant {
+            return Ok(Json(json!({"kind":"resource","title":view["title"],"group":"Planes",
+                "description":view["description"],"content":view["content"],"links":view["links"],
+                "summary":view["summary"],"details":view["details"],"fields":[],"pagination":[],"data":data}))
+            .into_response());
+        }
         return Ok(inertia::render("Resource",props! { title => view["title"].clone(), group => "Planes", description => view["description"].clone(), content => view["content"].clone(), links => view["links"].clone(), summary => view["summary"].clone(), details => view["details"].clone(), fields => Vec::<Value>::new(), action => format!("/workspace{path}"), pagination => Vec::<Value>::new() }).into_response());
     }
     let summary = presentation::summary(&data);
@@ -152,5 +192,13 @@ pub async fn present_resource(
     }
     presentation::restrict_intake_links(&mut content, &mut links).await?;
     let pagination = presentation::pagination(&data, &path, &query);
+    if home_assistant {
+        return Ok(Json(
+            json!({"kind":"resource","title":op.title,"group":op.group,"content":content,
+            "summary":summary,"description":description,"links":links,"fields":fields,
+            "action":format!("/workspace{path}"),"pagination":pagination,"data":data}),
+        )
+        .into_response());
+    }
     Ok(inertia::render("Resource", props! { title => op.title, group => op.group, content, summary, description, links, fields, action => format!("/workspace{path}"), pagination }).into_response())
 }

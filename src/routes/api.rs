@@ -45,7 +45,21 @@ pub fn routes(route: &mut Router) {
         .middleware(Authenticate::via::<HomeAssistantToken>())
         .middleware(LimitBody::megabytes(1));
 
-    route.middleware(Authenticate::via::<ApiTokens>()).group(resources);
+    route.middleware(Authenticate::via::<ApiTokens>()).group(|route| {
+        route.get(
+            "/home-assistant/operations",
+            crate::http::handlers::home_assistant::index,
+        );
+        route.get(
+            "/home-assistant/forms/{operation}",
+            crate::http::handlers::home_assistant::show,
+        );
+        route
+            .prefix("/home-assistant/workspace")
+            .middleware(crate::http::middleware::present_resource)
+            .group(resources);
+        resources(route);
+    });
     route.fallback(async || laravel::abort(404));
 }
 

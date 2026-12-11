@@ -12,6 +12,9 @@ SCAN_INTERVAL = timedelta(seconds=15)
 
 async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([CaptureStatus(entry)], update_before_add=True)
+    from .chambers import setup
+
+    await setup(hass, entry, async_add_entities)
 
 
 class CaptureStatus(SensorEntity):

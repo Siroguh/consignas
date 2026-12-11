@@ -3,8 +3,10 @@
 from hashlib import sha256
 
 import probatio as vol
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_API_KEY, CONF_URL
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
@@ -18,12 +20,18 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import CONF_CUSTODY_URL, CONF_ENTITIES, CONF_EPOCH_KEY, CONF_SOURCE_ID, DOMAIN
+from .management import CONF_OPERATOR_TOKEN, CONF_OPERATOR_URL, OperatorClient
 from .protocol import normalize_url
 from .transport import Client, TransportError
 
 
 class CaptureConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return OperatorOptions()
 
     def __init__(self):
         self.pending = {}
@@ -146,3 +154,39 @@ class CaptureConfigFlow(ConfigFlow, domain=DOMAIN):
                 },
             )
         return self.async_show_form(step_id="sensors", data_schema=schema, errors=errors)
+
+
+class OperatorOptions(OptionsFlow):
+    async def async_step_init(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            token = user_input.get(CONF_OPERATOR_TOKEN, "").strip()
+            if not token:
+                return self.async_create_entry(title="", data=self.config_entry.options)
+            try:
+                result = await OperatorClient(
+                    async_get_clientsession(self.hass), self.config_entry.data[CONF_URL], token
+                ).request("GET", "/operations")
+                if not result["ok"] or result["result"].get("protocol_version") != 1:
+                    errors["base"] = "invalid_auth"
+                else:
+                    return self.async_create_entry(
+                        title="",
+                        data={
+                            CONF_OPERATOR_TOKEN: token,
+                            CONF_OPERATOR_URL: self.config_entry.data[CONF_URL],
+                        },
+                    )
+            except HomeAssistantError:
+                errors["base"] = "cannot_connect"
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_OPERATOR_TOKEN): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    )
+                }
+            ),
+            errors=errors,
+        )

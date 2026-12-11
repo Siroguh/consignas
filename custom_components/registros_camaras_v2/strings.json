@@ -1,5 +1,18 @@
 {
-    "title": "Registros Cámaras · Captura v2",
+    "title": "Consignas · Cámaras y lotes",
+    "options": {
+        "step": {
+            "init": {
+                "title": "Gestionar Consignas desde Home Assistant",
+                "description": "Introduce una clave API de operador de Consignas. Sus permisos determinan las operaciones disponibles. La clave de captura y los sensores se conservan. Dejar vacío conserva la clave de operador actual.",
+                "data": { "operator_token": "Clave API de operador" }
+            }
+        },
+        "error": {
+            "invalid_auth": "La clave o la versión del servidor no permiten abrir la aplicación.",
+            "cannot_connect": "No se pudo conectar con Consignas."
+        }
+    },
     "config": {
         "step": {
             "user": {

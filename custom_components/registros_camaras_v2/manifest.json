@@ -1,6 +1,6 @@
 {
     "domain": "registros_camaras_v2",
-    "name": "Registros Cámaras · Captura v2",
+    "name": "Consignas · Cámaras y lotes",
     "codeowners": ["@Siroguh"],
     "config_flow": true,
     "documentation": "https://github.com/Siroguh/consignas",
@@ -8,6 +8,7 @@
     "integration_type": "service",
     "iot_class": "local_push",
     "requirements": [],
-    "after_dependencies": ["recorder"],
-    "version": "0.9.0"
+    "dependencies": ["http"],
+    "after_dependencies": ["recorder", "lovelace"],
+    "version": "0.10.0"
 }

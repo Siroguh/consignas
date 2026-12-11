@@ -789,6 +789,7 @@ async fn every_resource_operation_has_an_accessible_form_or_selector(app: Applic
     for api in app.routes().iter().filter(|route| {
         route.uri.starts_with("/api/")
             && !route.uri.starts_with("/api/ingestion/")
+            && !route.uri.starts_with("/api/home-assistant/")
             && route.uri != "/api/version"
             && !route.methods.contains(&"ANY".to_string())
     }) {

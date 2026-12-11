@@ -14,7 +14,7 @@ def build():
         for path in sorted(COMPONENT.rglob("*")):
             if (
                 path.is_file()
-                and path.suffix in (".py", ".json")
+                and path.suffix in (".py", ".json", ".js", ".yaml")
                 and "__pycache__" not in path.parts
             ):
                 archive.write(path, path.relative_to(COMPONENT.parent.parent))
