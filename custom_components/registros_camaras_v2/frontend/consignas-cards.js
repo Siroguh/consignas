@@ -197,7 +197,24 @@ function l(e, t, n) {
 	return a instanceof HTMLTextAreaElement && t.constraints.max_length !== null && (a.maxLength = t.constraints.max_length), a.required = t.required, a.value = r === null ? "" : String(r), i.append(a), t.help && i.append(o("small", t.help)), e.append(i), () => a.value === "" ? null : a.value;
 }
 // integrations/home_assistant/cards/style.ts
-var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,inherit)}\n*{box-sizing:border-box}ha-card{display:flex;flex-direction:column;max-height:var(--consignas-card-max-height,calc(100dvh - 140px));padding:18px;background:var(--ha-card-background,var(--card-background-color));border-radius:var(--ha-card-border-radius,12px)}\nh2{font-size:20px;margin:0 0 12px;font-weight:600}h3{font-size:16px;margin:18px 0 8px}p{line-height:1.5;margin:8px 0}small,.muted{color:var(--secondary-text-color);line-height:1.5}\n.toolbar,.actions,.nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.nav{border-bottom:1px solid var(--divider-color);padding-bottom:12px}\nbutton,select,input,textarea{font:inherit;color:inherit}button{border:1px solid var(--divider-color);border-radius:8px;padding:10px 12px;min-height:44px;background:var(--secondary-background-color);cursor:pointer}button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:transparent}button:disabled{opacity:.5;cursor:default}button.link{border:0;background:none;color:var(--primary-color);padding:4px;text-align:left;overflow-wrap:anywhere;min-height:36px}\nbutton:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}\n.body{min-height:0;max-height:70vh;overflow:auto;overscroll-behavior:contain;padding:2px}.status{white-space:pre-wrap;overflow-wrap:anywhere}.error{color:var(--error-color,#b00020)}.success{color:var(--success-color,#168039)}\n.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}.metric{padding:12px;background:var(--secondary-background-color);border-radius:10px}.metric strong{display:block;font-size:26px;margin-top:6px}.metric small{display:block}\ndl{margin:8px 0}dl>div{padding:7px 0;border-bottom:1px solid var(--divider-color)}dt{font-weight:600;font-size:13px}dd{margin:4px 0;overflow-wrap:anywhere}ul,ol{padding-left:22px}li{margin:6px 0}table{border-collapse:collapse;min-width:100%;font-size:13px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--divider-color);vertical-align:top}.table{overflow:auto}summary{cursor:pointer;padding:8px 0}\nlabel.field{display:block;margin:12px 0}label.field>span{display:block;margin-bottom:5px;font-weight:600}input:not([type=checkbox]),textarea,select{width:100%;padding:10px;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:6px;min-height:44px}input[type=checkbox]{width:20px;height:20px;vertical-align:middle}textarea{resize:vertical;min-height:85px}fieldset{min-width:0;margin:12px 0;padding:12px;border:1px solid var(--divider-color);border-radius:8px}legend{font-weight:600}.row{padding:8px 0;border-bottom:1px solid var(--divider-color)}.sticky{position:sticky;bottom:0;background:var(--card-background-color);padding:10px 0;margin-bottom:0}.search{margin:8px 0}.badge{display:inline-block;border-radius:20px;padding:5px 10px;background:var(--secondary-background-color)}\n@media(max-width:500px){ha-card{padding:12px}.body{max-height:72vh}fieldset{padding:8px}.metric strong{font-size:22px}}\n", d = [
+var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,inherit)}\n*{box-sizing:border-box}ha-card{display:flex;flex-direction:column;max-height:var(--consignas-card-max-height,calc(100dvh - 140px));padding:18px;background:var(--ha-card-background,var(--card-background-color));border-radius:var(--ha-card-border-radius,12px)}\nh2{font-size:20px;margin:0 0 12px;font-weight:600}h3{font-size:16px;margin:18px 0 8px}p{line-height:1.5;margin:8px 0}small,.muted{color:var(--secondary-text-color);line-height:1.5}\n.toolbar,.actions,.nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.nav{border-bottom:1px solid var(--divider-color);padding-bottom:12px}\nbutton,select,input,textarea{font:inherit;color:inherit}button{border:1px solid var(--divider-color);border-radius:8px;padding:10px 12px;min-height:44px;background:var(--secondary-background-color);cursor:pointer}button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:transparent}button:disabled{opacity:.5;cursor:default}button.link{border:0;background:none;color:var(--primary-color);padding:4px;text-align:left;overflow-wrap:anywhere;min-height:36px}\nbutton:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}\n.body{min-height:0;max-height:70vh;overflow:auto;overscroll-behavior:contain;padding:2px}.status{white-space:pre-wrap;overflow-wrap:anywhere}.error{color:var(--error-color,#b00020)}.success{color:var(--success-color,#168039)}\n.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}.metric{min-width:0;padding:12px;background:var(--secondary-background-color);border-radius:10px}.metric strong{display:block;font-size:26px;margin-top:6px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.metric small{display:block}\ndl{margin:8px 0}dl>div{padding:7px 0;border-bottom:1px solid var(--divider-color)}dt{font-weight:600;font-size:13px}dd{margin:4px 0;overflow-wrap:anywhere}ul,ol{padding-left:22px}li{margin:6px 0}table{border-collapse:collapse;min-width:100%;font-size:13px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--divider-color);vertical-align:top}.table{overflow:auto}summary{cursor:pointer;padding:8px 0}\n.technical{font-size:13px;color:var(--secondary-text-color);margin:8px 0}.numeric{white-space:nowrap;font-variant-numeric:tabular-nums}caption{text-align:left;color:var(--secondary-text-color);padding:8px 0}.table td{min-width:100px;max-width:320px;overflow-wrap:break-word}\nlabel.field{display:block;margin:12px 0}label.field>span{display:block;margin-bottom:5px;font-weight:600}input:not([type=checkbox]),textarea,select{width:100%;padding:10px;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:6px;min-height:44px}input[type=checkbox]{width:20px;height:20px;vertical-align:middle}textarea{resize:vertical;min-height:85px}fieldset{min-width:0;margin:12px 0;padding:12px;border:1px solid var(--divider-color);border-radius:8px}legend{font-weight:600}.row{padding:8px 0;border-bottom:1px solid var(--divider-color)}.sticky{position:sticky;bottom:0;background:var(--card-background-color);padding:10px 0;margin-bottom:0}.search{margin:8px 0}.badge{display:inline-block;border-radius:20px;padding:5px 10px;background:var(--secondary-background-color)}\n@media(max-width:500px){ha-card{padding:12px}.body{max-height:72vh}fieldset{padding:8px}.metric strong{font-size:22px}}\n";
+// integrations/home_assistant/cards/presentation.ts
+function d(e) {
+	let t = String(e ?? "");
+	if (!/^-?\d+(?:\.\d+)?$/.test(t)) return t || "No consta";
+	let [n, r = ""] = t.split("."), i = n.replace(/\B(?=(\d{3})+(?!\d))/g, "."), a = r.replace(/0+$/, "");
+	return a ? `${i},${a}` : i;
+}
+function f(e) {
+	let t = /^(\d{4})-(\d{2})-(\d{2})$/.exec(e);
+	return t ? `${t[3]}/${t[2]}/${t[1]}` : e;
+}
+function p(e) {
+	if (!e.startsWith("sensor.")) return e;
+	let t = e.slice(7);
+	return `${t.endsWith("_temperature") ? "Temperatura" : t.endsWith("_humidity") ? "Humedad" : "Sensor"} · ${t.replace(/_(temperature|humidity)$/, "").replace(/^camara_/, "Cámara ").replace(/^secadero_/, "Secadero ").replaceAll("_", " ")}`;
+}
+var m = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }), h = [
 	[
 		"consignas-camera-card",
 		"Consignas · Cámara",
@@ -218,7 +235,7 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 		"Consignas · Aplicación",
 		"Cámaras, lotes, planes, incidencias y todas las operaciones."
 	]
-], f = class extends HTMLElement {
+], g = class extends HTMLElement {
 	static cardType = "consignas-app-card";
 	static getConfigElement() {
 		return document.createElement("consignas-card-editor");
@@ -254,7 +271,7 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 	}
 	setConfig(e) {
 		if (!e || !e.type) throw Error("Configura el tipo de tarjeta.");
-		JSON.stringify(this.config) !== JSON.stringify(e) && (this.config = { ...e }, this.started = !1, this.generation++, this.client = void 0, this.draft = void 0, this.heading.textContent = e.title || d.find(([t]) => e.type.endsWith(t))?.[1] || "Consignas", this.state && this.isConnected && this.start());
+		JSON.stringify(this.config) !== JSON.stringify(e) && (this.config = { ...e }, this.started = !1, this.generation++, this.client = void 0, this.draft = void 0, this.heading.textContent = e.title || h.find(([t]) => e.type.endsWith(t))?.[1] || "Consignas", this.state && this.isConnected && this.start());
 	}
 	set hass(e) {
 		this.state = e, this.client && (this.client.hass = e), this.updateLive(), !this.started && this.isConnected && this.start();
@@ -364,7 +381,14 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 					fields: e.fields
 				}, void 0, t), this.body.append(t);
 			}
-			if (this.links(e.links), this.content(e.content, this.body), e.details) {
+			let t = Array.isArray(e.links) ? e.links : [];
+			this.links(t.filter((e) => !e.write));
+			let n = t.filter((e) => e.write);
+			if (n.length > 1) {
+				let e = o("details");
+				e.append(o("summary", "Registrar o modificar datos")), this.links(n, e), this.body.append(e);
+			} else this.links(n);
+			if (this.content(e.content, this.body), e.details) {
 				let t = o("details");
 				t.append(o("summary", "Más información")), this.content(e.details, t), this.body.append(t);
 			}
@@ -372,16 +396,18 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 		}
 		this.body.scrollTop = 0, this.heading.focus({ preventScroll: !0 });
 	}
-	links(e) {
+	links(e, t = this.body) {
 		if (!Array.isArray(e)) return;
-		let t = o("div", void 0, "actions");
-		for (let n of e) typeof n.href == "string" && t.append(s(String(n.label || "Abrir"), () => this.task(() => this.navigate(String(n.href)))));
-		this.body.append(t);
+		let n = o("div", void 0, "actions");
+		for (let t of e) typeof t.href == "string" && n.append(s(String(t.label || "Abrir"), () => this.task(() => this.navigate(String(t.href)))));
+		n.childElementCount && t.append(n);
 	}
 	content(e, t) {
 		if (e) {
-			if (e.kind === "value") t.append(e.href ? s(e.text || "Ver", () => this.task(() => this.navigate(e.href)), "link") : o("span", e.text || "—"));
-			else if (e.kind === "record") {
+			if (e.kind === "value") {
+				let n = e.href ? s(e.text || "Ver", () => this.task(() => this.navigate(e.href)), "link") : o("span", e.text || "—");
+				e.title && (n.title = e.title), t.append(n);
+			} else if (e.kind === "record") {
 				let n = o("dl");
 				for (let t of e.entries || []) {
 					let e = o("div");
@@ -389,10 +415,16 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 					let r = o("dd");
 					this.content(t.content, r), e.append(r), n.append(e);
 				}
-				t.append(n);
+				if (n.childElementCount && t.append(n), e.technical?.length) {
+					let n = o("details", void 0, "technical");
+					n.append(o("summary", "Detalles técnicos y referencias internas")), this.content({
+						kind: "record",
+						entries: e.technical
+					}, n), t.append(n);
+				}
 			} else if (e.kind === "list") {
 				if (!e.items?.length) {
-					t.append(o("p", "No hay registros.", "muted"));
+					t.append(o("p", e.empty || "No hay registros.", "muted"));
 					return;
 				}
 				let n = o("ul");
@@ -403,24 +435,30 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 				t.append(n);
 			} else if (e.kind === "table") {
 				let n = o("div", void 0, "table");
-				n.tabIndex = 0;
-				let r = o("table"), i = o("thead"), a = o("tr");
+				n.tabIndex = 0, n.setAttribute("role", "region"), n.setAttribute("aria-label", "Registros de la consulta; desplaza para ver todas las columnas");
+				let r = o("table");
+				r.append(o("caption", "Registros de la consulta"));
+				let i = o("thead"), a = o("tr");
 				for (let t of [...e.columns || [], { label: "Detalle" }]) {
 					let e = o("th", t.label);
 					e.scope = "col", a.append(e);
 				}
 				i.append(a), r.append(i);
-				let s = o("tbody");
+				let c = o("tbody");
 				for (let t of e.rows || []) {
-					let e = o("tr");
-					for (let n of t.cells) {
+					let n = o("tr");
+					for (let [r, i] of t.cells.entries()) {
 						let t = o("td");
-						this.content(n, t), e.append(t);
+						e.columns?.[r]?.numeric && (t.className = "numeric"), this.content(i, t), n.append(t);
 					}
-					let n = o("td"), r = o("details");
-					r.append(o("summary", "Ver detalle")), this.content(t.detail, r), n.append(r), e.append(n), s.append(e);
+					let r = o("td");
+					if (t.detail && (t.detail.entries?.length || t.detail.technical?.length || t.detail.kind !== "record")) {
+						let e = o("details");
+						e.append(o("summary", "Más información")), this.content(t.detail, e), r.append(e);
+					}
+					t.href && r.append(s("Abrir ficha", () => this.task(() => this.navigate(t.href)), "link")), n.append(r), c.append(n);
 				}
-				r.append(s), n.append(r), t.append(n);
+				r.append(c), n.append(r), t.append(n);
 			}
 		}
 	}
@@ -494,7 +532,9 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 			t++;
 		} while (t <= 100);
 		if (!e) throw Error("Selecciona una cámara existente en el editor. Esta cámara no está disponible en Consignas.");
-		let n = Number(e.id), r = (await this.client.get(`/workspace/chambers/${n}/setpoint`)).data;
+		let n = Number(e.id);
+		this.heading.textContent = this.config.title || String(e.name);
+		let r = (await this.client.get(`/workspace/chambers/${n}/setpoint`)).data;
 		if (!r.state || r.deferred) throw Error("La cámara está sincronizando. Actualiza en unos instantes.");
 		let i = r.state;
 		this.navigation(), this.body.replaceChildren(), this.live = o("div", void 0, "metrics"), this.body.append(this.live), this.updateLive(), this.body.append(o("span", {
@@ -504,29 +544,30 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 			automatic: "Consigna automática"
 		}[String(i.mode)] || String(i.mode), "badge")), this.body.append(o("h3", "Consigna efectiva"));
 		let c = i.applied;
-		this.body.append(o("p", c ? `Temperatura: ${c.temperature_min}–${c.temperature_max} °C · Humedad: ${c.humidity_min}–${c.humidity_max} %` : "Sin consigna definida.")), i.next_stage_on && this.body.append(o("p", `Próximo cambio de etapa: ${i.next_stage_on}`, "muted"));
+		this.body.append(o("p", c ? `Temperatura: ${d(c.temperature_min)}–${d(c.temperature_max)} °C · Humedad: ${d(c.humidity_min)}–${d(c.humidity_max)} %` : "Sin consigna definida.")), i.next_stage_on && this.body.append(o("p", `Próximo cambio de etapa: ${f(String(i.next_stage_on))}`, "muted"));
 		let l = i.participants || [], u = /* @__PURE__ */ new Map();
 		await Promise.all(l.map(async (e) => {
 			let t = await this.client.get(`/workspace/lots/${e.lot_id}`);
 			u.set(Number(e.lot_id), String(t.data.data.code));
 		})), this.body.append(o("h3", `Lotes presentes · ${l.length}`));
-		let d = o("ul");
+		let p = o("ul");
+		l.length || this.body.append(o("p", "No hay lotes en esta cámara.", "muted"));
 		for (let e of l) {
 			let t = o("li"), n = e.lot_id === i.reference_lot_id ? " · Referencia" : "";
-			t.append(s(`${u.get(Number(e.lot_id)) || `Lote ${e.lot_id}`} · ${e.quantity} piezas${n}`, () => this.task(() => this.navigate(`/workspace/lots/${e.lot_id}`)), "link")), d.append(t);
+			t.append(s(`${u.get(Number(e.lot_id)) || "Lote sin código disponible"} · ${d(e.quantity)} piezas${n}`, () => this.task(() => this.navigate(`/workspace/lots/${e.lot_id}`)), "link")), p.append(t);
 		}
-		this.body.append(d);
-		let f = o("div", void 0, "actions"), p = [
+		this.body.append(p);
+		let m = o("div", void 0, "actions"), h = [
 			["Ver cámara", `/workspace/chambers/${n}`],
 			["Plan", `/workspace/chambers/${n}/plan`],
 			["Historial de consignas", `/workspace/chambers/${n}/setpoint-history`],
 			["Consigna manual", `/workspace/chambers/${n}/manual-setpoints/new`],
 			...i.active_manual_id ? [["Volver a automático", `/workspace/chambers/${n}/manual-setpoint-withdrawals/new`]] : []
 		];
-		for (let [e, t] of p) try {
-			a(this.operations, t), f.append(s(e, () => this.task(() => this.navigate(t))));
+		for (let [e, t] of h) try {
+			a(this.operations, t), m.append(s(e, () => this.task(() => this.navigate(t))));
 		} catch {}
-		this.body.append(f, o("small", `Consignas consultadas: ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}. Las lecturas físicas proceden de Home Assistant.`)), this.toolbar.append(s("Actualizar", () => this.home()));
+		this.body.append(m, o("small", `Consignas consultadas: ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}. Las lecturas físicas proceden de Home Assistant.`)), this.toolbar.append(s("Actualizar", () => this.home()));
 	}
 	updateLive() {
 		if (this.live && this.state) {
@@ -541,11 +582,11 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 				"%"
 			]]) {
 				let r = t ? this.state.states[t] : void 0, i = o("div", void 0, "metric"), a = r && r.state !== "" && !["unavailable", "unknown"].includes(r.state) && Number.isFinite(Number(r.state));
-				i.append(o("small", e), o("strong", a ? `${r.state} ${r.attributes.unit_of_measurement || n}` : "Sin lectura")), this.live.append(i);
+				i.append(o("small", e), o("strong", a ? `${m.format(Number(r.state))} ${r.attributes.unit_of_measurement || n}` : "Sin lectura")), this.live.append(i);
 			}
 		}
 	}
-}, p = class extends HTMLElement {
+}, _ = class extends HTMLElement {
 	config;
 	state;
 	entries = [];
@@ -599,21 +640,21 @@ var u = "\n:host{display:block;color:var(--primary-text-color);font-family:var(-
 			});
 			for (let [e, n] of [["temperature_entity", "Sensor físico de temperatura"], ["humidity_entity", "Sensor físico de humedad"]]) {
 				let r = i(e, n), a = o("datalist");
-				a.id = e, r.setAttribute("list", a.id), Object.keys(this.state?.states || {}).filter((e) => e.startsWith("sensor.")).forEach((e) => a.append(new Option(e, e))), t.append(a);
+				a.id = e, r.setAttribute("list", a.id), Object.keys(this.state?.states || {}).filter((e) => e.startsWith("sensor.")).forEach((e) => a.append(new Option(p(String(this.state.states[e].attributes.friendly_name || e)), e))), t.append(a);
 			}
 		}
 		t.append(o("p", "La URL y la clave de operador se configuran en la integración. Las tarjetas vienen incluidas con Consignas.", "muted"));
 	}
 };
-customElements.define("consignas-card-editor", p);
-for (let [e] of d) {
-	class t extends f {
+customElements.define("consignas-card-editor", _);
+for (let [e] of h) {
+	class t extends g {
 		static cardType = e;
 	}
 	customElements.define(e, t);
 }
-var m = window;
-m.customCards ||= [], d.forEach(([e, t, n]) => m.customCards.push({
+var v = window;
+v.customCards ||= [], h.forEach(([e, t, n]) => v.customCards.push({
 	type: e,
 	name: t,
 	description: n,

@@ -65,9 +65,10 @@ pub async fn create(Authenticated(token): Authenticated<ApiToken>, request: Requ
     let blocked = form.blocked;
     let description = form.description.unwrap_or_else(|| form_description(op.schema).into());
     let action = op.url(&params, false).or_abort(404)?;
+    let title = presentation::heading(op.title, &params).await?;
     Ok(inertia::render(
         "Form",
-        props! { title => op.title, description, submit_label, blocked, fields, action, method => op.method, back => "/operations" },
+        props! { title, description, submit_label, blocked, fields, action, method => op.method, back => "/operations" },
     ))
 }
 
@@ -147,7 +148,7 @@ pub async fn capture(Authenticated(token): Authenticated<ApiToken>) -> laravel::
     } else {
         json!({"message":"No hay una fuente de captura configurada en este entorno."})
     };
-    let content = presentation::content(&catalogue, "/sources");
+    let content = presentation::present(&catalogue, "/sources").await?;
     Ok(inertia::render(
         "Capture",
         props! { content, configured => source.is_some(), can_write => token.can_write_catalogue, version => laravel::VERSION },
@@ -180,6 +181,6 @@ pub async fn store_capture(
         laravel::validation::invalid!(file => "El reporte entra en conflicto con una recepción anterior. Se ha conservado la evidencia.");
     }
     inertia::flash("notice", "Reporte recibido y guardado.")?;
-    inertia::flash("receipt", presentation::content(&receipt.body, ""))?;
+    inertia::flash("receipt", presentation::present(&receipt.body, "").await?)?;
     Ok(Redirect::to("/capture"))
 }

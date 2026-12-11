@@ -30,10 +30,22 @@ export default function Resource({
     description,
     details,
 }: Props) {
+    const writeLinks = links.filter((link) => link.write);
     return (
         <Layout title={title}>
             <PageHeader title={title} group={group} description={description} />
-            <ActionLinks links={links} className="vbg-custom-resource-links" label="Operaciones del registro" />
+            <ActionLinks
+                links={links.filter((link) => !link.write)}
+                className="vbg-custom-resource-links"
+                label="Consultar el registro"
+            />
+            {writeLinks.length === 1 && <ActionLinks links={writeLinks} label="Registrar datos" />}
+            {writeLinks.length > 1 && (
+                <details className="vbg-custom-edit-actions">
+                    <summary>Registrar o modificar datos</summary>
+                    <ActionLinks links={writeLinks} label="Modificar el registro" />
+                </details>
+            )}
             {fields.length > 0 && (
                 <details className="vbg-custom-filters">
                     <summary>Filtrar o cambiar la consulta</summary>
@@ -56,7 +68,7 @@ export default function Resource({
             </section>
             {details && (
                 <details>
-                    <summary>Datos y trazabilidad</summary>
+                    <summary>Información del plan y su historial</summary>
                     <Content node={details} />
                 </details>
             )}

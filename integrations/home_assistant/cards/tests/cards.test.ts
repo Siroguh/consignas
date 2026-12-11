@@ -3,6 +3,7 @@ import { afterEach, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { Window } from 'happy-dom';
 import type { Data, Hass } from '../client.ts';
+import { calendarDate, decimal, sensorName } from '../presentation.ts';
 
 const browser = new Window({ url: 'https://home.example.test' });
 for (const key of [
@@ -70,7 +71,7 @@ function mount(type: string, respond: (request: Data) => Promise<Data>, config: 
     const card = document.createElement(type) as Card;
     card.setConfig({ type: `custom:${type}`, entry_id: 'entry', ...config });
     card.hass = {
-        states: { 'sensor.t': { state: '4.1', attributes: { unit_of_measurement: '°C' } } },
+        states: { 'sensor.t': { state: '4.123456789', attributes: { unit_of_measurement: '°C' } } },
         callWS: async (message: Record<string, unknown>) => {
             const request = message.service_data as Data;
             const result =
@@ -110,7 +111,8 @@ test('camera cards distinguish missing physical readings from applied setpoints'
     );
     await settle();
     const text = card.shadowRoot!.textContent!;
-    assert.match(text, /4.1 °C/);
+    assert.match(text, /4,12 °C/);
+    assert.doesNotMatch(text, /4.123456789/);
     assert.match(text, /Sin lectura/);
     assert.match(text, /Temperatura: 2–5 °C/);
 });
@@ -169,4 +171,58 @@ test('read-only content is rendered as text and pagination stays inside the card
     next.click();
     await settle();
     assert.deepEqual(calls, ['/workspace/lots', '/workspace/lots']);
+});
+
+test('resource tables retain named navigation and hide internal references in disclosures', async () => {
+    const calls: string[] = [];
+    const card = mount('consignas-movement-card', async (request): Promise<Data> => {
+        calls.push(String(request.path));
+        return {
+            kind: 'resource',
+            title: 'Lotes',
+            links: [{ label: 'Registrar lote', href: '/workspace/lots/new', write: true }],
+            content: {
+                kind: 'table',
+                columns: [{ label: 'Lote' }, { label: 'Piezas', numeric: true }],
+                rows: [
+                    {
+                        href: '/workspace/chambers/7',
+                        cells: [
+                            { kind: 'value', text: '2026/472601' },
+                            { kind: 'value', text: '775' },
+                        ],
+                        detail: {
+                            kind: 'record',
+                            entries: [
+                                {
+                                    label: 'Cámara',
+                                    content: { kind: 'value', text: '407 Postsalado', href: '/workspace/chambers/7' },
+                                },
+                            ],
+                            technical: [{ label: 'Identificador', content: { kind: 'value', text: '123456789' } }],
+                        },
+                    },
+                ],
+            },
+        };
+    });
+    await settle();
+    const root = card.shadowRoot!;
+    assert.match(root.textContent!, /2026\/472601/);
+    assert.match(root.textContent!, /407 Postsalado/);
+    assert.equal(root.querySelector<HTMLDetailsElement>('.technical')!.open, false);
+    assert.equal(root.querySelector('td.numeric')!.textContent, '775');
+    assert.equal(root.querySelector('caption')!.textContent, 'Registros de la consulta');
+    const open = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Abrir ficha')!;
+    open.click();
+    await settle();
+    assert.deepEqual(calls, ['/workspace/lots', '/workspace/chambers/7']);
+});
+
+test('card formatting preserves exact quantities, calendar dates and custom sensor names', () => {
+    assert.equal(decimal('9007199254740993'), '9.007.199.254.740.993');
+    assert.equal(decimal('-12.345678900'), '-12,3456789');
+    assert.equal(calendarDate('2026-03-29'), '29/03/2026');
+    assert.equal(sensorName('sensor.camara_102_temperature'), 'Temperatura · Cámara 102');
+    assert.equal(sensorName('Sonda norte'), 'Sonda norte');
 });

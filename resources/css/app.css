@@ -41,7 +41,7 @@ body {
 }
 .vbg-custom-main {
     flex: 1;
-    padding-block: var(--vbg-space-12);
+    padding-block: var(--vbg-space-8);
     min-width: 0;
 }
 .vbg-custom-title {
@@ -129,7 +129,7 @@ body {
 .vbg-custom-filters {
     padding-block: var(--vbg-space-6);
     border-block: 1px solid var(--vbg-border-subtle);
-    margin-block: var(--vbg-space-8);
+    margin-block: var(--vbg-space-4);
 }
 .vbg-custom-filters > summary {
     cursor: pointer;
@@ -171,7 +171,47 @@ body {
     overflow-wrap: anywhere;
 }
 .vbg-custom-results {
-    margin-block: var(--vbg-space-8);
+    margin-block: var(--vbg-space-6);
+}
+.vbg-custom-technical {
+    margin-top: var(--vbg-space-6);
+    padding: var(--vbg-space-4);
+    border: 1px solid var(--vbg-border-subtle);
+    border-radius: var(--vbg-radius);
+    font-size: var(--vbg-type-compact);
+}
+.vbg-custom-technical > summary {
+    color: var(--vbg-text-secondary);
+}
+.vbg-custom-technical > .vbg-custom-record,
+.vbg-custom-edit-actions > nav {
+    margin-top: var(--vbg-space-6);
+}
+.vbg-custom-edit-actions {
+    margin-bottom: var(--vbg-space-8);
+}
+.vbg-custom-open-record {
+    display: inline-block;
+    margin-top: var(--vbg-space-3);
+}
+summary {
+    cursor: pointer;
+}
+.vbg-table-wrap td {
+    vertical-align: top;
+}
+.vbg-table-wrap td > .vbg-custom-value {
+    overflow-wrap: normal;
+    white-space: normal;
+}
+.vbg-table-wrap .vbg-numeric > .vbg-custom-value {
+    white-space: nowrap;
+}
+.vbg-table-wrap td > details[open] {
+    min-width: min(440px, 70vw);
+}
+.vbg-table-wrap td > details > .vbg-custom-record-content {
+    padding-top: var(--vbg-space-6);
 }
 .vbg-custom-empty {
     padding-block: var(--vbg-space-6);

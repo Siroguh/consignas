@@ -1,6 +1,6 @@
 services:
     app:
-        image: ghcr.io/siroguh/consignas:0.10.1
+        image: ghcr.io/siroguh/consignas:0.10.2
         restart: unless-stopped
         init: true
         environment:

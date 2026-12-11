@@ -76,13 +76,14 @@ pub async fn present_resource(
                 && matches!(f.kind.as_str(), "date" | "datetime-local" | "decimal")
         }) || op.schema == "preview" && !query.contains_key("revision");
         if needs_query {
+            let title = presentation::heading(op.title, &params).await?;
             if home_assistant {
-                return Ok(Json(json!({"kind":"form","phase":"input","title":op.title,
+                return Ok(Json(json!({"kind":"form","phase":"input","title":title,
                     "description":"Elige los datos de la consulta. El cálculo se realiza en el servidor.",
                     "action":format!("/workspace{path}"),"method":"get","fields":fields}))
                 .into_response());
             }
-            return Ok(inertia::render("Form", props! { title => op.title, description => "Elige los datos de la consulta. El cálculo se realiza en el servidor.", action => format!("/workspace{path}"), method => "get", fields, back => "/operations" }).into_response());
+            return Ok(inertia::render("Form", props! { title, description => "Elige los datos de la consulta. El cálculo se realiza en el servidor.", action => format!("/workspace{path}"), method => "get", fields, back => "/operations" }).into_response());
         }
     } else {
         request.load_input().await?;
@@ -137,15 +138,16 @@ pub async fn present_resource(
         .to_bytes();
     let data: Value = serde_json::from_slice(&bytes)?;
     if data["review_required"] == true {
+        let content = presentation::present(&data["changes"], &path).await?;
         if home_assistant {
             return Ok(Json(json!({"kind":"review","title":"Revisar movimientos afectados",
-                "content":presentation::content(&data["changes"],&path),"input":data["input"],
+                "content":content,"input":data["input"],
                 "changes":data["changes"],"command_id":command_id,"action":format!("/workspace{path}"),"method":method})).into_response());
         }
         return Ok(inertia::render(
             "Review",
             props! { title => "Revisar movimientos afectados",
-            content => presentation::content(&data["changes"],&path), input => data["input"].clone(),
+            content, input => data["input"].clone(),
             changes => data["changes"].clone(), action => format!("/workspace{path}"), method,
             back => op.url(&params,true).or_abort(500)? },
         )
@@ -161,10 +163,11 @@ pub async fn present_resource(
         inertia::flash("notice", "Operación guardada.")?;
         return Ok(Redirect::to(destination).into_response());
     }
-    let mut content = presentation::content(&data, &path);
+    let mut content = presentation::present(&data, &path).await?;
     presentation::restrict_links(&mut content, &token);
     if data.get("current_version").is_some() {
         let mut view = presentation::plan_view(&data, &path, query.contains_key("on") || query.contains_key("at"));
+        presentation::resolve(&mut view).await?;
         presentation::restrict_links(&mut view, &token);
         if home_assistant {
             return Ok(Json(json!({"kind":"resource","title":view["title"],"group":"Planes",
@@ -175,7 +178,8 @@ pub async fn present_resource(
         return Ok(inertia::render("Resource",props! { title => view["title"].clone(), group => "Planes", description => view["description"].clone(), content => view["content"].clone(), links => view["links"].clone(), summary => view["summary"].clone(), details => view["details"].clone(), fields => Vec::<Value>::new(), action => format!("/workspace{path}"), pagination => Vec::<Value>::new() }).into_response());
     }
     let summary = presentation::summary(&data);
-    let description = presentation::description(&data);
+    let title = presentation::heading(op.title, &params).await?;
+    let description = presentation::description(&data).unwrap_or_else(|| presentation::page_description(&path).into());
     let mut links = presentation::links(&op, &params)
         .into_iter()
         .filter(|link| presentation::allowed_link(link, &token) && presentation::available_link(link, &data, &path))
@@ -194,11 +198,11 @@ pub async fn present_resource(
     let pagination = presentation::pagination(&data, &path, &query);
     if home_assistant {
         return Ok(Json(
-            json!({"kind":"resource","title":op.title,"group":op.group,"content":content,
+            json!({"kind":"resource","title":title,"group":op.group,"content":content,
             "summary":summary,"description":description,"links":links,"fields":fields,
             "action":format!("/workspace{path}"),"pagination":pagination,"data":data}),
         )
         .into_response());
     }
-    Ok(inertia::render("Resource", props! { title => op.title, group => op.group, content, summary, description, links, fields, action => format!("/workspace{path}"), pagination }).into_response())
+    Ok(inertia::render("Resource", props! { title, group => op.group, content, summary, description, links, fields, action => format!("/workspace{path}"), pagination }).into_response())
 }
