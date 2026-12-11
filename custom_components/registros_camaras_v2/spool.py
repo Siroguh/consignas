@@ -416,7 +416,10 @@ class Spool:
                 "SELECT count(*) FROM capture_events "
                 "WHERE kind IN ('capture_gap','unclean_shutdown')"
             ).fetchone()[0]
-            last_ack = db.execute("SELECT max(acknowledged_at) FROM batches").fetchone()[0]
+            last_ack = db.execute(
+                "SELECT max(acknowledged_at) FROM (SELECT acknowledged_at FROM batches "
+                "UNION ALL SELECT acknowledged_at FROM outbox)"
+            ).fetchone()[0]
             recovery = dict(db.execute("SELECT state,count(*) FROM outbox GROUP BY state"))
             delivery_errors = [
                 row[0]

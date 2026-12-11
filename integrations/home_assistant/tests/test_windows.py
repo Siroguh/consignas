@@ -102,7 +102,9 @@ def test_live_retry_and_restart_keep_exact_summary_and_bad_ack_keeps_custody(spo
     with pytest.raises(InvalidReceipt):
         spool.acknowledge_delivery(first, bad)
     assert spool.next_delivery("live_windows", time.time()).payload == first.payload
+    assert spool.status()["last_ack"] is None
     spool.acknowledge_delivery(first, receipt(first))
+    assert spool.status()["last_ack"] is not None
     store.stage_live(start + 304)
     second = spool.next_delivery("live_windows", time.time())
     data = json.loads(second.payload)

@@ -62,7 +62,7 @@ class Chambers(DataUpdateCoordinator):
             if not reply["ok"]:
                 raise UpdateFailed(f"Consignas HTTP {reply['status']}")
             data = reply["result"]["data"]
-            chambers.extend(row for row in data["data"] if row["kind"] == "chamber")
+            chambers.extend(row for row in data["data"] if row["kind"] != "terminal")
             if not data.get("next_page_url"):
                 break
             page += 1

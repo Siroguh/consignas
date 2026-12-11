@@ -150,8 +150,8 @@ class Runtime:
                         store = WindowStore(self.spool)
                         await self.disk(store.configure, policy, catalogue["sensors"])
                         self.windows = store
-                        self.window_policy = policy
                         self.recovery = WindowRecovery(self)
+                    self.window_policy = policy
                     while await self.disk(self.windows.migrate_pending):
                         pass
                     await self.disk(self.windows.stage_live, time.time())

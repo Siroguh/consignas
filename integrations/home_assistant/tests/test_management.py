@@ -156,3 +156,40 @@ async def test_chamber_entities_preserve_missing_state_and_decimal_piece_counts(
     )
     assert not entity.available
     assert entity.extra_state_attributes["active_lots"] is None
+
+
+async def test_location_entities_include_storage_and_keep_failed_snapshots_unavailable(hass, entry):
+    from custom_components.registros_camaras_v2.chambers import Chambers
+
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_OPERATOR_TOKEN: "operator-secret", CONF_OPERATOR_URL: BINDING.url}
+    )
+
+    async def request(method, path, **kwargs):
+        if path == "/workspace/chambers":
+            return {
+                "ok": True,
+                "result": {
+                    "data": {
+                        "data": [
+                            {"id": 9, "kind": "storage", "name": "108"},
+                            {"id": 29, "kind": "chamber", "name": "407"},
+                            {"id": 38, "kind": "terminal", "name": "Finalizado"},
+                        ]
+                    }
+                },
+            }
+        if path == "/workspace/chambers/9/setpoint":
+            return {
+                "ok": True,
+                "result": {"data": {"state": {"mode": "empty", "participants": []}}},
+            }
+        if path == "/workspace/chambers/29/setpoint":
+            return {"ok": False, "status": 503}
+        raise AssertionError(path)
+
+    with patch.object(OperatorClient, "request", side_effect=request):
+        data = await Chambers(hass, entry)._async_update_data()
+    assert set(data) == {9, 29}
+    assert data[9]["state"]["participants"] == []
+    assert data[29]["state"] is None
