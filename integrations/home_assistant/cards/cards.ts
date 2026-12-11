@@ -10,6 +10,7 @@ import {
 } from './client.ts';
 import { button, element, fields, type Field } from './fields.ts';
 import { style } from './style.ts';
+import { calendarDate, decimal, readingFormat, sensorName } from './presentation.ts';
 
 type Config = {
     type: string;
@@ -24,10 +25,13 @@ type Content = {
     kind: string;
     text?: string;
     href?: string;
+    title?: string;
+    empty?: string;
     entries?: { label: string; content: Content }[];
+    technical?: { label: string; content: Content }[];
     items?: Content[];
-    columns?: { label: string }[];
-    rows?: { cells: Content[]; detail: Content }[];
+    columns?: { label: string; numeric?: boolean }[];
+    rows?: { cells: Content[]; detail: Content; href?: string }[];
 };
 const definitions = [
     ['consignas-camera-card', 'Consignas · Cámara', 'Lecturas físicas, consignas, ocupación y plan de la cámara.'],
@@ -274,7 +278,15 @@ class ConsignasCard extends HTMLElement {
                 this.form({ ...view, kind: 'form', method: 'get', fields: view.fields }, undefined, details);
                 this.body.append(details);
             }
-            this.links(view.links);
+            const links = Array.isArray(view.links) ? (view.links as Data[]) : [];
+            this.links(links.filter((link) => !link.write));
+            const editing = links.filter((link) => link.write);
+            if (editing.length > 1) {
+                const details = element('details');
+                details.append(element('summary', 'Registrar o modificar datos'));
+                this.links(editing, details);
+                this.body.append(details);
+            } else this.links(editing);
             this.content(view.content as unknown as Content, this.body);
             if (view.details) {
                 const details = element('details');
@@ -287,7 +299,7 @@ class ConsignasCard extends HTMLElement {
         this.body.scrollTop = 0;
         this.heading.focus({ preventScroll: true });
     }
-    private links(value: Data[string]) {
+    private links(value: Data[string], parent: HTMLElement = this.body) {
         if (!Array.isArray(value)) return;
         const links = element('div', undefined, 'actions');
         for (const item of value as Data[])
@@ -295,16 +307,16 @@ class ConsignasCard extends HTMLElement {
                 links.append(
                     button(String(item.label || 'Abrir'), () => this.task(() => this.navigate(String(item.href)))),
                 );
-        this.body.append(links);
+        if (links.childElementCount) parent.append(links);
     }
     private content(node: Content | undefined, parent: HTMLElement) {
         if (!node) return;
         if (node.kind === 'value') {
-            parent.append(
-                node.href
-                    ? button(node.text || 'Ver', () => this.task(() => this.navigate(node.href!)), 'link')
-                    : element('span', node.text || '—'),
-            );
+            const value = node.href
+                ? button(node.text || 'Ver', () => this.task(() => this.navigate(node.href!)), 'link')
+                : element('span', node.text || '—');
+            if (node.title) value.title = node.title;
+            parent.append(value);
             return;
         }
         if (node.kind === 'record') {
@@ -317,12 +329,18 @@ class ConsignasCard extends HTMLElement {
                 div.append(dd);
                 dl.append(div);
             }
-            parent.append(dl);
+            if (dl.childElementCount) parent.append(dl);
+            if (node.technical?.length) {
+                const details = element('details', undefined, 'technical');
+                details.append(element('summary', 'Detalles técnicos y referencias internas'));
+                this.content({ kind: 'record', entries: node.technical }, details);
+                parent.append(details);
+            }
             return;
         }
         if (node.kind === 'list') {
             if (!node.items?.length) {
-                parent.append(element('p', 'No hay registros.', 'muted'));
+                parent.append(element('p', node.empty || 'No hay registros.', 'muted'));
                 return;
             }
             const list = element('ul');
@@ -337,7 +355,10 @@ class ConsignasCard extends HTMLElement {
         if (node.kind === 'table') {
             const wrap = element('div', undefined, 'table');
             wrap.tabIndex = 0;
+            wrap.setAttribute('role', 'region');
+            wrap.setAttribute('aria-label', 'Registros de la consulta; desplaza para ver todas las columnas');
             const table = element('table');
+            table.append(element('caption', 'Registros de la consulta'));
             const head = element('thead');
             const tr = element('tr');
             for (const col of [...(node.columns || []), { label: 'Detalle' }]) {
@@ -350,16 +371,23 @@ class ConsignasCard extends HTMLElement {
             const body = element('tbody');
             for (const row of node.rows || []) {
                 const tr = element('tr');
-                for (const cell of row.cells) {
+                for (const [index, cell] of row.cells.entries()) {
                     const td = element('td');
+                    if (node.columns?.[index]?.numeric) td.className = 'numeric';
                     this.content(cell, td);
                     tr.append(td);
                 }
                 const td = element('td');
-                const details = element('details');
-                details.append(element('summary', 'Ver detalle'));
-                this.content(row.detail, details);
-                td.append(details);
+                if (
+                    row.detail &&
+                    (row.detail.entries?.length || row.detail.technical?.length || row.detail.kind !== 'record')
+                ) {
+                    const details = element('details');
+                    details.append(element('summary', 'Más información'));
+                    this.content(row.detail, details);
+                    td.append(details);
+                }
+                if (row.href) td.append(button('Abrir ficha', () => this.task(() => this.navigate(row.href!)), 'link'));
                 tr.append(td);
                 body.append(tr);
             }
@@ -497,6 +525,7 @@ class ConsignasCard extends HTMLElement {
                 'Selecciona una cámara existente en el editor. Esta cámara no está disponible en Consignas.',
             );
         const id = Number(chamber.id);
+        this.heading.textContent = this.config!.title || String(chamber.name);
         const result = await this.client!.get(`/workspace/chambers/${id}/setpoint`);
         const data = result.data as Data;
         if (!data.state || data.deferred) throw new Error('La cámara está sincronizando. Actualiza en unos instantes.');
@@ -526,12 +555,14 @@ class ConsignasCard extends HTMLElement {
             element(
                 'p',
                 applied
-                    ? `Temperatura: ${applied.temperature_min}–${applied.temperature_max} °C · Humedad: ${applied.humidity_min}–${applied.humidity_max} %`
+                    ? `Temperatura: ${decimal(applied.temperature_min)}–${decimal(applied.temperature_max)} °C · Humedad: ${decimal(applied.humidity_min)}–${decimal(applied.humidity_max)} %`
                     : 'Sin consigna definida.',
             ),
         );
         if (state.next_stage_on)
-            this.body.append(element('p', `Próximo cambio de etapa: ${state.next_stage_on}`, 'muted'));
+            this.body.append(
+                element('p', `Próximo cambio de etapa: ${calendarDate(String(state.next_stage_on))}`, 'muted'),
+            );
         const participants = (state.participants || []) as Data[];
         const codes = new Map<number, string>();
         await Promise.all(
@@ -542,12 +573,13 @@ class ConsignasCard extends HTMLElement {
         );
         this.body.append(element('h3', `Lotes presentes · ${participants.length}`));
         const list = element('ul');
+        if (!participants.length) this.body.append(element('p', 'No hay lotes en esta cámara.', 'muted'));
         for (const participant of participants) {
             const item = element('li');
             const reference = participant.lot_id === state.reference_lot_id ? ' · Referencia' : '';
             item.append(
                 button(
-                    `${codes.get(Number(participant.lot_id)) || `Lote ${participant.lot_id}`} · ${participant.quantity} piezas${reference}`,
+                    `${codes.get(Number(participant.lot_id)) || 'Lote sin código disponible'} · ${decimal(participant.quantity)} piezas${reference}`,
                     () => this.task(() => this.navigate(`/workspace/lots/${participant.lot_id}`)),
                     'link',
                 ),
@@ -600,7 +632,9 @@ class ConsignasCard extends HTMLElement {
                 element('small', name),
                 element(
                     'strong',
-                    available ? `${state.state} ${state.attributes.unit_of_measurement || unit}` : 'Sin lectura',
+                    available
+                        ? `${readingFormat.format(Number(state.state))} ${state.attributes.unit_of_measurement || unit}`
+                        : 'Sin lectura',
                 ),
             );
             this.live.append(metric);
@@ -696,7 +730,11 @@ class CardEditor extends HTMLElement {
                 input.setAttribute('list', choices.id);
                 Object.keys(this.state?.states || {})
                     .filter((id) => id.startsWith('sensor.'))
-                    .forEach((id) => choices.append(new Option(id, id)));
+                    .forEach((id) =>
+                        choices.append(
+                            new Option(sensorName(String(this.state!.states[id]!.attributes.friendly_name || id)), id),
+                        ),
+                    );
                 root.append(choices);
             }
         }

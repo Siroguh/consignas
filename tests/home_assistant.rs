@@ -95,7 +95,22 @@ async fn ha_cards_receive_idempotent_receipts_and_native_pagination(app: Applica
         .token(&token)
         .await
         .assert_ok()
+        .assert_json_path("title", "Ficha del lote · HA-LOT")
         .assert_json_path("data.data.code", "HA-LOT");
+    let trace = app
+        .get(format!("/api/home-assistant/workspace/lots/{lot}/trace"))
+        .token(&token)
+        .await;
+    trace.assert_ok();
+    let rendered = trace.json()["content"].to_string();
+    assert!(rendered.contains("Home Assistant operator"));
+    assert!(rendered.contains("12/11/2026"));
+    assert!(rendered.contains("HA-LOT"));
+    app.get(format!("/api/home-assistant/forms/patch-lots-lot?lot={lot}"))
+        .token(&token)
+        .await
+        .assert_ok()
+        .assert_json_path("title", "Corregir lote · HA-LOT");
     Ok(())
 }
 

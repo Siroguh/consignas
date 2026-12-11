@@ -1,4 +1,8 @@
-use super::operations::{self, Operation};
+use super::{
+    display,
+    operations::{self, Operation},
+    references,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -185,7 +189,7 @@ pub fn label(key: &str) -> String {
         "due_on" => "Salida de 102 / Entrada destino (calculada)",
         "exit_on" => "Salida de 102 (calculada)",
         "destination_entered_on" => "Entrada en destino (calculada)",
-        "destination_id" => "Cámara siguiente",
+        "destination_id" => "Destino",
         "timezone" => "Zona horaria",
         "state" => "Estado",
         "created_at" => "Creado el",
@@ -275,7 +279,11 @@ pub fn label(key: &str) -> String {
         "actions" => "Actuaciones",
         "findings" => "Hallazgos",
         "latest_revision" => "Última revisión",
-        _ => return key.replace('_', " "),
+        _ => {
+            return display::label(key)
+                .map(str::to_owned)
+                .unwrap_or_else(|| key.replace('_', " "));
+        }
     }
     .into()
 }
@@ -319,11 +327,13 @@ fn href(key: &str, value: &Value, path: &str) -> Option<String> {
     }
     let id = value.as_i64()?;
     let resource = match key {
-        "lot_id" => "lots",
         "registration_id" => "lot-registrations",
-        "chamber_id" | "destination_id" => "chambers",
+        "lot_id" | "reference_lot_id" | "next_reference_lot_id" | "published_lot_id" => "lots",
+        "chamber_id" | "destination_id" | "origin_chamber_id" | "source_chamber_id" | "initial_destination_id" => {
+            "chambers"
+        }
         "sensor_id" => "sensors",
-        "plan_id" => "plans",
+        "plan_id" | "source_plan_id" => "plans",
         "incident_id" => "incidents",
         "source_id" => "sources",
         "variant_id" => return Some(format!("/workspace/reading-variants/{id}/observations")),
@@ -369,10 +379,45 @@ fn href(key: &str, value: &Value, path: &str) -> Option<String> {
 }
 
 pub fn content(value: &Value, path: &str) -> Value {
-    if value.get("total").is_some() && value["data"].is_array() {
+    if value["data"].is_array()
+        && (value.get("total").is_some()
+            || value
+                .as_object()
+                .is_some_and(|o| o.keys().all(|k| k == "data" || pagination_key(k))))
+    {
         return node(&value["data"], "data", path);
     }
     node(value, "", path)
+}
+
+pub async fn present(value: &Value, path: &str) -> laravel::Result<Value> {
+    let mut result = content(value, path);
+    resolve(&mut result).await?;
+    Ok(result)
+}
+
+pub async fn resolve(content: &mut Value) -> laravel::Result<()> {
+    references::resolve(content).await
+}
+
+pub async fn heading(title: &str, params: &BTreeMap<String, String>) -> laravel::Result<String> {
+    references::heading(title, params).await
+}
+
+pub fn page_description(path: &str) -> &'static str {
+    if path.ends_with("/trace") {
+        "Operaciones del lote y cambios que afectaron a las condiciones de sus cámaras, incluidos los de otros lotes. La columna Lote identifica el lote de cada operación. Las correcciones conservan los registros originales."
+    } else if path.ends_with("/route") {
+        "Recorrido vigente entre cámaras, con las fechas y piezas de cada movimiento y las correcciones ya aplicadas."
+    } else if path.ends_with("/portions") {
+        "Dónde están las piezas del lote. Cada fila corresponde a una porción; los filtros permiten consultar también las que ya se han trasladado."
+    } else if path.ends_with("/readings") {
+        "Lecturas del sensor y su interpretación vigente. Las fechas se muestran en hora de Madrid; los filtros indican expresamente cuándo requieren UTC."
+    } else if path.ends_with("/revisions") || path.ends_with("/changes") || path.ends_with("/edits") {
+        "Cambios registrados, con su fecha, autor y motivo. Abre una revisión para consultar sus datos."
+    } else {
+        ""
+    }
 }
 
 pub fn summary(value: &Value) -> Option<String> {
@@ -463,28 +508,38 @@ fn node(value: &Value, key: &str, path: &str) -> Value {
         "sources" | "source" => "/sources",
         "plans" | "plan" => "/plans",
         "variants" => "/reading-variants",
-        "steps" | "rules" | "findings" | "limits" | "management" => "",
+        "operations" | "commands" => "/production-commands",
+        "movements" => "/movements",
+        "outputs" | "portions" => "/lot-portions",
+        "steps" | "rules" | "findings" | "limits" | "management" | "snapshot" | "payload" | "receipt" | "input"
+        | "definition" => "",
         _ => path,
     };
     match value {
         Value::Array(rows) if !rows.is_empty() && rows.iter().all(Value::is_object) => {
+            let rows: Vec<_> = rows.iter().map(|row| readable_record(row, key)).collect();
             let priorities = [
-                "id",
                 "code",
                 "name",
                 "title",
-                "entity_key",
-                "revision",
-                "chamber_id",
-                "lot_id",
-                "quantity",
-                "status",
-                "created_on",
                 "occurred_on",
-                "received_at",
+                "effective_on",
                 "observed_at",
+                "kind",
+                "lot_id",
+                "chamber_id",
+                "input_portion_id",
+                "destination_id",
+                "quantity",
+                "initial_quantity",
                 "numeric_value",
                 "metric",
+                "status",
+                "state",
+                "created_on",
+                "received_at",
+                "recorded_at",
+                "actor_id",
             ];
             let priorities: &[&str] = if key == "steps" {
                 &[
@@ -495,28 +550,69 @@ fn node(value: &Value, key: &str, path: &str) -> Value {
                     "humidity_min",
                     "humidity_max",
                 ]
+            } else if matches!(key, "operations" | "commands") {
+                &[
+                    "occurred_on",
+                    "kind",
+                    "lot_id",
+                    "quantity",
+                    "destination_id",
+                    "actor_id",
+                ]
+            } else if key == "movements" {
+                &[
+                    "occurred_on",
+                    "input_portion_id",
+                    "destination_id",
+                    "quantity",
+                    "status",
+                ]
+            } else if key == "setpoints" {
+                &["effective_on", "chamber_id", "cause", "quantity_present", "actor_id"]
+            } else if path.ends_with("/readings") {
+                &[
+                    "reading_observed_at",
+                    "numeric_value",
+                    "unit",
+                    "value_status",
+                    "quality",
+                    "excluded",
+                ]
+            } else if path.ends_with("/versions") || path.ends_with("/revisions") {
+                &["revision", "title", "recorded_at", "published_at", "actor_id", "reason"]
             } else {
                 &priorities
             };
             let keys: Vec<String> = priorities
                 .iter()
-                .filter(|key| rows.iter().any(|r| r.get(**key).is_some()))
+                .filter(|key| !technical_field(key, path) && rows.iter().any(|r| r.get(**key).is_some()))
                 .take(6)
                 .map(|k| (*k).into())
                 .collect();
             let keys = if keys.is_empty() {
-                rows[0].as_object().unwrap().keys().take(5).cloned().collect()
+                rows[0]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .filter(|k| !technical_field(k, path) && !pagination_key(k))
+                    .take(5)
+                    .cloned()
+                    .collect()
             } else {
                 keys
             };
             let columns: Vec<_> = keys
                 .iter()
-                .map(|k| json!({"label":label(k),"numeric": rows.iter().any(|r|r[k].is_number()) || matches!(k.as_str(),"temperature_min"|"temperature_max"|"humidity_min"|"humidity_max")}))
+                .map(|k| json!({"label":label(k),"numeric": !k.ends_with("_id") && (rows.iter().any(|r|r[k].is_number()) || matches!(k.as_str(),"quantity"|"initial_quantity"|"numeric_value"|"temperature_min"|"temperature_max"|"humidity_min"|"humidity_max"))}))
                 .collect();
             let rows: Vec<_> = rows
                 .iter()
                 .map(|row| {
-                    let cells: Vec<_> = keys.iter().map(|key| node(&row[key], key, path)).collect();
+                    let target = record_href(row, path);
+                    let cells: Vec<_> = keys
+                        .iter()
+                        .map(|key| property(&row[key], key, path, target.as_deref()))
+                        .collect();
                     let detail: serde_json::Map<String, Value> = row
                         .as_object()
                         .unwrap()
@@ -524,18 +620,225 @@ fn node(value: &Value, key: &str, path: &str) -> Value {
                         .filter(|(k, _)| !keys.contains(k))
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
-                    json!({"cells":cells,"detail":node(&Value::Object(detail),"",path)})
+                    json!({"cells":cells,"detail":node(&Value::Object(detail),"",path),"href":target})
                 })
                 .collect();
             json!({"kind":"table","columns":columns,"rows":rows})
         }
-        Value::Array(items) => json!({"kind":"list","items":items.iter().map(|v|node(v,key,path)).collect::<Vec<_>>()}),
+        Value::Array(items) => {
+            let item_key = match key {
+                "lots" => "lot_id",
+                "chambers" => "chamber_id",
+                "sensors" => "sensor_id",
+                _ => key,
+            };
+            json!({"kind":"list","empty":empty_message(key),"items":items.iter().map(|v|node(v,item_key,path)).collect::<Vec<_>>()})
+        }
         Value::Object(object) => {
-            json!({"kind":"record","entries":object.iter().filter(|(k,_)| !["next_before","next_after","next_page_url","prev_page_url","first_page_url","last_page_url","links","path"].contains(&k.as_str())).map(|(k,v)|json!({"label":label(k),"content":node(v,k,path)})).collect::<Vec<_>>()})
+            let target = record_href(value, path);
+            let mut fields: Vec<_> = object.iter().filter(|(k, _)| !pagination_key(k)).collect();
+            fields.sort_by_key(|(k, _)| priority(k));
+            let entries: Vec<_> = fields.iter().filter(|(k,_)| !technical_field(k, path)).map(|(k,v)| {
+                json!({"label":if k.as_str()=="data" {"Información principal".into()} else {label(k)},"content":property(v,k,path,target.as_deref())})
+            }).collect();
+            let technical: Vec<_> = fields
+                .iter()
+                .filter(|(k, _)| technical_field(k, path))
+                .map(|(k, v)| json!({"label":label(k),"content":node(v,k,"")}))
+                .collect();
+            json!({"kind":"record","entries":entries,"technical":technical})
         }
         _ => {
-            json!({"kind":"value","text":if key=="duration_days" && value.is_null(){"Hasta finalizar".into()}else{text(value)},"href":href(key,value,path)})
+            json!({"kind":"value","text":if key=="duration_days" && value.is_null(){"Hasta finalizar".into()}else{display::text(key,value)},"title":value.as_str().filter(|_| key.ends_with("_at")),"href":href(key,value,path),"reference":references::reference(key,value)})
         }
+    }
+}
+
+fn property(value: &Value, key: &str, path: &str, target: Option<&str>) -> Value {
+    let mut result = node(value, key, path);
+    if matches!(key, "code" | "name" | "title")
+        && value.is_string()
+        && let Some(href) = target
+    {
+        result["href"] = json!(href);
+    }
+    result
+}
+
+fn record_href(row: &Value, path: &str) -> Option<String> {
+    if let Some(target) = href("registration_id", &row["registration_id"], path) {
+        return Some(target);
+    }
+    if let Some(target) = href("action_id", &row["action_id"], path) {
+        return Some(target);
+    }
+    if let Some(target) = href("revision", &row["revision"], path) {
+        return Some(target);
+    }
+    if let Some(id) = row["variant_id"].as_i64() {
+        return Some(format!("/workspace/reading-variants/{id}/observations"));
+    }
+    if let Some(id) = row["movement_id"].as_i64() {
+        return Some(format!("/workspace/movements/{id}"));
+    }
+    href("id", &row["id"], path).or_else(|| {
+        let id = row["id"].as_i64()?;
+        if ["/lots", "/chambers", "/plans", "/sensors", "/incidents", "/sources"]
+            .iter()
+            .any(|root| path == format!("{root}/{id}"))
+        {
+            return Some(format!("/workspace{path}"));
+        }
+        None
+    })
+}
+
+fn readable_record(row: &Value, key: &str) -> Value {
+    let mut row = row.clone();
+    if row["observation"].is_object() {
+        for field in ["numeric_value", "unit", "value_status", "quality", "excluded"] {
+            row[field] = row["observation"][field].clone();
+        }
+        row["reading_observed_at"] = row["observation"]["observed_at"].clone();
+    }
+    if matches!(key, "operations" | "commands") {
+        for field in [
+            "quantity",
+            "destination_id",
+            "chamber_id",
+            "received_on",
+            "code",
+            "lot_id",
+        ] {
+            let value = row["payload"]["input"][field].clone();
+            let value = if value.is_null() {
+                row["payload"][field].clone()
+            } else {
+                value
+            };
+            if !value.is_null() && row.get(field).is_none() {
+                row[field] = value;
+            }
+        }
+        for field in ["quantity", "lot_id"] {
+            if row.get(field).is_none() && !row["receipt"][field].is_null() {
+                row[field] = row["receipt"][field].clone();
+            }
+        }
+    }
+    row
+}
+
+fn pagination_key(key: &str) -> bool {
+    key.starts_with("next_")
+        && matches!(
+            key,
+            "next_before" | "next_after" | "next_before_command" | "next_before_setpoint"
+        )
+        || matches!(
+            key,
+            "next_page_url"
+                | "prev_page_url"
+                | "first_page_url"
+                | "last_page_url"
+                | "links"
+                | "path"
+                | "current_page"
+                | "last_page"
+                | "per_page"
+        )
+}
+
+fn technical(key: &str) -> bool {
+    if references::resource(key).is_some() {
+        return false;
+    }
+    matches!(
+        key,
+        "id" | "command_id"
+            | "operation_id"
+            | "entity_key"
+            | "code_hash"
+            | "payload"
+            | "receipt"
+            | "sealed_at"
+            | "revision"
+            | "current_revision"
+            | "catalogue_revision"
+            | "edit_revision"
+            | "route_revision"
+            | "lot_revision"
+            | "timezone"
+            | "editable"
+            | "movement_time_precision"
+            | "setpoint_basis"
+            | "installation_key"
+    ) || key.ends_with("_id")
+        || key.ends_with("_hash")
+        || key.starts_with("expected_")
+        || label(key) == key.replace('_', " ")
+}
+
+fn technical_field(key: &str, path: &str) -> bool {
+    if key == "revision" && (path.ends_with("/versions") || path.ends_with("/revisions")) {
+        return false;
+    }
+    technical(key)
+        || key == "code"
+            && ["/chambers", "/plans", "/sources", "/sensors"]
+                .iter()
+                .any(|root| path == *root || path.starts_with(&format!("{root}/")))
+}
+
+fn priority(key: &str) -> usize {
+    [
+        "code",
+        "name",
+        "title",
+        "data",
+        "lot",
+        "status",
+        "state",
+        "created_on",
+        "received_on",
+        "due_on",
+        "occurred_on",
+        "effective_on",
+        "quantity",
+        "initial_quantity",
+        "unfinished_quantity",
+        "finished",
+        "lot_id",
+        "chamber_id",
+        "input_portion_id",
+        "destination_id",
+        "metric",
+        "numeric_value",
+        "unit",
+        "description",
+        "reason",
+        "actor_id",
+        "responsible_actor_id",
+        "recorded_at",
+        "intake",
+        "movements",
+        "operations",
+        "setpoints",
+    ]
+    .iter()
+    .position(|k| *k == key)
+    .unwrap_or(100)
+}
+
+fn empty_message(key: &str) -> &'static str {
+    match key {
+        "operations" | "commands" => "Todavía no hay operaciones registradas.",
+        "movements" => "Este lote todavía no tiene movimientos.",
+        "setpoints" => "No hay consignas registradas para esta consulta.",
+        "readings" => "No hay lecturas en el periodo seleccionado.",
+        "revisions" => "No se han registrado correcciones.",
+        "unknown_intervals" => "No hay tramos pendientes de completar.",
+        _ => "No hay resultados para esta consulta.",
     }
 }
 

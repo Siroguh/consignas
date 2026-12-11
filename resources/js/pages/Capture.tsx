@@ -8,7 +8,6 @@ export default function Capture({
     content,
     configured,
     can_write,
-    version,
 }: {
     content: ContentNode;
     configured: boolean;
@@ -20,7 +19,7 @@ export default function Capture({
         <Layout title="Captura y recepción">
             <PageHeader
                 title="Captura y recepción"
-                description={`Catálogo que utiliza Home Assistant. Laravel ${version}.`}
+                description="Fuentes y sensores que envían las lecturas de temperatura y humedad."
             />
             <Content node={content} />
             {configured && can_write && (

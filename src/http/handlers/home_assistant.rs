@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::http::workspace::{forms, operations};
+use crate::http::workspace::{forms, operations, presentation};
 use crate::models::ApiToken;
 
 pub async fn index(Authenticated(token): Authenticated<ApiToken>) -> Json<Value> {
@@ -54,8 +54,9 @@ pub async fn show(
         ));
     }
     let form = forms::form(&op, &params).await?;
+    let title = presentation::heading(op.title, &params).await?;
     Ok(Json(
-        json!({"kind":"form","phase":"input","operation":op.id,"title":op.title,
+        json!({"kind":"form","phase":"input","operation":op.id,"title":title,
         "description":form.description.unwrap_or_else(||super::workspace::form_description(op.schema).into()),
         "fields":form.fields,"blocked":form.blocked,"submit_label":form.submit_label,
         "method":op.method,"action":op.url(&params,false).or_abort(422)?}),

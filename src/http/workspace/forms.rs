@@ -189,7 +189,7 @@ fn status() -> Field {
 }
 fn before() -> Vec<Field> {
     vec![
-        field("before", "Antes del identificador o revisión", "number").optional(),
+        field("before", "Continuación de la consulta", "hidden").optional(),
         field("limit", "Resultados por página", "number").value(50),
     ]
 }
@@ -266,12 +266,12 @@ pub fn schema(name: &str) -> Vec<Field> {
                 &[("false", "No"), ("true", "Sí")],
             )
             .value("false"),
-            field("after", "Después de la porción", "number").optional(),
+            field("after", "Continuación de la consulta", "hidden").optional(),
             field("limit", "Resultados por página", "number").value(50),
         ],
         "trace" => vec![
-            field("before_command", "Operaciones anteriores a", "number").optional(),
-            field("before_setpoint", "Consignas anteriores a", "number").optional(),
+            field("before_command", "Continuación de operaciones", "hidden").optional(),
+            field("before_setpoint", "Continuación de consignas", "hidden").optional(),
             field("limit", "Resultados por página", "number").value(50),
         ],
         "on" => vec![field("on", "Fecha de consulta", "date")],
@@ -282,7 +282,7 @@ pub fn schema(name: &str) -> Vec<Field> {
         ],
         "chamber_sensors" => vec![
             field("at", "Instante de consulta (UTC)", "datetime-local"),
-            field("after", "Después del identificador", "number").optional(),
+            field("after", "Continuación de la consulta", "hidden").optional(),
             choice(
                 "include_archived",
                 "Incluir archivados",
@@ -305,7 +305,7 @@ pub fn schema(name: &str) -> Vec<Field> {
             field("received_from", "Recibidas desde (UTC)", "datetime-local"),
             field("received_to", "Recibidas hasta (UTC)", "datetime-local"),
             field("reading_id", "Lectura concreta", "number").optional(),
-            field("after", "Después del identificador", "number").optional(),
+            field("after", "Continuación de la consulta", "hidden").optional(),
             field("limit", "Resultados por página", "number").value(50),
         ],
         "resolutions" => {
@@ -498,7 +498,7 @@ pub fn schema(name: &str) -> Vec<Field> {
                     "Correcciones de movimientos posteriores",
                     "list",
                     vec![
-                        field("movement_id", "Movimiento", "number"),
+                        field("movement_id", "Movimiento", "lookup"),
                         revision(),
                         group("definition", "Corrección", "object", definition()),
                         group(
@@ -506,7 +506,7 @@ pub fn schema(name: &str) -> Vec<Field> {
                             "Origen tras rehacer el recorrido",
                             "object",
                             vec![
-                                field("movement_id", "Movimiento de origen", "number"),
+                                field("movement_id", "Movimiento de origen", "lookup"),
                                 choice(
                                     "branch",
                                     "Porción",
@@ -682,7 +682,7 @@ pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
     if matches!(op.schema, "lot" | "lot_intake")
         && let Some(field) = fields.iter_mut().find(|f| f.name == "destination_id")
     {
-        field.options = db::query!("SELECT jsonb_build_object('value',id::text,'label',code || ' · ' || name) FROM chambers WHERE kind='chamber' AND archived_at IS NULL AND code <> 'villarroya-01-01-102' ORDER BY code,id")
+        field.options = db::query!("SELECT jsonb_build_object('value',id::text,'label',name) FROM chambers WHERE kind='chamber' AND archived_at IS NULL AND code <> 'villarroya-01-01-102' ORDER BY code,id")
             .select_as().await?;
     }
     let blocked = defaults["published"] == true
@@ -710,8 +710,8 @@ pub async fn form(op: &Operation, params: &BTreeMap<String, String>) -> laravel:
     } else if op.schema == "lot_intake" {
         Some(format!(
             "Entrada en 102: {}. Salida de 102 / Entrada destino: {} (calculada). La estancia dura 15 días naturales de Madrid. Al corregir la entrada se recalcula la fecha conjunta de salida y entrada en destino; no se edita por separado.",
-            defaults["received_on"].as_str().unwrap_or("Sin dato"),
-            defaults["due_on"].as_str().unwrap_or("Sin dato")
+            super::display::date(defaults["received_on"].as_str().unwrap_or("No consta")),
+            super::display::date(defaults["due_on"].as_str().unwrap_or("No consta"))
         ))
     } else if matches!(op.schema, "lot_revision" | "lot_edit") && defaults["managed_intake"] == true {
         Some("Corrige el código del lote. Para cambiar la fecha de entrada o la cámara siguiente, abre «Corregir entrada y destino inicial» en la ficha del lote.".into())
@@ -808,17 +808,27 @@ pub async fn populate(fields: &mut [Field]) -> laravel::Result<()> {
 }
 
 pub async fn options(name: &str) -> laravel::Result<Vec<Value>> {
-    let result = match name {
-        "chamber" | "chamber_id" | "destination_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',code || ' · ' || name) FROM chambers ORDER BY code,id").select_as().await?,
-        "lot" | "lot_id" | "next_reference_lot_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',code) FROM lots ORDER BY code,id").select_as().await?,
-        "plan" => db::query!("SELECT jsonb_build_object('value',id::text,'label',code || ' · ' || name) FROM plans ORDER BY code,id").select_as().await?,
+    let mut result: Vec<Value> = match name {
+        "chamber" | "chamber_id" | "destination_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',name || CASE WHEN archived_at IS NULL THEN '' ELSE ' (archivada)' END) FROM chambers ORDER BY code,id").select_as().await?,
+        "lot" | "lot_id" | "next_reference_lot_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',code) FROM effective_lots ORDER BY code,id").select_as().await?,
+        "plan" => db::query!("SELECT jsonb_build_object('value',id::text,'label',name) FROM plans ORDER BY name,id").select_as().await?,
         "source_plan_id" => db::query!("SELECT jsonb_build_object('value',p.id::text,'label',p.name) FROM plans p WHERE p.archived_at IS NULL AND EXISTS(SELECT 1 FROM plan_versions v WHERE v.plan_id=p.id AND v.published_at IS NOT NULL) ORDER BY p.name,p.id").select_as().await?,
-        "plan_version_id" => db::query!("SELECT jsonb_build_object('value',v.id::text,'label',p.code || ' · v' || v.revision || ' · ' || v.title) FROM plan_versions v JOIN plans p ON p.id=v.plan_id WHERE v.published_at IS NOT NULL ORDER BY p.code,v.revision DESC").select_as().await?,
-        "sensor" => db::query!("SELECT jsonb_build_object('value',id::text,'label',name || ' · ' || entity_key) FROM sensors ORDER BY name,id").select_as().await?,
+        "plan_version_id" => db::query!("SELECT jsonb_build_object('value',v.id::text,'label',p.name || ' · versión ' || v.revision || ' · ' || v.title) FROM plan_versions v JOIN plans p ON p.id=v.plan_id WHERE v.published_at IS NOT NULL ORDER BY p.name,v.revision DESC").select_as().await?,
+        "sensor" => db::query!("SELECT jsonb_build_object('value',id::text,'label',name) FROM sensors ORDER BY name,id").select_as().await?,
         "source" | "source_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',name) FROM sources ORDER BY name,id").select_as().await?,
         "responsible_actor_id" => db::query!("SELECT jsonb_build_object('value',id::text,'label',label) FROM actors WHERE kind='person' ORDER BY label,id").select_as().await?,
+        "incident" => db::query!("SELECT jsonb_build_object('value',i.id::text,'label',r.title) FROM incidents i JOIN LATERAL (SELECT title FROM incident_revisions WHERE incident_id=i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true ORDER BY i.id DESC").select_as().await?,
+        "portion" => db::query!("SELECT jsonb_build_object('value',p.id::text,'label',l.code || ' · ' || c.name || ' · ' || p.quantity::text || ' piezas') FROM lot_portions p JOIN effective_lots l ON l.id=p.lot_id JOIN chambers c ON c.id=p.chamber_id WHERE NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id=p.id) ORDER BY l.code,c.name,p.id").select_as().await?,
+        "movement" | "movement_id" => db::query!("SELECT jsonb_build_object('value',m.movement_id::text,'label',l.code || ' · ' || to_char(m.occurred_on,'DD/MM/YYYY') || ' · ' || origin.name || ' → ' || COALESCE(destination.name,'Cancelado')) FROM effective_movements m JOIN effective_lots l ON l.id=m.lot_id JOIN lot_portions p ON p.id=m.input_portion_id JOIN chambers origin ON origin.id=p.chamber_id LEFT JOIN chambers destination ON destination.id=m.destination_id ORDER BY m.occurred_on DESC,m.movement_id DESC").select_as().await?,
         _ => vec![],
     };
+    if name == "sensor" {
+        for option in &mut result {
+            if let Some(label) = option["label"].as_str() {
+                option["label"] = json!(super::display::sensor_name(label));
+            }
+        }
+    }
     Ok(result)
 }
 
@@ -845,7 +855,12 @@ pub fn normalize(fields: &[Field], input: &mut serde_json::Map<String, Value>) {
                     input.insert(field.name.clone(), Value::Null);
                 }
             }
-        } else if matches!(field.kind.as_str(), "number" | "lookup") {
+        } else if matches!(field.kind.as_str(), "number" | "lookup")
+            || matches!(
+                field.name.as_str(),
+                "before" | "after" | "before_command" | "before_setpoint"
+            )
+        {
             if let Some(Value::String(value)) = input.get(&field.name)
                 && let Ok(number) = value.parse::<i64>()
             {
@@ -903,7 +918,10 @@ pub fn parameter(name: &str) -> Field {
     field(
         name,
         label,
-        if matches!(name, "lot" | "chamber" | "sensor" | "plan" | "source") {
+        if matches!(
+            name,
+            "lot" | "chamber" | "sensor" | "plan" | "source" | "incident" | "portion" | "movement"
+        ) {
             "lookup"
         } else if name == "action" {
             "text"

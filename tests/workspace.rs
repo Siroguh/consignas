@@ -112,6 +112,166 @@ async fn historical_registration_forms_save_partial_data_and_review_descendant_c
     Ok(())
 }
 
+fn readable_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(object) => object
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "technical" | "href" | "title"))
+            .map(|(_, value)| readable_text(value))
+            .collect::<Vec<_>>()
+            .join(" "),
+        serde_json::Value::Array(values) => values.iter().map(readable_text).collect::<Vec<_>>().join(" "),
+        serde_json::Value::String(value) => value.clone(),
+        _ => String::new(),
+    }
+}
+
+#[laravel::test]
+async fn lot_screens_show_names_dates_and_human_history_without_changing_the_api(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::api_tokens;
+    use serde_json::Value;
+    let user = operator(true).await?;
+    app.travel_to("2026-12-11T12:00:00Z".parse::<laravel::time::Timestamp>()?);
+    let chamber = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-408'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let (_, token) = api_tokens::issue(user.actor_id.unwrap(), "Pantallas", true, true, true, 1).await?;
+    let response = app.post("/api/lots").token(&token).json(json!({"command_id":str::uuid(),"code":"2026/472601","quantity":"775","occurred_on":"2026-11-19","destination_id":chamber,"reason":"Recepción revisada"})).await;
+    response.assert_ok();
+    let lot = response.json()["lot_id"].as_i64().unwrap();
+    app::actions::lot_intakes::transfer_due(lot).await?;
+    app.get(format!("/workspace/lots/{lot}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("title", "Ficha del lote · 2026/472601")
+        .satisfies("content", |content: Value| {
+            let visible = readable_text(&content);
+            visible.contains("408 Postsalado")
+                && visible.contains("102 Salado")
+                && visible.contains("Operador de prueba")
+                && visible.contains("19/11/2026")
+                && visible.contains("04/12/2026")
+                && !visible.contains("revision id")
+                && !visible.contains("Identificador")
+                && !visible.contains("2026-11-19")
+        });
+    for (suffix, expected) in [
+        ("portions", "408 Postsalado"),
+        ("route", "408 Postsalado"),
+        ("trace", "Entrada de lote"),
+    ] {
+        app.get(format!("/workspace/lots/{lot}/{suffix}"))
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .satisfies("content", |content: Value| {
+                let visible = readable_text(&content);
+                visible.contains(expected)
+                    && visible.contains("775")
+                    && !visible.contains("payload")
+                    && !visible.contains("command id")
+                    && !visible.contains("Identificador")
+            });
+    }
+    app.get(format!("/api/lots/{lot}/intake"))
+        .token(&token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.destination_id", chamber)
+        .assert_json_path("data.received_on", "2026-11-19")
+        .assert_json_path("data.due_on", "2026-12-04");
+    Ok(())
+}
+
+#[laravel::test]
+async fn catalogues_and_forms_use_business_names_and_preserve_resource_links(app: Application) -> laravel::Result<()> {
+    use serde_json::Value;
+    let user = operator(true).await?;
+    app.get("/workspace/chambers")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            let visible = readable_text(&content);
+            visible.contains("408 Postsalado")
+                && !visible.contains("villarroya-01-01")
+                && !visible.contains("Identificador")
+                && !visible.contains("catalogue revision")
+                && content["rows"].as_array().unwrap().iter().all(|row| {
+                    row["href"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("/workspace/chambers/"))
+                })
+        });
+    app.get("/workspace/lots/new")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("fields", |fields: Vec<Value>| {
+            fields.iter().find(|field| field["name"] == "destination_id").unwrap()["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| option["label"] == "408 Postsalado" && option["value"].is_string())
+        });
+    let source_key = str::uuid();
+    let source = db::query!(
+        "INSERT INTO sources(installation_key,name) VALUES ({source_key},'Captura de fábrica') RETURNING id"
+    )
+    .insert_returning_id()
+    .await?
+    .unwrap();
+    app.post("/workspace/sensors").acting_as(&user).json(json!({"command_id":str::uuid(),"source_id":source,"entity_key":"sensor.postsala","metric":"temperature","name":"Temperatura postsalado","reason":"Alta"})).header("accept","text/html").await.assert_redirect();
+    app.get("/workspace/sensors")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .satisfies("content", |content: Value| {
+            let visible = readable_text(&content);
+            visible.contains("Temperatura postsalado")
+                && visible.contains("Captura de fábrica")
+                && !visible.contains("sensor.postsala")
+        });
+    Ok(())
+}
+
+#[laravel::test]
+fn display_preserves_codes_prose_decimal_precision_and_local_calendar_dates() {
+    let content = app::http::workspace::presentation::content(
+        &json!({
+            "code":"000123", "reason":"open", "created_on":"2026-03-29",
+            "recorded_at":"2026-03-29T01:30:00Z", "quantity":"9007199254740993",
+            "temperature_min":"-12.345678900", "ends_on":null,
+            "command_id":"bff7d32a-759b-4b90-ac7d-31a8373b9c9b"
+        }),
+        "/lots",
+    );
+    let visible = readable_text(&content);
+    assert!(visible.contains("000123"));
+    assert!(visible.contains("open"));
+    assert!(visible.contains("29/03/2026 03:30:00 (Madrid)"));
+    assert!(visible.contains("9.007.199.254.740.993"));
+    assert!(visible.contains("-12,3456789"));
+    assert!(visible.contains("Sin fecha de fin"));
+    assert!(!visible.contains("bff7d32a"));
+    assert!(content["technical"].to_string().contains("bff7d32a"));
+    let sensors = app::http::workspace::presentation::content(
+        &json!([
+            {"name":"sensor.camara_413_2_temperature","metric":"temperature"},
+            {"name":"Sonda norte","metric":"humidity"}
+        ]),
+        "/sensors",
+    );
+    let visible = readable_text(&sensors);
+    assert!(visible.contains("Temperatura · Cámara 413 · sensor 2"));
+    assert!(visible.contains("Sonda norte"));
+    assert!(!visible.contains("sensor.camara_"));
+}
+
 fn proxied_app() -> Application {
     app::testing::configure()
         .with_env("APP_URL", "http://localhost")
@@ -884,7 +1044,7 @@ async fn workspace_intake_correction_keeps_derived_dates_and_managed_actions_rea
         .assert_inertia()
         .satisfies("content", |content: Value| {
             let content = content.to_string();
-            content.contains("2026-10-15") && content.contains("2026-10-30") && content.contains("Pendiente")
+            content.contains("15/10/2026") && content.contains("30/10/2026") && content.contains("Pendiente")
         })
         .satisfies("links", |links: Vec<Value>| {
             links
@@ -897,7 +1057,7 @@ async fn workspace_intake_correction_keeps_derived_dates_and_managed_actions_rea
         .assert_inertia()
         .component("Form")
         .satisfies("description", |description: String| {
-            description.contains("2026-10-30") && description.contains("calculada")
+            description.contains("30/10/2026") && description.contains("calculada")
         })
         .satisfies("fields", |fields: Vec<Value>| {
             fields
@@ -947,7 +1107,7 @@ async fn workspace_intake_correction_keeps_derived_dates_and_managed_actions_rea
         .acting_as(&user)
         .await
         .assert_inertia()
-        .satisfies("description", |description: String| description.contains("2026-10-31"))
+        .satisfies("description", |description: String| description.contains("31/10/2026"))
         .satisfies("fields", |fields: Vec<Value>| {
             fields
                 .iter()
@@ -1337,12 +1497,7 @@ async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Applicati
         .await
         .assert_inertia()
         .satisfies("content", |content: Value| {
-            let rows = &content["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| entry["label"] == "Registros")
-                .unwrap()["content"]["rows"];
+            let rows = &content["rows"];
             rows.as_array().unwrap().len() == 1 && content.to_string().contains("Comprobación corregida")
         })
         .satisfies("links", |links: Vec<Value>| {
@@ -1355,16 +1510,7 @@ async fn ui_json_forms_cover_the_production_and_incident_workflow(app: Applicati
         .await
         .assert_inertia()
         .satisfies("content", |content: Value| {
-            content["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| entry["label"] == "Registros")
-                .unwrap()["content"]["rows"]
-                .as_array()
-                .unwrap()
-                .len()
-                == 2
+            content["rows"].as_array().unwrap().len() == 2
         });
     app.get(format!("/workspace/incidents/{incident}/actions/{action}/edit"))
         .acting_as(&user)
