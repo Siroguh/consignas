@@ -9,7 +9,7 @@ Las reglas acordadas se conservan en [Decisiones de la aplicación](docs/databas
 - La interfaz utiliza los mismos handlers, políticas y acciones de la API. Los formularios no calculan reglas de negocio en el navegador.
 - PostgreSQL y la aplicación se ejecutan en dos contenedores separados. El contenedor de la aplicación ejecuta también el procesamiento periódico.
 - El despliegue en Dokploy utiliza `compose.dokploy.yaml`. Nginx Proxy Manager publica `https://consignas.villarroya.org` y reenvía a `http://192.168.1.4:18080`. PostgreSQL no publica un puerto en el servidor.
-- `TRUSTED_PROXIES` contiene las direcciones del proxy, separadas por comas. Dokploy utiliza `192.168.1.2` para conservar HTTPS en las redirecciones y reconocer las cabeceras reenviadas por Nginx Proxy Manager.
+- `TRUSTED_PROXIES` contiene direcciones IPv4 o IPv6 explícitas, separadas por comas; no admite comodines, redes, nombres de host ni entradas vacías. Una configuración inválida impide el arranque; dejar la variable vacía no confía en ningún proxy. Dokploy utiliza `192.168.1.2` para conservar HTTPS en las redirecciones y reconocer las cabeceras reenviadas por Nginx Proxy Manager.
 - La integración se distribuye desde este repositorio mediante HACS, con el dominio `registros_camaras_v2`.
 - Home Assistant captura, conserva y entrega los reportes. La aplicación calcula las condiciones e incidencias.
 - Las cantidades se cuentan en piezas. Cada lote conserva su identidad al dividirse entre cámaras y volver a reunirse.

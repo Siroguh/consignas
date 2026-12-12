@@ -3,9 +3,11 @@ use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use laravel::validation::Validate;
+use laravel::validation::{Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use super::observation_numeric;
 
 #[derive(Deserialize, Serialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -29,12 +31,15 @@ pub struct Correction {
 
 pub async fn publish(variant: i64, actor: i64, input: &Correction) -> laravel::Result<Value> {
     let value = &input.interpretation;
-    let numeric: Option<Decimal> = value
+    let numeric: Option<Decimal> = match value
         .numeric_value
-        .as_ref()
-        .map(|text| text.parse())
+        .as_deref()
+        .map(observation_numeric::parse)
         .transpose()
-        .map_err(|_| laravel::abort(422))?;
+    {
+        Ok(numeric) => numeric,
+        Err(error) => invalid!("interpretation.numeric_value" => error),
+    };
     if !(1..i32::MAX).contains(&input.expected_revision)
         || input.reason.trim().is_empty()
         || input.reason.len() > 4096

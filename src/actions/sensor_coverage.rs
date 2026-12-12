@@ -3,10 +3,12 @@ use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::models::Sensor;
+
+use super::observation_numeric;
 
 pub const POLICY_VERSION: &str = "observed-time-one-hour-reviewed-evidence-v2";
 pub const MAX_SILENCE_SECONDS: i64 = 3600;
@@ -201,6 +203,9 @@ fn missing_reason(group: &[Report], metric: &str) -> Option<&'static str> {
             return Some(reason);
         }
     }
+    if group.iter().any(|report| report.numeric_value.is_none()) {
+        return Some("invalid_value");
+    }
     let unit = match metric {
         "temperature" => "°C",
         "humidity" => "%",
@@ -210,9 +215,6 @@ fn missing_reason(group: &[Report], metric: &str) -> Option<&'static str> {
         return Some("unsupported_unit");
     }
     let first = group.first()?.numeric_value.as_ref();
-    if first.is_none() {
-        return Some("invalid_value");
-    }
     if group.iter().any(|report| report.numeric_value.as_ref() != first) {
         return Some("ambiguous_timestamp");
     }
@@ -361,8 +363,15 @@ struct Report {
     observation_id: Option<i64>,
     observed_at: Timestamp,
     value_status: Option<String>,
+    #[serde(deserialize_with = "deserialize_usable_numeric_value")]
     numeric_value: Option<Decimal>,
     unit: Option<String>,
     conflicted: bool,
     quality: Option<String>,
+}
+
+fn deserialize_usable_numeric_value<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Decimal>, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?;
+    // Historical unreadable numerics remain reports, producing invalid_value with their evidence IDs...
+    Ok(text.and_then(|text| observation_numeric::parse(&text).ok()))
 }

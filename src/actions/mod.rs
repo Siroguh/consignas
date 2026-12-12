@@ -17,6 +17,7 @@ pub mod lot_revisions;
 pub mod manual_setpoints;
 pub mod movement_replay;
 pub mod movement_revisions;
+mod observation_numeric;
 pub mod observation_versions;
 pub mod plan_stages;
 pub mod plans;

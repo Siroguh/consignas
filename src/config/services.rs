@@ -1,9 +1,26 @@
 use laravel::config::Section;
+use std::net::{AddrParseError, IpAddr};
+use std::str::FromStr;
 
 #[derive(Clone, Section)]
 pub struct ReverseProxy {
     #[env("TRUSTED_PROXIES")]
-    pub trusted_proxies: Option<String>,
+    pub trusted_proxies: Option<TrustedProxies>,
+}
+
+#[derive(Clone)]
+pub struct TrustedProxies(pub Vec<IpAddr>);
+
+impl FromStr for TrustedProxies {
+    type Err = AddrParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value
+            .split(',')
+            .map(|address| address.trim().parse())
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
 }
 
 #[derive(Debug, Clone, Section)]

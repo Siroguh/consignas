@@ -4,7 +4,9 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-const NORMALIZER: &str = "ha-state-decimal-v1";
+use super::observation_numeric;
+
+const NORMALIZER: &str = "ha-state-decimal-v2";
 
 #[derive(Debug, db::FromRow)]
 pub struct Claim {
@@ -201,9 +203,9 @@ fn interpret(variant: Variant) -> Interpretation {
     let (value_status, numeric_value, parse_error) = match variant.raw_state.trim() {
         "unknown" => ("unknown", None, None),
         "unavailable" => ("unavailable", None, None),
-        text => match text.parse::<Decimal>() {
+        text => match observation_numeric::parse(text) {
             Ok(value) => ("numeric", Some(value), None),
-            Err(error) => ("invalid", None, Some(error.to_string())),
+            Err(error) => ("invalid", None, Some(error)),
         },
     };
     Interpretation {
