@@ -5,6 +5,7 @@ Seguimiento de lotes de jamón, recorrido por cámaras y condiciones de curació
 - **API**: Laravel for Rust y PostgreSQL. Salud en `GET /up`; [recursos](src/routes/api.rs) bajo `/api`.
 - **[Integración de Home Assistant](integrations/home_assistant/README.md)**: captura, recuperación desde Recorder, cola local de resúmenes y conexión autenticada.
 - **[Tarjetas de Home Assistant](integrations/home_assistant/cards/)**: controles propios para operar desde Lovelace. La API solo proporciona datos y operaciones.
+- **[Terminal OpenTUI](clients/tui/)**: consulta de ocupación, cámaras e incidencias, recepción y traslado de lotes. Se ejecuta con Bun y se conecta directamente a la API por HTTP.
 
 ## Medición
 
@@ -21,7 +22,9 @@ Las operaciones de escritura incluyen `command_id` (UUID); un reintento conserva
 
 ## Ejecución
 
-Configura `.env` a partir de `.env.example`. `docker compose up -d database` inicia PostgreSQL en `127.0.0.1:55432`. Con `DATABASE_URL` apuntando a esa base, ejecuta `cargo run -- migrate` y `cargo run -- serve`. El procesamiento periódico ejecuta `production:sync` y `deviations:process`.
+Configura `.env` a partir de `.env.example`. `docker compose up -d database` inicia PostgreSQL en `127.0.0.1:55432`. Para ejecutar desde el host necesitas `psql` en el PATH. Con `DATABASE_URL` apuntando a esa base, ejecuta `cargo run -- migrate` y `cargo run -- serve`. `cargo run -- schedule:work` ejecuta periódicamente `production:sync` y `deviations:process`.
+
+El esquema de PostgreSQL incluye el catálogo inicial de cámaras, las categorías de incidencias y los actores de sistema. Al consolidar migraciones, conserva esos datos de referencia en el esquema para las instalaciones nuevas.
 
 El alta `ingestion:enroll <archivo.json>` requiere `installation_key` (UUID), `name`, `epoch_key` y `sensors` con `entity_key`, `name` y `metric` (`temperature` o `humidity`). Configura `HA_INGEST_SOURCE_ID` y `HA_INGEST_TOKEN_SHA256` con el identificador emitido y la huella SHA-256 hexadecimal de la clave de captura. Las claves de operador se emiten con `api:token <actor> <nombre> --write --plans --production --days 365` y se revocan con `api:revoke-token <id>`.
 

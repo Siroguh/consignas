@@ -20,7 +20,6 @@ pub fn configure() -> ApplicationBuilder {
             routing.api_prefix("").api(|route| {
                 route.get("/up", async || Json(json!({ "status": "ok" })));
                 route.prefix("/api").group(routes::api::routes);
-                route.fallback(async || laravel::abort(404));
             });
         })
 }

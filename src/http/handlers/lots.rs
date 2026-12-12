@@ -11,6 +11,7 @@ use crate::models::{ApiToken, Lot, ProductionPolicy};
 
 #[laravel::query]
 pub struct Filters {
+    code: Option<String>,
     #[default = 50]
     #[validate(min_value(1), max_value(100))]
     per_page: u64,
@@ -21,9 +22,11 @@ pub async fn index(
     Query(filters): Query<Filters>,
 ) -> laravel::Result<Json<Paginator<Lot>>> {
     token.authorize(ProductionPolicy::read, ()).await?;
-    Ok(Json(
-        Lot::query().order_by(Lot::id.asc()).paginate(filters.per_page).await?,
-    ))
+    let mut lots = Lot::query().order_by(Lot::id.asc());
+    if let Some(code) = filters.code {
+        lots = lots.filter(Lot::code.eq(&code));
+    }
+    Ok(Json(lots.paginate(filters.per_page).await?.with_query_string()))
 }
 
 pub async fn show(Authenticated(token): Authenticated<ApiToken>, lot: Lot) -> laravel::Result<Json<Value>> {

@@ -1,7 +1,6 @@
 use laravel::auth::Authenticate;
 use laravel::http::middleware::LimitBody;
 use laravel::prelude::*;
-use serde_json::json;
 
 use crate::http::{
     guards::{ApiTokens, HomeAssistantToken},
@@ -13,7 +12,6 @@ pub fn routes(route: &mut Router) {
         .post("/ingestion/reading-windows", ingestion_windows::store)
         .middleware(Authenticate::via::<HomeAssistantToken>())
         .middleware(LimitBody::megabytes(1));
-    route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
 
     route
         .get("/ingestion/source", ingestion_sources::show)
@@ -25,10 +23,11 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::megabytes(1));
 
     route.middleware(Authenticate::via::<ApiTokens>()).group(resources);
-    route.fallback(async || laravel::abort(404));
 }
 
 fn resources(route: &mut Router) {
+    route.get("/operator", operator::show);
+    route.get("/occupancy", occupancy::show);
     route.get("/sensors/{sensor}/reading-windows", sensor_reading_windows::index);
     route.get("/lot-registrations", lot_registrations::index);
     route
@@ -95,6 +94,10 @@ fn resources(route: &mut Router) {
         .patch("/movements/{movement}", movements::update)
         .middleware(LimitBody::megabytes(1));
     route.post("/lots", lots::store).middleware(LimitBody::megabytes(1));
+    route.get(
+        "/lot-portions/{portion}/departure-reference-choices",
+        portion_reference_choices::index,
+    );
     route
         .post("/lot-portions/{portion}/movements", portion_movements::store)
         .middleware(LimitBody::megabytes(1));

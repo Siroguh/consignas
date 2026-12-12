@@ -13,8 +13,8 @@
 - `src/models/` — Database models and factories.
 - `src/config/` — Application configuration structs.
 - `src/console/` — Console commands.
-- `src/events/` & `src/listeners/` — Application events and listeners.
-- `database/migrations/` — SQL migrations.
+- `database/schema/postgres-schema.sql` — PostgreSQL schema and initial catalogue for new databases.
+- `database/migrations/` — Forward migrations after the schema baseline.
 - `tests/` — Feature and direct component tests (`#[laravel::test]`).
 
 ## Commands

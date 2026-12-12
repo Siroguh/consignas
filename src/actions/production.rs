@@ -189,6 +189,38 @@ enum ReferenceSelection {
     Automatic,
 }
 
+async fn reference_candidates(chamber: i64, departing: Option<i64>) -> laravel::Result<Vec<i64>> {
+    db::query!(
+        "WITH occupants AS (SELECT DISTINCT l.id, l.created_on FROM effective_lots l JOIN lot_portions p ON p.lot_id = l.id
+         WHERE p.chamber_id = {chamber} AND p.id IS DISTINCT FROM {departing}::bigint
+            AND EXISTS(SELECT 1 FROM chambers WHERE id = p.chamber_id AND kind <> 'terminal')
+            AND NOT EXISTS(SELECT 1 FROM portion_consumptions c WHERE c.portion_id = p.id))
+        SELECT id FROM occupants WHERE created_on = (SELECT min(created_on) FROM occupants) ORDER BY id"
+    )
+    .select_as::<i64>()
+    .await
+}
+
+pub async fn departure_choices(portion: i64) -> laravel::Result<Vec<i64>> {
+    let chamber = db::query!(
+        "SELECT chamber_id FROM lot_portions WHERE id={portion}
+        AND NOT EXISTS(SELECT 1 FROM portion_consumptions WHERE portion_id={portion})"
+    )
+    .scalar::<i64>()
+    .await?
+    .or_abort(409)?;
+    let candidates = reference_candidates(chamber, Some(portion)).await?;
+    if candidates.len() < 2
+        || control::load(chamber)
+            .await?
+            .reference_lot_id
+            .is_some_and(|id| candidates.contains(&id))
+    {
+        return Ok(Vec::new());
+    }
+    Ok(candidates)
+}
+
 async fn reselect_with_policy(
     chamber: i64,
     on: Date,
@@ -201,14 +233,7 @@ async fn reselect_with_policy(
         return Ok(());
     }
     let state = control::load(chamber).await?;
-    let candidates = db::query!(
-        "WITH occupants AS (SELECT DISTINCT l.id, l.created_on FROM effective_lots l JOIN lot_portions p ON p.lot_id = l.id
-         WHERE p.chamber_id = {chamber} AND EXISTS(SELECT 1 FROM chambers WHERE id = p.chamber_id AND kind <> 'terminal')
-            AND NOT EXISTS(SELECT 1 FROM portion_consumptions c WHERE c.portion_id = p.id))
-        SELECT id FROM occupants WHERE created_on = (SELECT min(created_on) FROM occupants) ORDER BY id"
-    )
-    .select_as::<i64>()
-    .await?;
+    let candidates = reference_candidates(chamber, None).await?;
     if state.reference_lot_id.is_some_and(|id| candidates.contains(&id)) {
         return Ok(());
     }

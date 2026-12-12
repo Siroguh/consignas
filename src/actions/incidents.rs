@@ -274,17 +274,44 @@ pub async fn show(id: i64) -> laravel::Result<Value> {
     Ok(json!({"data":data}))
 }
 
-pub async fn list(lot: Option<i64>, before: Option<i64>, limit: u32) -> laravel::Result<Value> {
+#[derive(Default)]
+pub struct Criteria {
+    pub chamber: Option<i64>,
+    pub lot: Option<i64>,
+    pub fact_status: Option<String>,
+    pub status: Option<String>,
+    pub new_evidence: Option<bool>,
+}
+
+impl From<Option<i64>> for Criteria {
+    fn from(lot: Option<i64>) -> Self {
+        Self { lot, ..Self::default() }
+    }
+}
+
+pub async fn list(criteria: impl Into<Criteria>, before: Option<i64>, limit: u32) -> laravel::Result<Value> {
+    let Criteria {
+        lot,
+        chamber,
+        fact_status,
+        status,
+        new_evidence,
+    } = criteria.into();
     let take = i64::from(limit) + 1;
-    let mut data = db::query!("SELECT jsonb_build_object('id',i.id,'category',i.category,'category_name',c.name,'origin',i.origin,
+    let mut data = db::query!("SELECT jsonb_build_object('id',i.id,'chamber_id',i.chamber_id,'category',i.category,'category_name',c.name,'origin',i.origin,
         'title',r.title,'description',r.description,'occurred_on',r.occurred_on,'status',r.status,'fact_status',r.fact_status,'revision',r.revision,
-        'new_evidence_since_closure',r.status='closed' AND EXISTS(SELECT 1 FROM incident_revisions managed
-            WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
-            AND (managed.deviation_run_id IS DISTINCT FROM r.deviation_run_id OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)),
+        'new_evidence_since_closure',e.new_evidence,
         'lots',(SELECT jsonb_agg(jsonb_build_object('id',l.id,'code',l.code) ORDER BY l.id) FROM incident_lots t JOIN effective_lots l ON l.id = t.lot_id WHERE t.revision_id = r.id))
         FROM incidents i JOIN incident_categories c ON c.code = i.category
         JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
-        WHERE ({before}::bigint IS NULL OR i.id < {before}) AND ({lot}::bigint IS NULL OR EXISTS(
+        CROSS JOIN LATERAL (SELECT r.status='closed' AND EXISTS(SELECT 1 FROM incident_revisions managed
+            WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
+            AND (managed.deviation_run_id IS DISTINCT FROM r.deviation_run_id OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)) AS new_evidence) e
+        WHERE ({fact_status}::text IS NULL OR r.fact_status={fact_status})
+            AND ({chamber}::bigint IS NULL OR i.chamber_id={chamber})
+            AND ({status}::text IS NULL OR r.status={status})
+            AND ({new_evidence}::boolean IS NULL OR e.new_evidence={new_evidence})
+            AND ({before}::bigint IS NULL OR i.id < {before}) AND ({lot}::bigint IS NULL OR EXISTS(
             SELECT 1 FROM incident_revisions h JOIN incident_lots t ON t.revision_id = h.id WHERE h.incident_id = i.id AND t.lot_id = {lot}))
         ORDER BY i.id DESC LIMIT {take}").select_as::<Value>().await?;
     let more = data.len() > limit as usize;

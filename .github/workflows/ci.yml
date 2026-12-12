@@ -60,7 +60,7 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
-            - uses: actions/setup-node@v6
+            - uses: actions/setup-node@v7
               with:
                   node-version: '24'
                   cache: npm
@@ -79,9 +79,9 @@ jobs:
                 working-directory: integrations/home_assistant
         steps:
             - uses: actions/checkout@v7
-            - uses: astral-sh/setup-uv@v7
+            - uses: astral-sh/setup-uv@v10
               with:
-                  version: '0.13.12'
+                  version: '0.13.15'
                   python-version: '3.14'
                   enable-cache: true
                   cache-dependency-glob: integrations/home_assistant/uv.lock
@@ -90,7 +90,7 @@ jobs:
             - run: uv run ruff format --check --config pyproject.toml ../../custom_components tests package.py
             - run: uv run pytest -q
             - run: uv run python package.py
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@v7
               with:
                   name: registros-camaras-v2-home-assistant
                   path: integrations/home_assistant/dist/registros_camaras_v2.zip

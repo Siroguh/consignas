@@ -4,10 +4,11 @@ version = "0.3.0"
 requires-python = ">=3.14.2"
 
 [dependency-groups]
-dev = ["ruff==0.17.6", "pytest-homeassistant-custom-component==0.13.375"]
+dev = ["ruff==0.17.7", "pytest-homeassistant-custom-component==0.13.375"]
 
 [tool.uv]
-override-dependencies = ["homeassistant==2026.10.3"]
+# Keep the recorder driver aligned with Home Assistant rather than the older fixture pins.
+override-dependencies = ["homeassistant==2026.12.2", "sqlalchemy==2.1.9"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -35,6 +35,13 @@ pub struct EditIncident {
 #[laravel::query]
 pub struct Filters {
     #[validate(min_value(1))]
+    chamber_id: Option<i64>,
+    #[validate(one_of("recorded", "active", "ended", "unknown", "superseded"))]
+    fact_status: Option<String>,
+    #[validate(one_of("open", "following", "closed"))]
+    status: Option<String>,
+    new_evidence_since_closure: Option<bool>,
+    #[validate(min_value(1))]
     pub lot_id: Option<i64>,
     #[validate(min_value(1))]
     pub before: Option<i64>,
@@ -48,9 +55,14 @@ pub async fn index(
     Query(filters): Query<Filters>,
 ) -> laravel::Result<Json<Value>> {
     token.authorize(ProductionPolicy::read, ()).await?;
-    incidents::list(filters.lot_id, filters.before, filters.limit)
-        .await
-        .map(Json)
+    let criteria = incidents::Criteria {
+        chamber: filters.chamber_id,
+        lot: filters.lot_id,
+        fact_status: filters.fact_status,
+        status: filters.status,
+        new_evidence: filters.new_evidence_since_closure,
+    };
+    incidents::list(criteria, filters.before, filters.limit).await.map(Json)
 }
 
 pub async fn show(
