@@ -1,4 +1,6 @@
-use app::actions::{api_tokens, production};
+#[path = "support/stock.rs"]
+mod stock;
+use app::actions::api_tokens;
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -23,18 +25,13 @@ async fn setup(app: &Application) -> laravel::Result<Setup> {
         .scalar::<i64>()
         .await?
         .unwrap();
-    let received = production::receive(
+    let received = stock::place(
         actor,
-        &production::Reception {
-            command_id: str::uuid(),
-            code: "L-INC".into(),
-            created_on: "2026-11-20".parse()?,
-            unit: "pieces".into(),
-            quantity: "10".into(),
-            chamber_id: chamber,
-            occurred_on: "2026-12-08".parse()?,
-            reason: "Entrada".into(),
-        },
+        chamber,
+        "L-INC",
+        "10",
+        "2026-11-20".parse()?,
+        "2026-12-08".parse()?,
     )
     .await?;
     Ok(Setup {
@@ -44,16 +41,12 @@ async fn setup(app: &Application) -> laravel::Result<Setup> {
     })
 }
 
-fn note() -> Value {
-    json!({"title":"Revisión del lote","description":"Se observa una diferencia de color."})
+fn note(lot: i64) -> Value {
+    json!({"lot_id":lot,"command_id":str::uuid(),"title":"Revisión del lote","description":"Se observa una diferencia de color."})
 }
 
 async fn create(app: &Application, s: &Setup) -> Value {
-    let response = app
-        .post(format!("/api/lots/{}/incidents", s.lot))
-        .token(&s.token)
-        .json(note())
-        .await;
+    let response = app.post("/api/incidents").token(&s.token).json(note(s.lot)).await;
     response.assert_ok();
     response.json()["data"].clone()
 }
@@ -77,35 +70,26 @@ async fn a_manual_incident_needs_only_title_and_description_and_defaults_to_madr
 }
 
 #[laravel::test]
-async fn optional_idempotency_keys_replay_original_receipts_even_across_midnight(
-    app: Application,
-) -> laravel::Result<()> {
+async fn command_ids_replay_original_receipts_even_across_midnight(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let path = format!("/api/lots/{}/incidents", s.lot);
-    let key = str::uuid().to_string();
-    let first = app
-        .post(&path)
-        .token(&s.token)
-        .header("Idempotency-Key", &key)
-        .json(note())
-        .await;
+    let path = "/api/incidents".to_owned();
+    let original = note(s.lot);
+    let first = app.post(&path).token(&s.token).json(original.clone()).await;
     first.assert_ok();
     app.travel_to("2026-12-10T01:00:00Z".parse::<Timestamp>()?);
     app.post(&path)
         .token(&s.token)
-        .header("Idempotency-Key", &key)
-        .json(note())
+        .json(original.clone())
         .await
         .assert_ok()
         .assert_exact_json(first.json());
     app.post(&path)
         .token(&s.token)
-        .header("Idempotency-Key", &key)
-        .json(json!({"title":"Otro","description":"Otro contenido"}))
+        .json(json!({"command_id":original["command_id"],"lot_id":s.lot,"title":"Otro","description":"Otro contenido"}))
         .await
         .assert_status(409);
     app.assert_database_count("incidents", 1).await;
-    app.post(&path).token(&s.token).json(note()).await.assert_ok();
+    app.post(&path).token(&s.token).json(note(s.lot)).await.assert_ok();
     app.assert_database_count("incidents", 2).await;
     Ok(())
 }
@@ -115,18 +99,17 @@ async fn edits_keep_previous_text_dates_and_actor_and_can_detect_stale_forms(app
     let s = setup(&app).await?;
     let incident = create(&app, &s).await;
     let path = format!("/api/incidents/{}", incident["id"]);
-    let corrected = json!({"title":"Título corregido","description":"Detalle corregido","occurred_on":"2026-12-07"});
+    let mut corrected = json!({"command_id":str::uuid(),"expected_revision":1,"title":"Título corregido","description":"Detalle corregido","occurred_on":"2026-12-07"});
     app.patch(&path)
         .token(&s.token)
-        .header("If-Match", "1")
         .json(corrected.clone())
         .await
         .assert_ok()
         .assert_json_path("data.revision", 2)
         .assert_json_path("data.occurred_on", "2026-12-07");
+    corrected["command_id"] = json!(str::uuid());
     app.patch(&path)
         .token(&s.token)
-        .header("If-Match", "1")
         .json(corrected)
         .await
         .assert_status(409);
@@ -171,7 +154,9 @@ async fn followup_actions_and_management_preserve_the_incident_and_their_own_his
     let path = format!("/api/incidents/{}", incident["id"]);
     app.patch(format!("{path}/management"))
         .token(&s.token)
-        .json(json!({"status":"following","responsible_actor_id":s.actor}))
+        .json(
+            json!({"command_id":str::uuid(),"expected_revision":1,"status":"following","responsible_actor_id":s.actor}),
+        )
         .await
         .assert_ok()
         .assert_json_path("data.status", "following")
@@ -179,14 +164,13 @@ async fn followup_actions_and_management_preserve_the_incident_and_their_own_his
     let action = app
         .post(format!("{path}/actions"))
         .token(&s.token)
-        .json(json!({"description":"Se revisó el lote."}))
+        .json(json!({"command_id":str::uuid(),"description":"Se revisó el lote."}))
         .await;
     action.assert_ok();
     let action_id = action.json()["action_id"].as_str().unwrap().to_string();
     app.patch(format!("{path}/actions/{action_id}"))
         .token(&s.token)
-        .header("If-Match", "1")
-        .json(json!({"description":"Se revisó una porción del lote."}))
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"description":"Se revisó una porción del lote."}))
         .await
         .assert_ok()
         .assert_json_path("revision", 2);
@@ -199,19 +183,19 @@ async fn followup_actions_and_management_preserve_the_incident_and_their_own_his
     let other = create(&app, &s).await;
     app.patch(format!("/api/incidents/{}/actions/{action_id}", other["id"]))
         .token(&s.token)
-        .json(json!({"description":"Cross incident"}))
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"description":"Cross incident"}))
         .await
         .assert_status(404);
     app.patch(format!("{path}/management"))
         .token(&s.token)
-        .json(json!({"status":"closed"}))
+        .json(json!({"command_id":str::uuid(),"expected_revision":2,"status":"closed"}))
         .await
         .assert_ok()
         .assert_json_path("data.status", "closed")
         .assert_json_path("data.responsible_actor_id", s.actor);
     app.patch(format!("{path}/management"))
         .token(&s.token)
-        .json(json!({"status":"closed","responsible_actor_id":null}))
+        .json(json!({"command_id":str::uuid(),"expected_revision":3,"status":"closed","responsible_actor_id":null}))
         .await
         .assert_ok()
         .assert_json_path("data.responsible_actor_id", Value::Null);
@@ -224,30 +208,29 @@ async fn incident_api_enforces_permissions_validates_simple_fields_and_rejects_s
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let path = format!("/api/lots/{}/incidents", s.lot);
+    let path = "/api/incidents".to_owned();
     let (_, read) = api_tokens::issue(s.actor, "Solo lectura", false, false, false, 30).await?;
-    app.post(&path).json(note()).await.assert_status(401);
-    app.post(&path).token(&read).json(note()).await.assert_status(403);
+    app.post(&path).json(note(s.lot)).await.assert_status(401);
+    app.post(&path).token(&read).json(note(s.lot)).await.assert_status(403);
     for extra in [
         json!({"actor_id":s.actor}),
         json!({"category":"manual_setpoint"}),
-        json!({"status":"closed"}),
+        json!({"command_id":str::uuid(),"expected_revision":2,"status":"closed"}),
         json!({"reason":"extra"}),
     ] {
-        let mut body = note();
+        let mut body = note(s.lot);
         body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         app.post(&path).token(&s.token).json(body).await.assert_status(422);
     }
     app.post(&path)
         .token(&s.token)
-        .json(json!({"title":"","description":"Texto"}))
+        .json(json!({"command_id":str::uuid(),"lot_id":s.lot,"title":"","description":"Texto"}))
         .await
         .assert_status(422);
-    let mut future = note();
+    let mut future = note(s.lot);
     future["occurred_on"] = json!("2027-01-01");
     app.post(&path).token(&s.token).json(future).await.assert_status(422);
-    let mut global = note();
-    global["lot_id"] = json!(s.lot);
+    let global = note(s.lot);
     let created = app.post("/api/incidents").token(&s.token).json(global).await;
     created.assert_ok();
     app.get("/api/incidents")
@@ -255,7 +238,7 @@ async fn incident_api_enforces_permissions_validates_simple_fields_and_rejects_s
         .await
         .assert_ok()
         .assert_json_count_at("data", 1);
-    app.get(&path)
+    app.get(format!("{path}?lot_id={}", s.lot))
         .token(&read)
         .await
         .assert_ok()
@@ -282,33 +265,32 @@ async fn current_actions_paginate_latest_revisions_without_resurrecting_old_text
     let first = app
         .post(&path)
         .token(&s.token)
-        .json(json!({"description":"Primera original"}))
+        .json(json!({"command_id":str::uuid(),"description":"Primera original"}))
         .await;
     first.assert_ok();
     let first_id = first.json()["action_id"].as_str().unwrap().to_string();
     let second = app
         .post(&path)
         .token(&s.token)
-        .json(json!({"description":"Segunda original"}))
+        .json(json!({"command_id":str::uuid(),"description":"Segunda original"}))
         .await;
     second.assert_ok();
     let second_id = second.json()["action_id"].as_str().unwrap().to_string();
     for (revision, description) in [(1, "Primera corregida"), (2, "Primera definitiva")] {
         app.patch(format!("{path}/{first_id}"))
             .token(&s.token)
-            .header("If-Match", revision.to_string())
-            .json(json!({"description":description}))
+            .json(json!({"command_id":str::uuid(),"expected_revision":revision,"description":description}))
             .await
             .assert_ok();
     }
     app.post(&path)
         .token(&s.token)
-        .json(json!({"description":"Tercera"}))
+        .json(json!({"command_id":str::uuid(),"description":"Tercera"}))
         .await
         .assert_ok();
     app.patch(format!("{path}/{second_id}"))
         .token(&s.token)
-        .json(json!({"description":"Segunda definitiva"}))
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"description":"Segunda definitiva"}))
         .await
         .assert_ok();
 
@@ -383,7 +365,7 @@ async fn action_views_enforce_read_access_and_scope_history_to_its_incident(app:
     let action = app
         .post(&path)
         .token(&s.token)
-        .json(json!({"description":"Comprobación"}))
+        .json(json!({"command_id":str::uuid(),"description":"Comprobación"}))
         .await;
     action.assert_ok();
     let action_id = action.json()["action_id"].as_str().unwrap().to_string();
@@ -401,12 +383,12 @@ async fn action_views_enforce_read_access_and_scope_history_to_its_incident(app:
     }
     app.post(&path)
         .token(&reader)
-        .json(json!({"description":"No autorizado"}))
+        .json(json!({"command_id":str::uuid(),"description":"No autorizado"}))
         .await
         .assert_status(403);
     app.patch(format!("{path}/{action_id}"))
         .token(&reader)
-        .json(json!({"description":"No autorizado"}))
+        .json(json!({"command_id":str::uuid(),"description":"No autorizado"}))
         .await
         .assert_status(403);
     let other = create(&app, &s).await;
@@ -434,17 +416,11 @@ async fn action_corrections_replay_receipts_detect_stale_edits_and_record_the_co
     let incident = create(&app, &s).await;
     let path = format!("/api/incidents/{}/actions", incident["id"]);
     let key = str::uuid().to_string();
-    let original = json!({"description":"Primera comprobación"});
-    let first = app
-        .post(&path)
-        .token(&s.token)
-        .header("Idempotency-Key", &key)
-        .json(original.clone())
-        .await;
+    let original = json!({"command_id":key,"description":"Primera comprobación"});
+    let first = app.post(&path).token(&s.token).json(original.clone()).await;
     first.assert_ok();
     app.post(&path)
         .token(&s.token)
-        .header("Idempotency-Key", &key)
         .json(original)
         .await
         .assert_ok()
@@ -457,40 +433,27 @@ async fn action_corrections_replay_receipts_detect_stale_edits_and_record_the_co
     let action_id = first.json()["action_id"].as_str().unwrap().to_string();
     let edit_path = format!("{path}/{action_id}");
     let edit_key = str::uuid().to_string();
-    let corrected = json!({"description":"Comprobación corregida"});
-    let edit = app
-        .patch(&edit_path)
-        .token(&editor)
-        .header("Idempotency-Key", &edit_key)
-        .header("If-Match", "1")
-        .json(corrected.clone())
-        .await;
+    let corrected = json!({"command_id":edit_key,"expected_revision":1,"description":"Comprobación corregida"});
+    let edit = app.patch(&edit_path).token(&editor).json(corrected.clone()).await;
     edit.assert_ok().assert_json_path("revision", 2);
     app.patch(&edit_path)
         .token(&editor)
-        .header("Idempotency-Key", &edit_key)
-        .header("If-Match", "1")
         .json(corrected.clone())
         .await
         .assert_ok()
         .assert_exact_json(edit.json());
     app.patch(&edit_path)
         .token(&editor)
-        .header("If-Match", "1")
-        .json(corrected.clone())
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"description":"Comprobación corregida"}))
         .await
         .assert_status(409);
     app.patch(&edit_path)
         .token(&editor)
-        .header("Idempotency-Key", &edit_key)
-        .header("If-Match", "1")
-        .json(json!({"description":"Contenido distinto"}))
+        .json(json!({"command_id":edit_key,"expected_revision":1,"description":"Contenido distinto"}))
         .await
         .assert_status(409);
     app.patch(&edit_path)
         .token(&s.token)
-        .header("Idempotency-Key", &edit_key)
-        .header("If-Match", "1")
         .json(corrected)
         .await
         .assert_status(409);

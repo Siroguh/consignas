@@ -1,4 +1,6 @@
-use app::actions::{api_tokens, chamber_plans, lot_intakes, plans};
+#[path = "support/schedule.rs"]
+mod schedule;
+use app::actions::{api_tokens, lot_intakes, plans};
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -196,7 +198,7 @@ async fn managed_transition_and_origin_cannot_be_edited_through_generic_apis(app
         } else {
             Value::Null
         };
-        app.post(format!("/api/movements/{movement}/revisions"))
+        app.patch(format!("/api/movements/{movement}"))
             .token(&s.token)
             .json(body)
             .await
@@ -210,7 +212,7 @@ async fn managed_transition_and_origin_cannot_be_edited_through_generic_apis(app
         .await
         .assert_status(422);
     lot_body["code"] = json!("EDITED");
-    app.post(format!("/api/lots/{lot}/revisions"))
+    app.patch(format!("/api/lots/{lot}"))
         .token(&s.token)
         .json(lot_body)
         .await
@@ -561,21 +563,7 @@ async fn intake_replay_uses_final_origin_before_reference_selection_and_preserve
         },
     )
     .await?;
-    chamber_plans::publish(
-        s.destination,
-        s.actor,
-        &chamber_plans::Revision {
-            command_id: str::uuid(),
-            expected_revision: 0,
-            reason: "Test".into(),
-            intervals: vec![chamber_plans::Interval {
-                plan_version_id: version,
-                starts_on: "2026-01-01".parse()?,
-                ends_on: None,
-            }],
-        },
-    )
-    .await?;
+    schedule::set(s.destination, s.actor, Some(version)).await?;
     let governed = receive(&app, &s, "2026-11-20").await;
     let arriving = app
         .post("/api/lots")
@@ -592,7 +580,7 @@ async fn intake_replay_uses_final_origin_before_reference_selection_and_preserve
         .post(format!("/api/chambers/{}/manual-setpoints", s.destination))
         .token(&s.token)
         .json(json!({
-            "limits":{"temperature_min":"17","temperature_max":"30","humidity_min":"50","humidity_max":"90"}
+            "command_id":str::uuid(),"expected_revision":app.get(format!("/api/chambers/{}/setpoint",s.destination)).token(&s.token).await.json()["revision"],"reason":"Manual control","limits":{"temperature_min":"17","temperature_max":"30","humidity_min":"50","humidity_max":"90"}
         }))
         .await;
     manual.assert_ok().assert_json_path("state.mode", "manual");

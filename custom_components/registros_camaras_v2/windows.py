@@ -1,16 +1,13 @@
 """Five-minute sample summaries; live windows take precedence over Recorder fallback."""
 
 import json
-import time
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from hashlib import sha256
 from uuid import uuid4
 
-from homeassistant.helpers.recorder import get_instance
-
 from .protocol import Delivery, InvalidReceipt, encode
-from .recovery import SETTLE_SECONDS, Recovery, first_timestamp, read_rows, report, timestamp
+from .recovery import timestamp
 
 POLICY = "five-minute-sample-mean-v1"
 SECONDS = 300
@@ -89,10 +86,8 @@ class WindowStore:
     def __init__(self, spool):
         self.spool = spool
         self.units = {}
-        self.live_from = None
 
-    def configure(self, policy, sensors):
-        self.live_from = datetime.fromisoformat(policy["live_from"]).timestamp()
+    def configure(self, sensors):
         self.units = {
             sensor["entity_key"]: "°C" if sensor["metric"] == "temperature" else "%"
             for sensor in sensors
@@ -111,27 +106,15 @@ class WindowStore:
                     entity TEXT PRIMARY KEY, checkpoint TEXT NOT NULL, windows TEXT NOT NULL
                 );
             """)
-            db.execute(
-                "INSERT OR REPLACE INTO metadata VALUES ('window_policy',?)",
-                (encode({"policy": policy, "sensors": sensors}).decode(),),
-            )
-
-    def restore(self):
-        with self.spool.connect() as db:
-            row = db.execute("SELECT value FROM metadata WHERE key='window_policy'").fetchone()
-        if row:
-            stored = json.loads(row[0])
-            self.configure(stored["policy"], stored["sensors"])
-            return stored["policy"]
-        return None
 
     def append(self, rows):
         with self.spool.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             self._append(db, rows)
 
     def _append(self, db, rows):
         floor = db.execute("SELECT value FROM metadata WHERE key='summary_live_floor'").fetchone()
-        earliest = max(self.live_from, float(floor[0]) if floor else self.live_from)
+        earliest = float(floor[0]) if floor else float("-inf")
         windows = {}
         generations = {}
         for event_key, payload in rows:
@@ -163,6 +146,7 @@ class WindowStore:
 
     def stage_live(self, now):
         with self.spool.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             if db.execute(
                 "SELECT 1 FROM outbox WHERE kind='live_windows' AND payload IS NOT NULL LIMIT 1"
             ).fetchone():
@@ -231,49 +215,3 @@ class WindowStore:
                 "INSERT OR REPLACE INTO summary_history VALUES (?,?,?)",
                 (entity, encode(checkpoint).decode(), encode(list(windows.values())).decode()),
             )
-
-
-class WindowRecovery(Recovery):
-    async def once(self, entity):
-        recorder = get_instance(self.hass)
-        if not recorder.recording or (
-            recorder.entity_filter and not recorder.entity_filter(entity)
-        ):
-            raise ValueError("recorder_disabled_or_entity_excluded")
-        store = self.runtime.windows
-        previous = await self.runtime.disk(store.checkpoint, entity)
-        safe_end = int((time.time() - SETTLE_SECONDS) // SECONDS) * SECONDS
-        if previous is None or previous["completed"]:
-            first = (
-                previous["to"] if previous else await self.query(recorder, first_timestamp, entity)
-            )
-            start = int((first if first is not None else safe_end - 21600) // SECONDS) * SECONDS
-            if start >= safe_end:
-                return False
-            checkpoint = {
-                "from": start,
-                "to": min(start + 21600, safe_end),
-                "cursor": None,
-                "completed": False,
-            }
-        else:
-            checkpoint = dict(previous)
-        rows = await self.query(
-            recorder, read_rows, entity, checkpoint["from"], checkpoint["to"], checkpoint["cursor"]
-        )
-        page = rows[:100]
-        if page:
-            checkpoint["cursor"] = {
-                "timestamp": page[-1]["last_updated_ts"],
-                "state_id": page[-1]["state_id"],
-            }
-        checkpoint["completed"] = len(rows) <= 100
-        await self.runtime.disk(
-            store.save_history,
-            entity,
-            previous,
-            checkpoint,
-            [report(entity, row) for row in page],
-            time.time(),
-        )
-        return True

@@ -56,12 +56,10 @@ class Chambers(DataUpdateCoordinator):
         chambers = []
         page = 1
         while True:
-            reply = await client.request(
-                "GET", "/workspace/chambers", query={"per_page": 100, "page": page}
-            )
+            reply = await client.request("GET", "/chambers", query={"per_page": 100, "page": page})
             if not reply["ok"]:
                 raise UpdateFailed(f"Consignas HTTP {reply['status']}")
-            data = reply["result"]["data"]
+            data = reply["result"]
             chambers.extend(row for row in data["data"] if row["kind"] != "terminal")
             if not data.get("next_page_url"):
                 break
@@ -70,10 +68,10 @@ class Chambers(DataUpdateCoordinator):
 
         async def state(chamber):
             async with semaphore:
-                reply = await client.request("GET", f"/workspace/chambers/{chamber['id']}/setpoint")
-                if not reply["ok"] or not reply["result"]["data"].get("state"):
+                reply = await client.request("GET", f"/chambers/{chamber['id']}/setpoint")
+                if not reply["ok"] or not reply["result"].get("state"):
                     return chamber["id"], {"chamber": chamber, "state": None}
-                return chamber["id"], {"chamber": chamber, **reply["result"]["data"]}
+                return chamber["id"], {"chamber": chamber, **reply["result"]}
 
         return dict(await asyncio.gather(*(state(chamber) for chamber in chambers)))
 

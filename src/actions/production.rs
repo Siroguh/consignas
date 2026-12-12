@@ -10,18 +10,6 @@ use serde_json::{Value, json};
 use super::{chamber_control as control, production_commands as commands};
 
 #[derive(Serialize)]
-pub struct Reception {
-    pub command_id: Uuid,
-    pub code: String,
-    pub created_on: Date,
-    pub unit: String,
-    pub quantity: String,
-    pub chamber_id: i64,
-    pub occurred_on: Date,
-    pub reason: String,
-}
-
-#[derive(Serialize)]
 pub struct Movement {
     pub command_id: Uuid,
     pub quantity: String,
@@ -29,36 +17,6 @@ pub struct Movement {
     pub occurred_on: Date,
     pub next_reference_lot_id: Option<i64>,
     pub reason: String,
-}
-
-pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
-    let quantity = quantity(&input.quantity)?;
-    if input.code.trim().is_empty()
-        || input.code.len() > 255
-        || input.unit != "pieces"
-        || input.created_on.year() < 1
-        || input.occurred_on < input.created_on
-        || input.occurred_on > commands::today()?
-    {
-        return Err(laravel::abort(422));
-    }
-    let payload = json!({"actor_id": actor, "operation": "receive", "input": input});
-    db::transaction(async |_| {
-        if let Some(receipt) = commands::replay(input.command_id, &payload).await? { return Ok(receipt); }
-        control::lock(input.chamber_id).await?;
-        destination(input.chamber_id, false).await?;
-        chronology(input.chamber_id, input.occurred_on).await?;
-        control::sync(input.chamber_id, input.occurred_on, actor, "synchronized", None).await?;
-        let command = commands::begin(input.command_id, actor, "receive", input.occurred_on, &input.reason, &payload).await?;
-        let lot = db::query!("INSERT INTO lots(code, created_on, unit, initial_quantity, command_id)
-            VALUES ({input.code}, {input.created_on}, {input.unit}, {quantity}, {command}) RETURNING id")
-            .insert_returning_id().await?.or_abort(500)?;
-        let portion = output(lot, input.chamber_id, &quantity, None, command).await?;
-        reselect(input.chamber_id, input.occurred_on, actor, command, None, "reference_replaced").await?;
-        touch(input.chamber_id, input.occurred_on).await?;
-        let state = control::sync(input.chamber_id, input.occurred_on, actor, "lot_received", Some(command)).await?;
-        commands::seal(command, json!({"operation_id": command, "lot_id": lot, "portion_id": portion, "quantity": input.quantity, "unit": input.unit, "setpoint": state})).await
-    }).await
 }
 
 pub async fn move_portion(portion: i64, actor: i64, input: &Movement) -> laravel::Result<Value> {
@@ -222,13 +180,7 @@ pub(super) async fn reselect(
     reselect_with_policy(chamber, on, actor, command, ReferenceSelection::Manual(chosen), cause).await
 }
 
-pub(super) async fn reselect_automatic(
-    chamber: i64,
-    on: Date,
-    actor: i64,
-    command: i64,
-    cause: &str,
-) -> laravel::Result<()> {
+pub async fn reselect_automatic(chamber: i64, on: Date, actor: i64, command: i64, cause: &str) -> laravel::Result<()> {
     reselect_with_policy(chamber, on, actor, command, ReferenceSelection::Automatic, cause).await
 }
 
@@ -296,26 +248,6 @@ pub(super) async fn destination(chamber: i64, allow_terminal: bool) -> laravel::
         return Err(laravel::abort(422));
     }
     Ok(value.kind == "terminal")
-}
-
-async fn chronology(chamber: i64, on: Date) -> laravel::Result<()> {
-    if control::load(chamber)
-        .await?
-        .last_operation_on
-        .is_some_and(|last| on < last)
-    {
-        return Err(laravel::abort(409));
-    }
-    let later = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM chamber_setpoint_history WHERE chamber_id = {chamber} AND effective_on > {on})"
-    )
-    .scalar::<bool>()
-    .await?
-    .unwrap_or(true);
-    if later {
-        return Err(laravel::abort(409));
-    }
-    Ok(())
 }
 
 pub(super) async fn touch(chamber: i64, on: Date) -> laravel::Result<()> {

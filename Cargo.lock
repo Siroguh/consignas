@@ -3334,7 +3334,6 @@ name = "registros_camaras2"
 version = "0.1.0"
 dependencies = [
  "hex",
- "http-body-util",
  "laravel-rust",
  "mimalloc",
  "serde",
@@ -3344,7 +3343,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]

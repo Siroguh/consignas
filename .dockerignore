@@ -7,10 +7,6 @@ target
 node_modules
 storage
 integrations
-interfaz-minima
 custom_components
 docs
 tests
-public/build
-public/hot
-bootstrap/ssr

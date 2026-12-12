@@ -49,26 +49,6 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, plan: Plan) -> 
     ))
 }
 
-pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
-    plan: Plan,
-    Valid(input): Valid<super::plan_versions::UpdateVersion>,
-) -> laravel::Result<Json<Value>> {
-    let expected_edit = input.expected_edit_revision;
-    let expected_editable = input.expected_editable;
-    plans::edit_checked(
-        plan.id,
-        input.expected_revision,
-        token.actor_id,
-        expected_edit,
-        &input.publication(),
-        true,
-        expected_editable,
-    )
-    .await
-    .map(Json)
-}
-
 #[laravel::input]
 #[validate(authorize(PlanPolicy::write))]
 #[serde(deny_unknown_fields)]

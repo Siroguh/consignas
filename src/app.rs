@@ -1,5 +1,5 @@
 use laravel::foundation::ApplicationBuilder;
-use laravel::{Application, http::Json, inertia, model};
+use laravel::{Application, http::Json};
 use serde_json::json;
 
 use crate::routes;
@@ -10,20 +10,13 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
-        .with_auth(|auth, _| {
-            auth.session::<model::Users<crate::models::User>>();
-        })
         .with_middleware(|middleware, config| {
             let proxy = config.section::<crate::config::services::ReverseProxy>();
             if let Some(addresses) = &proxy.trusted_proxies {
                 middleware.trust_proxies(addresses.0.iter().map(ToString::to_string));
             }
-            middleware.web(|web| {
-                web.append(inertia::middleware(crate::http::middleware::HandleInertiaRequests));
-            });
         })
         .with_routing(|routing, _| {
-            routing.web(routes::web::routes);
             routing.api_prefix("").api(|route| {
                 route.get("/up", async || Json(json!({ "status": "ok" })));
                 route.prefix("/api").group(routes::api::routes);

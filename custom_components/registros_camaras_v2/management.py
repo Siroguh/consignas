@@ -17,7 +17,10 @@ from .const import DOMAIN
 
 CONF_OPERATOR_TOKEN = "operator_token"
 CONF_OPERATOR_URL = "operator_url"
-PATH = re.compile(r"/(?:operations|forms/[a-z0-9-]+|workspace/[a-zA-Z0-9/-]+)\Z")
+PATH = re.compile(
+    r"/(?:chambers|lots|lot-portions|lot-registrations|incidents|"
+    r"movements|sensors|plans|sources|deviation-runs)(?:/[a-z0-9-]+)*\Z"
+)
 
 
 class OperatorClient:
@@ -32,10 +35,10 @@ class OperatorClient:
         if method not in ("GET", "POST", "PATCH", "DELETE"):
             raise ServiceValidationError("Método no válido.")
         if method != "GET":
-            if not path.startswith("/workspace/") or not isinstance(data, dict):
+            if not isinstance(data, dict):
                 raise ServiceValidationError("Operación no válida.")
             try:
-                UUID(str(data.get("command_id") or data.get("_command_id")))
+                UUID(str(data.get("command_id")))
             except ValueError as err:
                 raise ServiceValidationError("La operación necesita un command_id UUID.") from err
         query = query or {}
@@ -48,7 +51,7 @@ class OperatorClient:
         try:
             async with self.session.request(
                 method,
-                self.url + "/api/home-assistant" + path + suffix,
+                self.url + "/api" + path + suffix,
                 data=payload,
                 headers={
                     "Authorization": f"Bearer {self.token}",

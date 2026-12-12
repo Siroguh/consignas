@@ -55,8 +55,8 @@ jobs:
             - name: Test
               run: cargo test
 
-    frontend:
-        name: React and Inertia
+    cards:
+        name: Home Assistant cards
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
@@ -70,7 +70,6 @@ jobs:
             - run: npm run cards:build
             - run: git diff --exit-code -- custom_components/registros_camaras_v2/frontend
             - run: npm run check
-            - run: npm run build
 
     home-assistant:
         name: Home Assistant integration

@@ -151,7 +151,7 @@ pub async fn publish(id: i64, actor: i64, key: Uuid, expected: i32, reason: &str
         db::query!("SELECT set_config('consignas.defer_control','on',true)").statement().await?;
         let receipt=lot_intakes::receive(actor,&lot_intakes::Reception {
             command_id:str::uuid(),code:code.clone(),quantity:quantity.clone(),occurred_on:on,destination_id:destination,
-            reason:reason.into(),created_on:None,chamber_id:None,unit:None,
+            reason:reason.into(),
         }).await?;
         let lot=receipt["lot_id"].as_i64().or_abort(500)?;
         let mut portions=BTreeMap::from([("intake".to_owned(),receipt["portion_id"].as_i64().or_abort(500)?)]);

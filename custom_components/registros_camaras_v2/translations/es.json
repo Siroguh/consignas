@@ -31,7 +31,7 @@
             },
             "sensors": {
                 "title": "Seleccionar sensores",
-                "description": "Se guardará cada reporte de los sensores elegidos, incluso cuando repita el valor.",
+                "description": "Solo se guardarán resúmenes de cinco minutos por sensor. Cada muestra cuenta, aunque repita el valor.",
                 "data": { "epoch_key": "Época registrada", "entities": "Sensores físicos" }
             }
         },

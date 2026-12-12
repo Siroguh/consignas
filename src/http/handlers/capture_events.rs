@@ -1,12 +1,12 @@
-use crate::{actions::recovery, http::guards::IngestionSource};
+use crate::{actions::capture_events, http::guards::IngestionSource};
 use laravel::prelude::*;
 
 pub async fn store(
     Authenticated(source): Authenticated<IngestionSource>,
     request: Request,
-) -> laravel::Result<Response> {
-    let receipt = recovery::event(source.id, payload(&request)?).await?;
-    Ok(Json(receipt.body).with_status(if receipt.conflict { 409 } else { 200 }))
+) -> laravel::Result<Json<serde_json::Value>> {
+    let receipt = capture_events::event(source.id, payload(&request)?).await?;
+    Ok(Json(receipt))
 }
 
 pub(super) fn payload(request: &Request) -> laravel::Result<&[u8]> {

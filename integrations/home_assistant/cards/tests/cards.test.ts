@@ -3,7 +3,6 @@ import { afterEach, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { Window } from 'happy-dom';
 import type { Data, Hass } from '../client.ts';
-import { calendarDate, decimal, sensorName } from '../presentation.ts';
 
 const browser = new Window({ url: 'https://home.example.test' });
 for (const key of [
@@ -17,7 +16,6 @@ for (const key of [
     'sessionStorage',
     'CustomEvent',
     'Event',
-    'Option',
 ]) {
     Object.defineProperty(globalThis, key, {
         value: key === 'window' ? browser : Reflect.get(browser, key),
@@ -25,204 +23,212 @@ for (const key of [
     });
 }
 await import('../cards.ts');
-const operations = [
-    { id: 'get-lots', path: '/lots', method: 'get', title: 'Lotes', group: 'Lotes' },
-    { id: 'post-lots', path: '/lots', method: 'post', title: 'Registrar lote', group: 'Lotes' },
-    { id: 'get-chambers-chamber', path: '/chambers/{chamber}', method: 'get', title: 'Cámara', group: 'Cámaras' },
+
+const rooms = [
+    { id: 3, name: 'Cámara 102', kind: 'chamber', code: 'villarroya-01-01-102' },
+    { id: 30, name: 'Cámara 408', kind: 'chamber', code: 'c408' },
+    { id: 38, name: 'Finalizado', kind: 'terminal', code: 'finalizado' },
 ];
-const field = (name: string, value: string | null = null, kind = 'text') => ({
-    name,
-    label: name,
-    kind,
-    value,
-    required: true,
-    help: '',
-    options: [],
-    children: [],
-    rows: [],
-    constraints: {
-        min: null,
-        max: null,
-        step: null,
-        min_length: null,
-        max_length: null,
-        pattern: null,
-        max_items: null,
-    },
-});
-const lotForm = {
-    kind: 'form',
-    phase: 'input',
-    title: 'Registrar lote',
-    method: 'post',
-    action: '/workspace/lots',
-    fields: [
-        field('command_id', 'b6f52620-7170-4b2a-a903-92d337267081', 'hidden'),
-        field('code'),
-        field('quantity', '12'),
-    ],
-};
-type Card = HTMLElement & { setConfig(config: Data): void; hass: Hass };
-async function settle() {
-    await setImmediate();
-    await setImmediate();
-}
-function mount(type: string, respond: (request: Data) => Promise<Data>, config: Data = {}) {
-    const card = document.createElement(type) as Card;
-    card.setConfig({ type: `custom:${type}`, entry_id: 'entry', ...config });
-    card.hass = {
-        states: { 'sensor.t': { state: '4.123456789', attributes: { unit_of_measurement: '°C' } } },
-        callWS: async (message: Record<string, unknown>) => {
-            const request = message.service_data as Data;
-            const result =
-                request.path === '/operations' ? { protocol_version: 1, operations } : await respond(request);
-            return { response: { ok: true, status: 200, result } };
+const lot = { id: 7, code: 'L-7', created_on: '2026-10-15', initial_quantity: '555', revision: 2 };
+const limits = { temperature_min: '3', temperature_max: '7', humidity_min: '65', humidity_max: '75' };
+const paths: Record<string, Data> = {
+    '/chambers': { data: rooms },
+    '/lots': { data: [lot] },
+    '/lots/7': {
+        data: lot,
+        route_revision: 5,
+        history_knowledge: { revision: 0, gaps: [] },
+        intake: {
+            status: 'transferred',
+            movement_id: 44,
+            revision: 1,
+            received_on: '2026-10-15',
+            due_on: '2026-10-30',
+            destination_id: 30,
         },
-    } as Hass;
-    document.body.append(card);
-    return card;
-}
+    },
+    '/lots/7/route': {
+        route_revision: 5,
+        movements: [{ movement_id: 44, quantity: '555', destination_id: 30, occurred_on: '2026-10-30' }],
+    },
+    '/lots/7/portions': {
+        data: [{ id: 14, quantity: '555', chamber_id: 30, occurred_on: '2026-10-30', finished: false }],
+    },
+    '/chambers/30/setpoint': {
+        revision: 8,
+        state: {
+            mode: 'automatic',
+            reference_lot_id: 7,
+            applied: limits,
+            participants: [{ lot_id: 7, quantity: '555' }],
+        },
+    },
+    '/chambers/30/sensors': { data: [{ id: 4, name: 'Temperatura', metric: 'temperature' }] },
+    '/sensors/4/reading-windows': {
+        to: '2026-10-30T12:07:00Z',
+        data: [
+            {
+                starts_at: '2026-10-30T12:00:00Z',
+                ends_at: '2026-10-30T12:05:00Z',
+                mean: '5.25',
+                unit: '°C',
+                invalid_count: 0,
+            },
+        ],
+    },
+    '/lot-registrations': { data: [] },
+    '/chambers/30/plan': {
+        plan: { id: 5 },
+        current_version: { title: 'Secado', revision: 3, steps: [{ name: 'Final', duration_days: null, ...limits }] },
+    },
+    '/incidents': { data: [{ id: 2, title: 'Desviación', status: 'open', fact_status: 'active', lots: [lot] }] },
+    '/incidents/2': {
+        data: {
+            id: 2,
+            title: 'Desviación',
+            description: 'Revisar temperatura',
+            status: 'open',
+            revision: 3,
+            fact_status: 'active',
+        },
+    },
+    '/incidents/2/actions': { data: [] },
+};
 afterEach(() => {
     document.body.replaceChildren();
     sessionStorage.clear();
 });
 
-test('camera cards distinguish missing physical readings from applied setpoints', async () => {
-    const card = mount(
-        'consignas-camera-card',
-        async (request): Promise<Data> =>
-            request.path === '/workspace/chambers'
-                ? { data: { data: [{ id: 7, code: '407', name: '407' }] } }
-                : {
-                      data: {
-                          state: {
-                              mode: 'automatic',
-                              applied: {
-                                  temperature_min: '2',
-                                  temperature_max: '5',
-                                  humidity_min: '60',
-                                  humidity_max: '80',
-                              },
-                              participants: [],
-                          },
-                      },
-                  },
-        { chamber_code: '407', temperature_entity: 'sensor.t', humidity_entity: 'sensor.missing' },
-    );
-    await settle();
-    const text = card.shadowRoot!.textContent!;
-    assert.match(text, /4,12 °C/);
-    assert.doesNotMatch(text, /4.123456789/);
-    assert.match(text, /Sin lectura/);
-    assert.match(text, /Temperatura: 2–5 °C/);
-});
-
-test('a card stores a failed command across remount and only offers the identical retry', async () => {
-    let disconnected = true;
-    const commands: Data[] = [];
-    const respond = async (request: Data) => {
-        if (request.path === '/forms/post-lots') return structuredClone(lotForm);
-        commands.push(structuredClone(request.data as Data));
-        if (disconnected) throw new Error('offline');
-        return {
-            kind: 'receipt',
-            command_id: (request.data as Data).command_id,
-            action: '/workspace/lots',
-            method: 'post',
-            destination: '/workspace/lots',
-            data: {},
-        };
+async function mount(name: string, respond: (n: number) => Data = () => ({})) {
+    const writes: Data[] = [];
+    const card = document.createElement(`consignas-${name}-card`) as HTMLElement & {
+        hass: Hass;
+        setConfig(config: Data): void;
     };
-    let card = mount('consignas-lot-card', respond);
-    await settle();
-    const inputs = card.shadowRoot!.querySelectorAll('input');
-    (inputs[0] as HTMLInputElement).value = 'L-1';
-    card.shadowRoot!.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
-    assert.match(card.shadowRoot!.textContent!, /No hay confirmación/);
-    assert.equal((card.shadowRoot!.querySelector('fieldset') as HTMLFieldSetElement).disabled, true);
-    card.remove();
-    disconnected = false;
-    card = mount('consignas-lot-card', respond);
-    await settle();
-    assert.match(card.shadowRoot!.textContent!, /Reintentar la misma operación/);
-    card.shadowRoot!.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
-    assert.deepEqual(commands[0], commands[1]);
-    assert.match(card.shadowRoot!.textContent!, /Operación guardada/);
-});
-
-test('read-only content is rendered as text and pagination stays inside the card', async () => {
-    const calls: string[] = [];
-    const card = mount('consignas-movement-card', async (request) => {
-        calls.push(String(request.path));
-        return {
-            kind: 'resource',
-            title: 'Lotes',
-            content: { kind: 'value', text: '<img src=x onerror=alert(1)>' },
-            pagination: [{ label: 'Página siguiente', href: '/workspace/lots?page=2' }],
-        };
-    });
-    await settle();
-    assert.equal(card.shadowRoot!.querySelector('img'), null);
-    const next = Array.from(card.shadowRoot!.querySelectorAll('button')).find(
-        (node) => node.textContent === 'Página siguiente',
-    )!;
-    next.click();
-    await settle();
-    assert.deepEqual(calls, ['/workspace/lots', '/workspace/lots']);
-});
-
-test('resource tables retain named navigation and hide internal references in disclosures', async () => {
-    const calls: string[] = [];
-    const card = mount('consignas-movement-card', async (request): Promise<Data> => {
-        calls.push(String(request.path));
-        return {
-            kind: 'resource',
-            title: 'Lotes',
-            links: [{ label: 'Registrar lote', href: '/workspace/lots/new', write: true }],
-            content: {
-                kind: 'table',
-                columns: [{ label: 'Lote' }, { label: 'Piezas', numeric: true }],
-                rows: [
-                    {
-                        href: '/workspace/chambers/7',
-                        cells: [
-                            { kind: 'value', text: '2026/472601' },
-                            { kind: 'value', text: '775' },
-                        ],
-                        detail: {
-                            kind: 'record',
-                            entries: [
-                                {
-                                    label: 'Cámara',
-                                    content: { kind: 'value', text: '407 Postsalado', href: '/workspace/chambers/7' },
-                                },
-                            ],
-                            technical: [{ label: 'Identificador', content: { kind: 'value', text: '123456789' } }],
-                        },
-                    },
-                ],
-            },
-        };
-    });
-    await settle();
+    card.setConfig({ entry_id: 'connection', chamber_code: 'c408' });
+    card.hass = {
+        states: {},
+        async callWS<T>(message: Record<string, unknown>) {
+            const request = message.service_data as Data;
+            assert.equal(message.service, 'request');
+            assert.equal(request.config_entry_id, 'connection');
+            const result = request.method === 'GET' ? paths[String(request.path)] : respond(writes.push(request));
+            assert.ok(result, String(request.path));
+            return { response: { ok: true, status: 200, result } } as T;
+        },
+    };
+    document.body.append(card);
+    await setImmediate();
     const root = card.shadowRoot!;
-    assert.match(root.textContent!, /2026\/472601/);
-    assert.match(root.textContent!, /407 Postsalado/);
-    assert.equal(root.querySelector<HTMLDetailsElement>('.technical')!.open, false);
-    assert.equal(root.querySelector('td.numeric')!.textContent, '775');
-    assert.equal(root.querySelector('caption')!.textContent, 'Registros de la consulta');
-    const open = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Abrir ficha')!;
-    open.click();
-    await settle();
-    assert.deepEqual(calls, ['/workspace/lots', '/workspace/chambers/7']);
+    const click = async (text: string) => {
+        const button = Array.from(root.querySelectorAll('button')).find((b) => b.textContent === text);
+        assert.ok(button, `${text}: ${root.querySelector('ha-card')?.textContent}`);
+        button.click();
+        await setImmediate();
+    };
+    const submit = async (label: string, fields: Record<string, string>) => {
+        const form = Array.from(root.querySelectorAll('form')).find((f) => f.textContent?.includes(label));
+        assert.ok(form, label);
+        for (const [key, val] of Object.entries(fields))
+            form.querySelector<HTMLInputElement>(`[name=${key}]`)!.value = val;
+        form.dispatchEvent(new Event('submit', { cancelable: true }));
+        await setImmediate();
+    };
+    return { root, click, submit, writes };
+}
+test('Recepción fija en 102: conserva piezas exactas y reintenta el mismo comando', async () => {
+    const { root, submit, writes, click } = await mount('lot', (n) => {
+        if (n === 1) throw Error('Conexión perdida');
+        return { lot_id: 7 };
+    });
+    assert.deepEqual(
+        Array.from(root.querySelectorAll('option'), (o) => o.value),
+        ['', '30'],
+    );
+    await submit('Registrar lote', {
+        code: 'L-7',
+        quantity: '9007199254740993',
+        date: '2026-10-15',
+        destination: '30',
+        reason: 'Entrada',
+    });
+    await click('Reintentar');
+    assert.deepEqual(writes[1], writes[0]);
+    assert.equal(writes[0].path, '/lots');
+    const data = writes[0].data as Data;
+    assert.match(String(data.command_id), /^[\da-f-]{36}$/);
+    assert.deepEqual(data, {
+        command_id: data.command_id,
+        code: 'L-7',
+        quantity: '9007199254740993',
+        occurred_on: '2026-10-15',
+        destination_id: 30,
+        reason: 'Entrada',
+    });
 });
-
-test('card formatting preserves exact quantities, calendar dates and custom sensor names', () => {
-    assert.equal(decimal('9007199254740993'), '9.007.199.254.740.993');
-    assert.equal(decimal('-12.345678900'), '-12,3456789');
-    assert.equal(calendarDate('2026-03-29'), '29/03/2026');
-    assert.equal(sensorName('sensor.camara_102_temperature'), 'Temperatura · Cámara 102');
-    assert.equal(sensorName('Sonda norte'), 'Sonda norte');
+test('Una división opera sobre la porción vigente', async () => {
+    const { click, submit, writes } = await mount('movement');
+    await click('L-7');
+    await submit('Trasladar', { quantity: '10', destination: '38', reason: 'Final parcial' });
+    assert.equal(writes[0].path, '/lot-portions/14/movements');
+    assert.equal((writes[0].data as Data).quantity, '10');
+});
+test('La corrección de entrada solo confirma los cambios revisados', async () => {
+    const changes = {
+        movements: [
+            {
+                movement_id: 44,
+                before: { occurred_on: '2026-10-30', destination_id: 30, quantity: '555' },
+                after: { occurred_on: '2026-10-31', destination_id: 30, quantity: '555' },
+            },
+        ],
+    };
+    const { click, submit, writes } = await mount('movement', (n) =>
+        n === 1 ? { review_required: true, changes } : ({} as Data),
+    );
+    await click('L-7');
+    await submit('Corregir recepción', { date: '2026-10-16', reason: 'Albarán' });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].method, 'PATCH');
+    assert.equal(writes[0].path, '/lots/7/intake');
+    await click('Confirmar cambios');
+    assert.deepEqual(writes[1].data, { ...(writes[0].data as Data), reviewed_changes: changes });
+});
+test('Cámara: muestra medias, ocupación y límites y recarga al aplicar la consigna', async () => {
+    const { root, click, submit, writes } = await mount('camera');
+    assert.match(root.textContent!, /5,25 °C/);
+    assert.match(root.textContent!, /555 piezas/);
+    await click('Ajustar consigna');
+    await submit('Aplicar', { tmin: '4', reason: 'Ajuste' });
+    assert.equal(writes[0].path, '/chambers/30/manual-setpoints');
+    assert.deepEqual((writes[0].data as Data).limits, { ...limits, temperature_min: '4' });
+    await click('Plan de la cámara');
+    await submit('Publicar versión', { reason: 'Corrección' });
+    assert.equal(writes[1].path, '/plans/5/versions');
+    assert.equal((writes[1].data as Data).expected_revision, 3);
+});
+test('Incidencias: el seguimiento conserva la revisión consultada', async () => {
+    const { click, submit, writes } = await mount('app');
+    await click('Incidencias');
+    await click('Desviación');
+    await submit('Guardar estado', { status: 'following' });
+    assert.equal(writes[0].path, '/incidents/2/management');
+    assert.equal((writes[0].data as Data).expected_revision, 3);
+});
+test('Un borrador histórico guarda datos incompletos sin confirmar ocupación', async () => {
+    const { click, submit, writes } = await mount('lot');
+    await click('Históricos');
+    await click('Nuevo registro histórico');
+    await submit('Guardar borrador', { code: 'L-7', pending: 'Falta albarán', reason: 'Inventario' });
+    assert.equal(writes[0].path, '/lot-registrations');
+    assert.deepEqual((writes[0].data as Data).document, {
+        code: 'L-7',
+        quantity: null,
+        received_on: null,
+        destination_id: null,
+        current_confirmed: false,
+        pending: 'Falta albarán',
+        movements: [],
+        gaps: [],
+    });
 });

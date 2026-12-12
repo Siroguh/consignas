@@ -19,14 +19,6 @@ pub struct Limits {
 }
 
 #[derive(Serialize)]
-pub struct Apply {
-    pub command_id: Uuid,
-    pub expected_revision: i64,
-    pub reason: String,
-    pub limits: Limits,
-}
-
-#[derive(Serialize)]
 pub struct Withdrawal {
     pub command_id: Uuid,
     pub expected_revision: i64,
@@ -35,48 +27,15 @@ pub struct Withdrawal {
 }
 
 #[derive(Serialize)]
-pub struct SimpleApply {
+pub struct Apply {
     pub command_id: Uuid,
-    pub expected_revision: Option<i64>,
-    pub reason: Option<String>,
+    pub expected_revision: i64,
+    pub reason: String,
     pub limits: Limits,
 }
 
 pub async fn apply(chamber: i64, actor: i64, input: &Apply) -> laravel::Result<Value> {
-    let payload = json!({"actor_id": actor, "chamber_id": chamber, "operation": "manual", "input": input});
-    apply_with_payload(
-        chamber,
-        actor,
-        &SimpleApply {
-            command_id: input.command_id,
-            expected_revision: Some(input.expected_revision),
-            reason: Some(input.reason.clone()),
-            limits: input.limits.clone(),
-        },
-        payload,
-    )
-    .await
-}
-
-pub async fn apply_simple(chamber: i64, actor: i64, input: &SimpleApply) -> laravel::Result<Value> {
-    if let (Some(expected_revision), Some(reason)) = (input.expected_revision, input.reason.as_ref()) {
-        return apply(
-            chamber,
-            actor,
-            &Apply {
-                command_id: input.command_id,
-                expected_revision,
-                reason: reason.clone(),
-                limits: input.limits.clone(),
-            },
-        )
-        .await;
-    }
-    let payload = json!({"actor_id":actor,"chamber_id":chamber,"operation":"manual_simple","input":input});
-    apply_with_payload(chamber, actor, input, payload).await
-}
-
-async fn apply_with_payload(chamber: i64, actor: i64, input: &SimpleApply, payload: Value) -> laravel::Result<Value> {
+    let payload = json!({"actor_id":actor,"chamber_id":chamber,"operation":"manual","input":input});
     validate(&input.limits)?;
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? { return Ok(receipt); }
@@ -84,7 +43,7 @@ async fn apply_with_payload(chamber: i64, actor: i64, input: &SimpleApply, paylo
         let on = commands::today()?;
         let automatic = control::sync(chamber, on, actor, "synchronized", None).await?;
         let state = control::load(chamber).await?;
-        if input.expected_revision.is_some_and(|expected| state.revision != expected) { return Err(laravel::abort(409)); }
+        if state.revision != input.expected_revision { return Err(laravel::abort(409)); }
         let reference = state.reference_lot_id.or_abort(409)?;
         let snapshot = &automatic["state"];
         let version = snapshot["plan_version_id"].as_i64().or_abort(409)?;
@@ -93,7 +52,7 @@ async fn apply_with_payload(chamber: i64, actor: i64, input: &SimpleApply, paylo
         let next: Option<laravel::time::civil::Date> = serde_json::from_value(snapshot["next_stage_on"].clone())?;
         let nominal = &snapshot["nominal"];
         let limits = serde_json::to_value(&input.limits)?;
-        let reason = input.reason.as_deref().unwrap_or("Cambio manual de consigna");
+        let reason = &input.reason;
         let command = commands::begin(input.command_id, actor, "manual", on, reason, &payload).await?;
         if let Some(manual) = state.active_manual_id {
             control::end_manual(chamber, manual, on, actor, "replaced", Some(command)).await?;

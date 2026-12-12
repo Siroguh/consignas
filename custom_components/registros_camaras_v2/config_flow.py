@@ -71,6 +71,7 @@ class CaptureConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_URL: url,
                     CONF_API_KEY: token,
                     CONF_SOURCE_ID: catalogue["source_id"],
+                    "sensors": catalogue["sensors"],
                 }
                 if self.existing:
                     # Preserve local custody when the same database moves to another address.
@@ -107,7 +108,7 @@ class CaptureConfigFlow(ConfigFlow, domain=DOMAIN):
             if s["entity_key"].startswith("sensor.")
             and (
                 (registered := registry.async_get(s["entity_key"])) is None
-                or registered.platform not in (DOMAIN, "registros_camaras")
+                or registered.platform != DOMAIN
             )
         ]
         if not allowed:
@@ -166,8 +167,8 @@ class OperatorOptions(OptionsFlow):
             try:
                 result = await OperatorClient(
                     async_get_clientsession(self.hass), self.config_entry.data[CONF_URL], token
-                ).request("GET", "/operations")
-                if not result["ok"] or result["result"].get("protocol_version") != 1:
+                ).request("GET", "/chambers", query={"per_page": 1})
+                if not result["ok"] or not isinstance(result["result"].get("data"), list):
                     errors["base"] = "invalid_auth"
                 else:
                     return self.async_create_entry(

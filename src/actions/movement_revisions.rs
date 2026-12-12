@@ -14,8 +14,7 @@ use super::{chamber_control as control, movement_replay as replay, production, p
 pub struct Correction {
     pub command_id: Uuid,
     pub expected_revision: i32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_route_revision: Option<i64>,
+    pub expected_route_revision: i64,
     pub status: String,
     pub destination_id: Option<i64>,
     pub quantity: Option<String>,
@@ -158,7 +157,7 @@ pub async fn patch(movement: i64, actor: i64, input: Patch) -> laravel::Result<V
         let correction = Correction {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
-            expected_route_revision: Some(input.expected_route_revision),
+            expected_route_revision: input.expected_route_revision,
             status,
             destination_id,
             quantity,
@@ -170,18 +169,6 @@ pub async fn patch(movement: i64, actor: i64, input: Patch) -> laravel::Result<V
         };
         apply(lot, movement, actor, &correction, &payload, false).await
     }).await
-}
-
-pub async fn publish(movement: i64, actor: i64, input: &Correction) -> laravel::Result<Value> {
-    let payload = json!({"actor_id":actor,"operation":"correct_movement","movement_id":movement,"input":input});
-    db::transaction(async |_| {
-        if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
-            return Ok(receipt);
-        }
-        let lot = lock(movement).await?;
-        apply(lot, movement, actor, input, &payload, false).await
-    })
-    .await
 }
 
 async fn lock(movement: i64) -> laravel::Result<i64> {

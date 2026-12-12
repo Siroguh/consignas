@@ -98,7 +98,7 @@ pub async fn create(lot: i64, actor: i64, key: Uuid, note: &Note) -> laravel::Re
     .await
 }
 
-pub async fn edit(id: i64, actor: i64, key: Uuid, expected: Option<i32>, note: &Note) -> laravel::Result<Value> {
+pub async fn edit(id: i64, actor: i64, key: Uuid, expected: i32, note: &Note) -> laravel::Result<Value> {
     validate(note)?;
     let payload = json!({"actor_id":actor,"operation":"incident_edit","incident_id":id,"input":note,"expected_revision":expected});
     db::transaction(async |_| {
@@ -136,7 +136,7 @@ pub async fn manage(
     id: i64,
     actor: i64,
     key: Uuid,
-    expected: Option<i32>,
+    expected: i32,
     status: &str,
     responsible: Option<Option<i64>>,
 ) -> laravel::Result<Value> {
@@ -184,13 +184,13 @@ pub async fn action(
     id: i64,
     actor: i64,
     key: Uuid,
-    action: Option<Uuid>,
-    expected: Option<i32>,
+    correction: Option<(Uuid, i32)>,
     description: &str,
 ) -> laravel::Result<Value> {
     if description.trim().is_empty() || description.chars().count() > 10000 {
         invalid!(description => "Escribe una descripción de hasta 10000 caracteres.");
     }
+    let (action, expected) = correction.unzip();
     let payload = json!({"actor_id":actor,"operation":"incident_action","incident_id":id,"action_id":action,
         "description":description,"expected_revision":expected});
     db::transaction(async |_| {
@@ -364,8 +364,8 @@ fn validate(note: &Note) -> laravel::Result<()> {
     Ok(())
 }
 
-fn check_revision(previous: &Revision, expected: Option<i32>) -> laravel::Result<()> {
-    if expected.is_some_and(|expected| expected != previous.revision) {
+fn check_revision(previous: &Revision, expected: i32) -> laravel::Result<()> {
+    if expected != previous.revision {
         return Err(laravel::abort(409));
     }
     Ok(())

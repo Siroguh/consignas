@@ -1,34 +1,32 @@
-use crate::actions::manual_setpoints::{self, Limits, SimpleApply};
+use crate::actions::manual_setpoints::{self, Apply, Limits};
 use crate::models::{ApiToken, Chamber, ProductionPolicy};
 use laravel::db;
 use laravel::prelude::*;
 use laravel::str::Uuid;
-use laravel::validation::ValidRequest;
 use serde_json::{Value, json};
 
 #[laravel::input]
 #[validate(authorize(ProductionPolicy::write))]
 #[serde(deny_unknown_fields)]
 pub struct StoreManual {
-    pub command_id: Option<Uuid>,
+    pub command_id: Uuid,
     #[validate(min_value(0))]
-    pub expected_revision: Option<i64>,
-    #[validate(max_length(4096))]
-    pub reason: Option<String>,
+    pub expected_revision: i64,
+    #[validate(required, max_length(4096))]
+    pub reason: String,
     pub limits: Limits,
 }
 
 pub async fn store(
     Authenticated(token): Authenticated<ApiToken>,
     chamber: Chamber,
-    input: ValidRequest<StoreManual>,
+    Valid(input): Valid<StoreManual>,
 ) -> laravel::Result<Json<Value>> {
-    let (input, request) = input.into_parts();
-    manual_setpoints::apply_simple(
+    manual_setpoints::apply(
         chamber.id,
         token.actor_id,
-        &SimpleApply {
-            command_id: crate::http::commands::key(&request, input.command_id)?,
+        &Apply {
+            command_id: input.command_id,
             expected_revision: input.expected_revision,
             reason: input.reason,
             limits: input.limits,

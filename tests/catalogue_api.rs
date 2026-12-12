@@ -1,4 +1,4 @@
-use app::actions::{api_tokens, sensor_imports};
+use app::actions::{api_tokens, sensor_mappings};
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -25,18 +25,33 @@ async fn catalogue(write: bool) -> laravel::Result<Catalogue> {
         .insert_returning_id()
         .await?
         .unwrap();
-    let input = serde_json::from_str(include_str!("../database/imports/previous_sensor_assignments.json"))?;
-    sensor_imports::import(source, actor, &input).await?;
-    let sensor = db::query!(
-        "SELECT id FROM sensors WHERE source_id = {source} AND entity_key = 'sensor.camara_102_temperature'"
-    )
-    .scalar::<i64>()
-    .await?
-    .unwrap();
     let chamber = db::query!("SELECT id FROM chambers WHERE code = 'villarroya-01-01-413'")
         .scalar::<i64>()
         .await?
         .unwrap();
+    let mut sensor = 0;
+    for position in 1..=4 {
+        let key = format!("sensor.temperature_{position}");
+        sensor=db::query!("INSERT INTO sensors(source_id,entity_key,metric,name) VALUES ({source},{key},'temperature','T') RETURNING id").insert_returning_id().await?.unwrap();
+        sensor_mappings::publish(
+            sensor,
+            actor,
+            &sensor_mappings::Revision {
+                command_id: str::uuid(),
+                expected_revision: 0,
+                reason: "Installation".into(),
+                intervals: vec![sensor_mappings::Interval {
+                    chamber_id: chamber,
+                    starts_at: None,
+                    ends_at: None,
+                    position,
+                    certainty: sensor_mappings::Certainty::Recorded,
+                    evidence_note: "Installation".into(),
+                }],
+            },
+        )
+        .await?;
+    }
     let (token_id, token) = api_tokens::issue(actor, "API tests", write, false, false, 30).await?;
     Ok(Catalogue {
         source,
@@ -52,7 +67,7 @@ fn correction(chamber: i64) -> Value {
     json!({
         "command_id": str::uuid(), "expected_revision": 1,
         "reason": "Correct the sensor placement",
-        "intervals": [{"chamber_id": chamber, "starts_at": "2026-12-08T10:00:00Z", "ends_at": null,
+        "intervals": [{"chamber_id": chamber, "ends_at": null,
             "position": 3, "certainty": "confirmed", "evidence_note": "Physical placement checked"}],
     })
 }
@@ -113,7 +128,7 @@ async fn catalogue_lists_are_paginated_and_keep_archived_locations_accessible(ap
         .token(&c.token)
         .await
         .assert_ok()
-        .assert_json_path("total", 36)
+        .assert_json_path("total", 4)
         .assert_json_count_at("data", 2);
     app.get("/api/sensors?source_id=999999")
         .token(&c.token)
@@ -124,7 +139,7 @@ async fn catalogue_lists_are_paginated_and_keep_archived_locations_accessible(ap
         .token(&c.token)
         .await
         .assert_ok()
-        .assert_json_path("data.entity_key", "sensor.camara_102_temperature")
+        .assert_json_path("data.entity_key", "sensor.temperature_4")
         .assert_json_path("current_mapping_revision", 1);
     app.get("/api/chambers/999999").token(&c.token).await.assert_status(404);
     Ok(())
@@ -180,7 +195,7 @@ async fn read_credentials_cannot_publish_mappings_or_accept_ingestion(app: Appli
         .token(&c.token)
         .await
         .assert_status(401);
-    app.assert_database_count("sensor_mapping_revisions", 36).await;
+    app.assert_database_count("sensor_mapping_revisions", 4).await;
     Ok(())
 }
 
@@ -234,8 +249,7 @@ async fn mapping_http_writes_keep_actor_history_retries_and_revision_conflicts(
         .assert_ok()
         .assert_json_path("data.0.revision", 1)
         .assert_json_path("next_before", Value::Null);
-    app.assert_database_count("sensor_mapping_revisions", 37).await;
-    app.assert_database_count("work_requests", 37).await;
+    app.assert_database_count("sensor_mapping_revisions", 5).await;
     Ok(())
 }
 
@@ -264,7 +278,7 @@ async fn mapping_http_input_rejects_invalid_fields_spoofed_actors_and_overlaps(
         .json(correction(c.chamber))
         .await
         .assert_status(404);
-    app.assert_database_count("sensor_mapping_revisions", 36).await;
+    app.assert_database_count("sensor_mapping_revisions", 4).await;
     Ok(())
 }
 

@@ -69,7 +69,7 @@ pub struct StoreMapping {
 pub struct MappingInterval {
     #[validate(min_value(1))]
     chamber_id: i64,
-    starts_at: Timestamp,
+    starts_at: Option<Timestamp>,
     ends_at: Option<Timestamp>,
     #[validate(min_value(1))]
     position: i32,
@@ -109,7 +109,7 @@ async fn snapshot(sensor: i64, id: i64) -> laravel::Result<Value> {
         "SELECT jsonb_build_object('id', m.id, 'sensor_id', m.sensor_id, 'revision', m.revision,
             'previous_id', m.previous_id, 'command_id', m.command_id, 'actor_id', m.actor_id,
             'recorded_at', m.recorded_at, 'reason', m.reason, 'sealed_at', m.sealed_at,
-            'intervals', COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY i.starts_at, i.id)
+            'intervals', COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY i.starts_at NULLS FIRST, i.id)
                 FROM sensor_mapping_intervals i WHERE i.revision_id = m.id), '[]'::jsonb))
          FROM sensor_mapping_revisions m WHERE m.id = {id} AND m.sensor_id = {sensor} AND m.sealed_at IS NOT NULL"
     )

@@ -18,7 +18,6 @@ services:
             HA_INGEST_SOURCE_ID: ${HA_INGEST_SOURCE_ID:?Enroll the Home Assistant source}
             HA_INGEST_TOKEN_SHA256: ${HA_INGEST_TOKEN_SHA256:?Set the ingestion credential digest}
             CACHE_STORE: database
-            SESSION_DRIVER: database
             QUEUE_CONNECTION: database
             LOG_CHANNEL: stderr
             LOG_LEVEL: info

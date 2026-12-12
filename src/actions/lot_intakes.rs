@@ -19,9 +19,6 @@ pub struct Reception {
     pub occurred_on: Date,
     pub destination_id: i64,
     pub reason: String,
-    pub created_on: Option<Date>,
-    pub chamber_id: Option<i64>,
-    pub unit: Option<String>,
 }
 
 pub fn due_on(received_on: Date) -> laravel::Result<Date> {
@@ -55,8 +52,6 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
         || input.code.len() > 255
         || input.occurred_on.year() < 1
         || input.occurred_on > today
-        || input.created_on.is_some_and(|date| date != input.occurred_on)
-        || input.unit.as_ref().is_some_and(|unit| unit != "pieces")
     {
         return Err(laravel::abort(422));
     }
@@ -67,7 +62,7 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
             return Ok(receipt);
         }
         let chamber = initial_chamber().await?;
-        if input.chamber_id.is_some_and(|id| id != chamber) || input.destination_id == chamber {
+        if input.destination_id == chamber {
             invalid!(destination_id => "Receive in chamber 102 and choose a different next chamber.");
         }
         let mut chambers = [chamber, input.destination_id];
@@ -206,7 +201,7 @@ async fn transfer(lot: i64, sync_before: bool) -> laravel::Result<bool> {
             super::movement_revisions::replay_managed(movement, actor, &super::movement_revisions::Correction {
                 command_id: str::uuid(),
                 expected_revision: intake.movement_revision.or_abort(409)?,
-                expected_route_revision: Some(super::movement_replay::route_revision(lot).await?),
+                expected_route_revision: super::movement_replay::route_revision(lot).await?,
                 status: "corrected".into(),
                 destination_id: Some(intake.destination_id),
                 quantity: Some(quantity),

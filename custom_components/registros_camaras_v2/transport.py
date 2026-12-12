@@ -4,7 +4,8 @@ import json
 
 import aiohttp
 
-from .protocol import Batch, Binding, Delivery, InvalidReceipt, validate_delivery, validate_receipt
+from .protocol import Binding, Delivery, InvalidReceipt, validate_delivery
+from .windows import POLICY
 
 
 class TransportError(Exception):
@@ -59,6 +60,8 @@ class Client:
         if (
             not isinstance(result, dict)
             or result.get("protocol_version") != "1"
+            or not isinstance(result.get("storage_policy"), dict)
+            or result["storage_policy"].get("protocol_version") != POLICY
             or type(result.get("source_id")) is not int
             or result["source_id"] < 1
             or not isinstance(result.get("epochs"), list)
@@ -75,17 +78,8 @@ class Client:
             raise TransportError("incompatible_catalogue")
         return result
 
-    async def send(self, binding: Binding, batch: Batch) -> dict:
-        result = await self.request("POST", "/api/ingestion/batches", batch.payload)
-        try:
-            validate_receipt(binding, batch, result)
-        except InvalidReceipt as err:
-            raise TransportError("invalid_receipt") from err
-        return result
-
     async def publish(self, binding: Binding, delivery: Delivery) -> dict:
         path = {
-            "history_page": "history-pages",
             "capture_event": "capture-events",
             "live_windows": "reading-windows",
             "history_windows": "reading-windows",

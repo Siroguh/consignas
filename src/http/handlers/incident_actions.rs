@@ -1,15 +1,25 @@
 use crate::actions::incidents;
-use crate::http::commands;
 use crate::models::{ApiToken, ProductionPolicy};
 use laravel::prelude::*;
 use laravel::str::Uuid;
-use laravel::validation::ValidRequest;
 use serde_json::Value;
 
 #[laravel::input]
 #[validate(authorize(ProductionPolicy::write))]
 #[serde(deny_unknown_fields)]
 pub struct StoreAction {
+    command_id: laravel::str::Uuid,
+    #[validate(required, max_length(10000))]
+    pub description: String,
+}
+
+#[laravel::input]
+#[validate(authorize(ProductionPolicy::write))]
+#[serde(deny_unknown_fields)]
+pub struct EditAction {
+    command_id: laravel::str::Uuid,
+    #[validate(min_value(1))]
+    expected_revision: i32,
     #[validate(required, max_length(10000))]
     pub description: String,
 }
@@ -45,33 +55,23 @@ pub async fn index(
 pub async fn store(
     Authenticated(token): Authenticated<ApiToken>,
     Params(id): Params<i64>,
-    input: ValidRequest<StoreAction>,
+    Valid(input): Valid<StoreAction>,
 ) -> laravel::Result<Json<Value>> {
-    let (input, request) = input.into_parts();
-    incidents::action(
-        id,
-        token.actor_id,
-        commands::key(&request, None)?,
-        None,
-        None,
-        &input.description,
-    )
-    .await
-    .map(Json)
+    incidents::action(id, token.actor_id, input.command_id, None, &input.description)
+        .await
+        .map(Json)
 }
 
 pub async fn update(
     Authenticated(token): Authenticated<ApiToken>,
     Params((id, action)): Params<(i64, Uuid)>,
-    input: ValidRequest<StoreAction>,
+    Valid(input): Valid<EditAction>,
 ) -> laravel::Result<Json<Value>> {
-    let (input, request) = input.into_parts();
     incidents::action(
         id,
         token.actor_id,
-        commands::key(&request, None)?,
-        Some(action),
-        commands::revision(&request)?,
+        input.command_id,
+        Some((action, input.expected_revision)),
         &input.description,
     )
     .await

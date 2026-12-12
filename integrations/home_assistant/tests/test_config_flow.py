@@ -121,9 +121,9 @@ async def test_source_cannot_change_when_renewing_a_token(hass, entry):
         assert result["reason"] == "destination_bound"
 
 
-async def test_old_integration_outputs_cannot_be_capture_inputs(hass, entity_registry):
+async def test_integration_outputs_cannot_be_capture_inputs(hass, entity_registry):
     entity_registry.async_get_or_create(
-        "sensor", "registros_camaras", "setpoint", suggested_object_id="temperature"
+        "sensor", DOMAIN, "setpoint", suggested_object_id="temperature"
     )
     with patch(
         "custom_components.registros_camaras_v2.transport.Client.catalogue",

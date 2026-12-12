@@ -91,7 +91,7 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
                 ("cancelled", None, None, received_on)
             };
             movement_revisions::Correction {
-                command_id:str::uuid(),expected_revision:movement.revision,expected_route_revision:Some(input.expected_route_revision),
+                command_id:str::uuid(),expected_revision:movement.revision,expected_route_revision:input.expected_route_revision,
                 status:status.into(),destination_id:target,quantity,occurred_on,reason:input.reason.clone(),
                 reference_choices:vec![],descendants:input.descendants,reviewed_changes:None,
             }
@@ -119,19 +119,19 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
         let lot_correction = lot_revisions::Correction {
             command_id: str::uuid(), expected_revision: current.revision,
             expected_route_revision: movement_replay::route_revision(lot).await?,
-            code: current.code.clone(), created_on: received_on, reason: input.reason.clone(), reference_choices: vec![],
+            code: current.code.clone(), created_on: received_on, reason: input.reason.clone(),
         };
         let lot_payload = json!({"actor_id":actor,"operation":"correct_lot","lot_id":lot,"intake_command_id":command,"input":lot_correction});
         // Make reference selection observe the final origin before any route replay changes occupancy...
         let staged_lot = lot_revisions::stage(actor, &lot_correction, &lot_payload, current).await?;
         let movement_receipt = if let (Some(movement),Some(mut correction)) = (movement,movement_correction) {
-            correction.expected_route_revision=Some(movement_replay::route_revision(lot).await?);
+            correction.expected_route_revision=movement_replay::route_revision(lot).await?;
             Some(movement_revisions::replay_managed(movement.movement_id, actor, &correction).await?)
         } else {
             lot_intakes::transfer_due_without_initial_sync(lot).await?;
             None
         };
-        let lot_receipt = lot_revisions::complete(actor, &lot_correction, staged_lot, &chambers, true).await?;
+        let lot_receipt = lot_revisions::complete(actor, &lot_correction, staged_lot, &chambers).await?;
         commands::seal(command, json!({"operation_id":command,"lot_id":lot,"revision_id":revision_id,
             "revision":revision,"previous_id":intake.revision_id,"before":before,
             "data":lot_intakes::snapshot(lot).await?,"lot_revision":lot_receipt,"movement_revision":movement_receipt,

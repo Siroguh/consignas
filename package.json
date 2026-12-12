@@ -2,27 +2,15 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "dev": "vp dev",
-        "build": "vp build",
-        "types:check": "tsc --noEmit && tsc -p integrations/home_assistant/cards/tsconfig.json",
+        "types:check": "tsc -p integrations/home_assistant/cards/tsconfig.json",
         "cards:build": "vp build --config integrations/home_assistant/cards/vite.config.ts",
         "cards:test": "node --experimental-strip-types --test integrations/home_assistant/cards/tests/*.test.ts",
         "check": "vp check",
         "check:fix": "vp check --fix"
     },
-    "dependencies": {
-        "@inertiajs/react": "^3.8.0",
-        "react": "^19.3.0",
-        "react-dom": "^19.3.0"
-    },
     "devDependencies": {
-        "@inertiajs/vite": "^3.8.0",
         "@types/node": "^22.13.5",
-        "@types/react": "^19.3.0",
-        "@types/react-dom": "^19.3.0",
-        "@vitejs/plugin-react": "^6.1.1",
         "happy-dom": "^21.0.4",
-        "laravel-vite-plugin": "^3.2.0",
         "typescript": "^5.9.3",
         "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
         "vite-plus": "1.8.0"

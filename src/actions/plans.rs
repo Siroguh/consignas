@@ -117,23 +117,8 @@ async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) 
 }
 
 pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Result<i64> {
-    publish_checked(plan, actor, input, None).await
-}
-
-pub async fn publish_checked(
-    plan: i64,
-    actor: i64,
-    input: &Publication,
-    expected_edit_revision: Option<i32>,
-) -> laravel::Result<i64> {
     validate(input)?;
-    if expected_edit_revision.is_some_and(|revision| revision < 0) {
-        return Err(laravel::abort(422));
-    }
-    let mut payload = json!({"actor_id": actor, "publication": input});
-    if let Some(revision) = expected_edit_revision {
-        payload["expected_edit_revision"] = json!(revision);
-    }
+    let payload = json!({"actor_id":actor,"publication":input});
     db::transaction(async |_| {
         let chamber = lock_chamber(plan).await?;
         let archived = db::query!("SELECT archived_at IS NOT NULL FROM plans WHERE id = {plan} FOR UPDATE")
@@ -155,11 +140,10 @@ pub async fn publish_checked(
             return Err(laravel::abort(409));
         }
         let previous =
-            db::query!("SELECT id, revision, edit_revision FROM plan_versions WHERE plan_id = {plan} ORDER BY revision DESC LIMIT 1")
+            db::query!("SELECT id, revision FROM plan_versions WHERE plan_id = {plan} ORDER BY revision DESC LIMIT 1")
                 .select_one_as::<Previous>()
                 .await?;
-        if previous.as_ref().map_or(0, |row| row.revision) != input.expected_revision
-            || previous.as_ref().map_or(0, |row| row.edit_revision) != expected_edit_revision.unwrap_or(0) {
+        if previous.as_ref().map_or(0, |row| row.revision) != input.expected_revision {
             return Err(laravel::abort(409));
         }
         let previous_id = previous.map(|row| row.id);
@@ -218,11 +202,7 @@ pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
             'previous_id', v.previous_id, 'command_id', v.command_id, 'actor_id', v.actor_id,
             'recorded_at', v.recorded_at, 'published_at', v.published_at, 'reason', v.reason, 'title', v.title,
             'temperature_unit', v.temperature_unit, 'humidity_unit', v.humidity_unit,
-            'edit_revision', v.edit_revision, 'used_at', v.used_at, 'editable',
-                 v.published_at IS NULL AND p.archived_at IS NULL
-                AND NOT EXISTS(SELECT 1 FROM plan_versions newer WHERE newer.plan_id=v.plan_id AND newer.revision>v.revision)
-                AND NOT EXISTS(SELECT 1 FROM chamber_plan_intervals i JOIN chamber_plan_revisions r ON r.id=i.revision_id
-                    WHERE i.plan_version_id=v.id AND p.chamber_id IS DISTINCT FROM r.chamber_id),
+            'used_at',v.used_at,
             'steps', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'position', s.position, 'name', s.name,
                 'duration_days', s.duration_days, 'end_condition', s.end_condition,
                 'temperature_min', s.temperature_min::text, 'temperature_max', s.temperature_max::text,
@@ -330,65 +310,6 @@ async fn create_owned(
         let now=laravel::now();
         db::query!("INSERT INTO plan_edits(plan_id,version_id,command_id,command_payload,actor_id,recorded_at,reason,before_content,receipt)
             VALUES({plan.id},{version},{command},{payload},{actor},{now},{reason},'null'::jsonb,{receipt})").insert().await?;
-        Ok(receipt)
-    }).await
-}
-
-pub async fn edit(
-    plan: i64,
-    revision: i32,
-    actor: i64,
-    expected_edit: i32,
-    input: &Publication,
-    replace_used: bool,
-) -> laravel::Result<Value> {
-    edit_checked(plan, revision, actor, expected_edit, input, replace_used, None).await
-}
-
-pub async fn edit_checked(
-    plan: i64,
-    revision: i32,
-    actor: i64,
-    expected_edit: i32,
-    input: &Publication,
-    replace_used: bool,
-    expected_editable: Option<bool>,
-) -> laravel::Result<Value> {
-    validate(input)?;
-    let mut payload = json!({"actor_id":actor,"revision":revision,"expected_edit_revision":expected_edit,"input":input,"replace_used":replace_used});
-    if let Some(editable) = expected_editable {
-        payload["expected_editable"] = json!(editable);
-    }
-    db::transaction(async |_| {
-        lock_chamber(plan).await?;
-        let archived = db::query!("SELECT archived_at IS NOT NULL FROM plans WHERE id={plan} FOR UPDATE").scalar::<bool>().await?.or_abort(404)?;
-        if let Some(stored) = db::query!("SELECT command_payload,receipt FROM plan_edits WHERE plan_id={plan} AND command_id={input.command_id}").select_one_as::<EditReceipt>().await? {
-            if stored.command_payload != payload { return Err(laravel::abort(409)); }
-            return Ok(stored.receipt);
-        }
-        let version = db::query!("SELECT id FROM plan_versions WHERE plan_id={plan} AND revision={revision} AND published_at IS NOT NULL FOR UPDATE").scalar::<i64>().await?.or_abort(404)?;
-        let before = snapshot(plan, version).await?;
-        let current = db::query!("SELECT max(revision) FROM plan_versions WHERE plan_id={plan}").scalar::<i32>().await?.or_abort(404)?;
-        if archived || before["edit_revision"].as_i64() != Some(i64::from(expected_edit)) || input.expected_revision != current || revision != current
-            || expected_editable.is_some_and(|editable| before["editable"].as_bool() != Some(editable)) {
-            return Err(laravel::abort(409));
-        }
-        let version = if before["editable"] != true {
-            if !replace_used { return Err(laravel::abort(409)); }
-            publish_checked(plan, actor, input, Some(expected_edit)).await?
-        } else {
-            db::query!("UPDATE plan_versions SET editing=true WHERE id={version}").update().await?;
-            db::query!("DELETE FROM plan_deviation_rules WHERE version_id={version}").delete().await?;
-            db::query!("DELETE FROM plan_steps WHERE version_id={version}").delete().await?;
-            insert_steps(version, &input.steps).await?;
-            let count = input.steps.len() as i32;
-            db::query!("UPDATE plan_versions SET title={input.title},reason={input.reason},step_count={count},edit_revision=edit_revision+1,editing=false WHERE id={version}").update().await?;
-            version
-        };
-        let receipt = snapshot(plan,version).await?;
-        let now=laravel::now();
-        db::query!("INSERT INTO plan_edits(plan_id,version_id,command_id,command_payload,actor_id,recorded_at,reason,before_content,receipt)
-            VALUES({plan},{version},{input.command_id},{payload},{actor},{now},{input.reason},{before},{receipt})").insert().await?;
         Ok(receipt)
     }).await
 }
@@ -504,7 +425,6 @@ fn decimal(value: &str, field: &str) -> laravel::Result<Decimal> {
 struct Previous {
     id: i64,
     revision: i32,
-    edit_revision: i32,
 }
 
 #[derive(db::FromRow)]

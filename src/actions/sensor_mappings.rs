@@ -18,7 +18,7 @@ pub struct Revision {
 #[serde(deny_unknown_fields)]
 pub struct Interval {
     pub chamber_id: i64,
-    pub starts_at: Timestamp,
+    pub starts_at: Option<Timestamp>,
     pub ends_at: Option<Timestamp>,
     pub position: i32,
     pub certainty: Certainty,
@@ -110,30 +110,6 @@ pub async fn publish(sensor: i64, actor: i64, input: &Revision) -> laravel::Resu
     .await
 }
 
-#[derive(Debug, db::FromRow, Serialize)]
-pub struct Location {
-    pub revision_id: i64,
-    pub interval_id: Option<i64>,
-    pub chamber_id: Option<i64>,
-    pub position: Option<i32>,
-    pub certainty: Option<String>,
-    pub evidence_note: Option<String>,
-}
-
-pub async fn locate(observation: i64, revision: i64) -> laravel::Result<Location> {
-    db::query!(
-        "SELECT m.id AS revision_id, i.id AS interval_id, i.chamber_id, i.position, i.certainty, i.evidence_note
-         FROM observation_versions o JOIN readings r ON r.id = o.reading_id
-         JOIN sensor_mapping_revisions m ON m.sensor_id = r.sensor_id AND m.id = {revision} AND m.sealed_at IS NOT NULL
-         LEFT JOIN effective_sensor_locations i ON i.revision_id = m.id AND o.observed_at IS NOT NULL
-            AND (i.starts_at IS NULL OR o.observed_at >= i.starts_at) AND (i.ends_at IS NULL OR o.observed_at < i.ends_at)
-         WHERE o.id = {observation}"
-    )
-    .select_one_as()
-    .await?
-    .or_abort(404)
-}
-
 fn validate(input: &Revision) -> laravel::Result<()> {
     if input.expected_revision < 0
         || input.expected_revision == i32::MAX
@@ -150,11 +126,21 @@ fn validate(input: &Revision) -> laravel::Result<()> {
             || interval.position <= 0
             || interval.evidence_note.trim().is_empty()
             || interval.evidence_note.len() > 4096
-            || interval.starts_at.as_nanosecond() % 1000 != 0
+            || interval
+                .starts_at
+                .is_some_and(|start| start.as_nanosecond() % 1000 != 0)
+            || (interval.starts_at.is_none() && (index > 0 || matches!(interval.certainty, Certainty::Uncertain)))
+            || (sorted.len() == 1
+                && interval.ends_at.is_none()
+                && !matches!(interval.certainty, Certainty::Uncertain)
+                && interval.starts_at.is_some())
             || interval
                 .ends_at
-                .is_some_and(|end| end <= interval.starts_at || end.as_nanosecond() % 1000 != 0)
-            || (index > 0 && sorted[index - 1].ends_at.is_none_or(|end| end > interval.starts_at))
+                .is_some_and(|end| Some(end) <= interval.starts_at || end.as_nanosecond() % 1000 != 0)
+            || (index > 0
+                && sorted[index - 1]
+                    .ends_at
+                    .is_none_or(|end| Some(end) > interval.starts_at))
         {
             return Err(laravel::abort(422));
         }

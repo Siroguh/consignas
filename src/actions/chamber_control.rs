@@ -56,7 +56,7 @@ async fn synchronize(chamber: i64, on: Date, actor: i64, cause: &str, command: O
     if deferred().await? {
         return Ok(json!({"chamber_id":chamber,"deferred":true}));
     }
-    let assignment = chamber_plans::resolve_at(chamber, None, chamber_plans::instant(on)?).await?;
+    let assignment = chamber_plans::resolve_at(chamber, chamber_plans::instant(on)?).await?;
     let reference = if let Some(lot) = control.reference_lot_id {
         db::query!("SELECT created_on,revision_id FROM effective_lots WHERE id = {lot}")
             .select_one_as::<LotOrigin>()

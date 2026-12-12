@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import random
 import sqlite3
 import time
 from collections import deque
@@ -18,7 +17,6 @@ from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_state_report_event,
 )
-from homeassistant.helpers.json import JSONEncoder
 
 from .const import (
     CONF_CUSTODY_URL,
@@ -27,16 +25,15 @@ from .const import (
     CONF_SOURCE_ID,
     DOMAIN,
     FLUSH_INTERVAL,
-    LANES,
     MAX_MEMORY_BYTES,
     MAX_MEMORY_ITEMS,
     SEND_INTERVAL,
 )
 from .protocol import Binding
-from .recovery import Recovery
+from .recovery import WindowRecovery
 from .spool import CapacityError, Spool
 from .transport import Client, TransportError
-from .windows import POLICY, WindowRecovery, WindowStore
+from .windows import WindowStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,20 +61,15 @@ class Runtime:
         self.stopping = False
         self.stop_lock = asyncio.Lock()
         self.storage_error = None
-        self.transport_error = None
-        self.retry_after = 0.0
-        self.failures = 0
         self.lost_reports = 0
         self.total_lost = 0
         self.gap_started = None
         self.last_capture = None
         self.last_event_seen = dict.fromkeys(entry.data[CONF_ENTITIES])
         self.status = {}
-        self.recovery = Recovery(self)
         self.recovery_errors = {}
         self.last_heartbeat = 0
-        self.window_policy = None
-        self.windows = None
+        self.recovery = WindowRecovery(self)
 
     async def disk(self, function, *args):
         future = self.hass.async_add_executor_job(function, *args)
@@ -89,12 +81,23 @@ class Runtime:
             raise
 
     async def start(self):
+        self.windows = WindowStore(self.spool)
+        sensors = self.entry.data.get("sensors")
+        if not sensors:
+            catalogue = await self.client.catalogue()
+            if (
+                catalogue["source_id"] != self.binding.source_id
+                or self.binding.epoch_key not in catalogue["epochs"]
+            ):
+                raise ValueError("summary_destination_changed")
+            sensors = catalogue["sensors"]
+            self.hass.config_entries.async_update_entry(
+                self.entry, data={**self.entry.data, "sensors": sensors}
+            )
         await self.disk(self.spool.open)
-        store = WindowStore(self.spool)
-        self.window_policy = await self.disk(store.restore)
-        if self.window_policy:
-            self.windows = store
-            self.recovery = WindowRecovery(self)
+        await self.disk(self.windows.configure, sensors)
+        if not set(self.entry.data[CONF_ENTITIES]).issubset(self.windows.units):
+            raise ValueError("unknown_sensor")
         self._subscribe()
         self._start_tasks()
 
@@ -112,12 +115,6 @@ class Runtime:
                 self.hass, self.write_loop(), f"{DOMAIN} writer"
             )
         ]
-        self.tasks.extend(
-            self.entry.async_create_background_task(
-                self.hass, self.send_loop(lane), f"{DOMAIN} {lane}"
-            )
-            for lane in LANES
-        )
         self.tasks.append(
             self.entry.async_create_background_task(
                 self.hass, self.recovery_loop(), f"{DOMAIN} Recorder"
@@ -127,7 +124,7 @@ class Runtime:
             self.entry.async_create_background_task(
                 self.hass, self.publish_loop(kind), f"{DOMAIN} {kind}"
             )
-            for kind in ("history_page", "capture_event", "live_windows", "history_windows")
+            for kind in ("capture_event", "live_windows", "history_windows")
         )
         self.tasks.append(
             self.entry.async_create_background_task(
@@ -138,24 +135,7 @@ class Runtime:
     async def window_loop(self):
         while not self.stopping:
             try:
-                catalogue = await self.client.catalogue()
-                policy = catalogue.get("storage_policy")
-                if policy and policy.get("protocol_version") == POLICY:
-                    if (
-                        catalogue["source_id"] != self.binding.source_id
-                        or self.binding.epoch_key not in catalogue["epochs"]
-                    ):
-                        raise ValueError("summary_destination_changed")
-                    if self.window_policy is None:
-                        store = WindowStore(self.spool)
-                        await self.disk(store.configure, policy, catalogue["sensors"])
-                        self.windows = store
-                        self.recovery = WindowRecovery(self)
-                    self.window_policy = policy
-                    await self.disk(self.windows.stage_live, time.time())
-                self.transport_error = None
-            except TransportError as err:
-                self.transport_error = err.code
+                await self.disk(self.windows.stage_live, time.time())
             except (OSError, sqlite3.Error, ValueError) as err:
                 self.storage_error = str(err)
             await asyncio.sleep(30)
@@ -245,15 +225,10 @@ class Runtime:
             payload = json.dumps(
                 {
                     "entity_key": state.entity_id,
-                    "namespace": "ha-report-v1",
-                    "event_key": key,
                     "state": state.state,
                     "unit": state.attributes.get("unit_of_measurement"),
                     "timestamp": timestamp.isoformat(),
-                    "attributes": dict(state.attributes),
-                    "ha_event_type": event.event_type,
                 },
-                cls=JSONEncoder,
                 ensure_ascii=False,
                 allow_nan=False,
                 separators=(",", ":"),
@@ -290,7 +265,7 @@ class Runtime:
                 self.gap_started = None
         rows = list(self.pending)[:1000]
         if rows:
-            await self.disk(self.windows.append if self.window_policy else self.spool.append, rows)
+            await self.disk(self.windows.append, rows)
             for _, payload in rows:
                 self.pending.popleft()
                 self.memory_bytes -= len(payload)
@@ -312,39 +287,6 @@ class Runtime:
             if self.pending or self.lost_reports:
                 self.ready.set()
 
-    async def deliver_once(self, lane: str) -> bool:
-        if time.time() < self.retry_after:
-            return False
-        batch = await self.disk(self.spool.next_batch, lane, time.time())
-        if batch is None:
-            return False
-        try:
-            receipt = await self.client.send(self.binding, batch)
-        except TransportError as err:
-            self.transport_error = err.code
-            if err.blocked:
-                await self.disk(self.spool.fail, batch, err.code, None)
-            else:
-                self.failures += 1
-                delay = 300 if err.auth else min(300, 2 ** min(self.failures, 8))
-                self.retry_after = time.time() + delay + random.uniform(0, 1)
-                await self.disk(self.spool.fail, batch, err.code, self.retry_after)
-            return False
-        await self.disk(self.spool.acknowledge, batch, receipt)
-        self.transport_error = None
-        self.failures = 0
-        return True
-
-    async def send_loop(self, lane: str):
-        while not self.stopping:
-            try:
-                delivered = await self.deliver_once(lane)
-            except (OSError, sqlite3.Error, ValueError) as err:
-                self.storage_error = type(err).__name__
-                delivered = False
-            if not delivered:
-                await asyncio.sleep(SEND_INTERVAL)
-
     async def refresh_status(self):
         self.status = await self.disk(self.spool.status)
         self.status.update(
@@ -352,21 +294,16 @@ class Runtime:
                 "memory_reports": len(self.pending),
                 "memory_bytes": self.memory_bytes,
                 "storage_error": self.storage_error,
-                "transport_error": self.transport_error,
                 "last_capture": self.last_capture,
                 "last_event_seen": dict(self.last_event_seen),
                 "dropped_this_session": self.total_lost,
-                "retry_after": self.retry_after,
                 "recovery_errors": dict(self.recovery_errors),
-                "storage_policy": self.window_policy,
             }
         )
         return self.status
 
     async def retry(self):
         await self.disk(self.spool.retry_blocked)
-        self.retry_after = 0
-        self.failures = 0
 
     async def stop(self):
         async with self.stop_lock:

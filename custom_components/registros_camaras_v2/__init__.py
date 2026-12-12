@@ -11,6 +11,7 @@ from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN
 from .runtime import Runtime
+from .transport import TransportError
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -30,6 +31,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: CaptureEntry) -> bool:
     runtime = Runtime(hass, entry)
     try:
         await runtime.start()
+    except TransportError as err:
+        raise ConfigEntryNotReady("Sensor catalogue unavailable") from err
     except (OSError, sqlite3.Error) as err:
         raise ConfigEntryNotReady("Local capture storage is unavailable") from err
     except ValueError as err:

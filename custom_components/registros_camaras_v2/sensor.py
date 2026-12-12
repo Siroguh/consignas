@@ -37,28 +37,11 @@ class CaptureStatus(SensorEntity):
         status = await self.runtime.refresh_status()
         if status["storage_error"]:
             state = "storage_error"
-        elif status["transport_error"]:
-            state = "connection_error"
-        elif status["recovery_delivery_errors"]:
+        elif status["delivery_errors"]:
             state = "delivery_error"
-        elif any(
-            status[key]
-            for key in (
-                "blocked_batches",
-                "blocked_reports",
-                "review_batches",
-                "gap_events",
-                "blocked_recovery_deliveries",
-                "review_recovery_deliveries",
-                "recovery_errors",
-            )
-        ):
+        elif status["gap_events"] or status["blocked_deliveries"] or status["recovery_errors"]:
             state = "needs_attention"
-        elif (
-            status["pending_reports"]
-            or status["memory_reports"]
-            or status["pending_recovery_deliveries"]
-        ):
+        elif status["memory_reports"] or status["pending_deliveries"]:
             state = "pending"
         else:
             state = "up_to_date"

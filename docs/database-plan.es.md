@@ -4,13 +4,11 @@
 
 - Registrar las condiciones de temperatura y humedad de las cámaras y relacionarlas con los planes y el recorrido de los lotes de jamón.
 - Usar Laravel for Rust, PostgreSQL y empaquetado en Docker. El proveedor de PostgreSQL no forma parte de las reglas de negocio.
-- La aplicación expone una API y una interfaz React con Inertia, protegida por la autenticación de sesión de Laravel. La interfaz ofrece formularios para las operaciones de la API; las validaciones, permisos y reglas de negocio residen en el backend.
-- Las operaciones se presentan como creación, consulta, edición y archivo o cancelación según el recurso. Los componentes de cabeceras, acciones, tablas, campos, errores y formularios son compartidos; las reglas específicas y el historial de cada recurso se conservan. Antes de guardar se explica el efecto de la operación.
-- Home Assistant captura, conserva y entrega reportes. La aplicación resuelve planes, lotes, consignas, cálculos e incidencias.
+- El servidor expone una API de datos y operaciones. La validación, los permisos y las reglas de negocio pertenecen al servidor.
+- Home Assistant agrega las mediciones y realiza las peticiones autenticadas. Las tarjetas definen sus propias pantallas y controles. Cada cliente es independiente.
 - Conservar originales productivos, correcciones y atribución para la trazabilidad del producto; las mediciones se conservan con la resolución indicada en la política de almacenamiento.
 - Documentar únicamente decisiones estables; no mantener inventarios del estado de desarrollo, diarios de cambios ni resultados de pruebas.
 - Verificar el comportamiento interno de la aplicación y confiar en las dependencias, sin añadir políticas especiales de sospecha de lecturas o relojes.
-- El detalle de formularios/documentos sanitarios y avisos queda aplazado.
 - PostgreSQL y la aplicación se ejecutan como servicios separados de Docker Compose en Dokploy, en `192.168.1.4`. Nginx Proxy Manager publica `https://consignas.villarroya.org` hacia `http://192.168.1.4:18080`. El repositorio de GitHub se llama `consignas` y distribuye también la integración mediante HACS.
 - Operar Home Assistant exclusivamente mediante OpenCode Browse; no usar Visual Studio Code, Studio Code Server, SSH, consolas ni terminales para acceder a Home Assistant.
 
@@ -30,7 +28,6 @@
 - Publicar una versión de un plan de cámara la aplica automáticamente desde ese instante, también a los lotes que ya estaban dentro. La antigüedad del lote selecciona el paso y nunca se reinicia al cambiar de versión o cámara.
 - Los registros anteriores conservan la versión aplicada entonces. Los cambios de versión dividen las evaluaciones en el instante exacto de publicación, incluso dentro de un mismo día.
 - Toda versión publicada conserva su contenido, aunque todavía no existan lotes registrados. «Modificar y aplicar plan» crea y aplica una nueva versión desde el instante exacto de publicación, sin alterar condiciones anteriores que puedan necesitar las altas tardías. Cada cambio registra autor, motivo y contenido anterior, y comprueba la revisión esperada.
-- La interfaz no requiere administrar calendarios. Las revisiones de asignación anteriores se conservan como evidencia interna; la API antigua de calendarios rechaza cambios en cámaras que ya tienen un plan propio.
 
 ## Piezas, división y movimientos
 
@@ -49,7 +46,7 @@
 - La hora de registro y su autor son datos de auditoría, no la hora física del traslado.
 - La corrección de un movimiento conserva sus originales y reconstruye coherentemente los movimientos posteriores, sin perder cantidades ni procedencias. No se infieren uniones de ramas ni se usa FIFO para inventar procedencias.
 - Cuando una corrección cambia hechos de movimientos posteriores, se muestran los cambios propuestos y se exige su revisión y confirmación expresa antes de publicarlos. La confirmación corresponde al recorrido y a las revisiones examinadas; si cambian, se debe revisar de nuevo. La coherencia matemática no sustituye la confirmación de los hechos.
-- Corregir el código publica otra ficha atribuida, conservando la recepción. En lotes con admisión obligatoria, la fecha de origen se corrige mediante la admisión para mantener las fechas vinculadas. Los lotes anteriores conservan la corrección histórica de origen, que no puede ser posterior a la recepción.
+- Corregir el código publica otra ficha atribuida, conservando la recepción. La fecha de origen se corrige mediante la admisión para mantener las fechas vinculadas.
 - La fecha de origen corregida rige la edad de todas las porciones, también al reevaluar estancias de lotes finalizados.
 
 ### Información parcial y altas tardías
@@ -77,7 +74,7 @@
 - Cada regla publicada conserva su configuración y versión. Si no se indican reglas, se usan ocho horas continuas para temperatura y humedad, sin margen adicional.
 - Las reglas configuradas pueden expresar tiempo continuo o tiempo acumulado en una ventana móvil. Los márgenes adicionales deben declararse expresamente.
 - El umbral se alcanza al completar la duración configurada. Se mide tiempo transcurrido real, incluidos los cambios de hora.
-- En almacenamiento resumido, se evalúa la media de cada intervalo completo de cinco minutos. Mínimo y máximo permiten consultar los picos, pero no atribuirles una duración desconocida. Los cálculos históricos anteriores conservan su política de cobertura original.
+- Se evalúa la media de cada intervalo completo de cinco minutos. Mínimo y máximo permiten consultar los picos, pero no atribuirles una duración desconocida. Los cálculos históricos anteriores conservan su política de cobertura original.
 - La falta de datos cuenta como tiempo fuera de rango y no reinicia el periodo continuo. Solo una lectura utilizable dentro del rango lo termina. La ausencia se distingue de una medición fuera de rango.
 - Todos los sensores asignados son necesarios. La media temporal se calcula por sensor; nunca se promedian sensores distintos ni se usa uno conforme para ocultar otro fuera de rango o sin datos.
 - La evaluación usa el plan natural de cada lote. Una consigna manual no sustituye ese requisito.
@@ -85,28 +82,13 @@
 - El sensor fijo pertenece a su cámara durante todo el histórico, independientemente de cuándo se registró. Se atribuyen al lote solo las ventanas de sus estancias conocidas. Si hay un traslado físico documentado del sensor se respetan los tramos de cada cámara.
 - El estado del hecho y la gestión humana son independientes. Recuperar las condiciones no cierra automáticamente el expediente humano.
 - Un recálculo puede retirar, dividir o unir hechos detectados. Conserva los cálculos anteriores y los enlaces entre resultados; no traslada automáticamente actuaciones ni responsables entre expedientes.
-- Los cálculos conservan las versiones exactas de planes, movimientos, fichas, observaciones y decisiones utilizadas. Un trabajo obsoleto no sustituye resultados más recientes.
+- Los cálculos conservan las versiones exactas de planes, movimientos, fichas, resúmenes y decisiones utilizadas. Un trabajo obsoleto no sustituye resultados más recientes.
 
-## Reportes, correcciones y recuperación
+## Mediciones y recuperación
 
-### Almacenamiento resumido
-
-- Las fuentes nuevas usan el almacenamiento resumido desde el alta. El histórico y las nuevas mediciones se conservan en intervalos UTC de cinco minutos `[inicio, fin)`, por sensor: media aritmética de las muestras numéricas, mínimo, máximo y número de muestras; se distingue el número de muestras no utilizables. La frecuencia física de los sensores no cambia.
+- El histórico y las nuevas mediciones se conservan en intervalos UTC de cinco minutos `[inicio, fin)`, por sensor: media aritmética de las muestras numéricas, mínimo, máximo y número de muestras; se distingue el número de muestras no utilizables. La frecuencia física de los sensores no cambia.
 - Los resúmenes sustituyen el almacenamiento permanente de los reportes granulares: como máximo 288 intervalos por sensor y día UTC. Un intervalo vacío queda sin datos, nunca como cero ni como repetición del último valor. Los extremos temporales conservan el primer y último instante realmente observado.
 - La captura directa tiene prioridad por intervalo; Recorder completa intervalos sin captura directa. No se suman ambas vías ni se deducen equivalencias entre identidades por coincidencia de valor. Recorder solo aporta las filas que conserva y puede carecer de reportes repetidos sin cambio.
 - Las entregas contienen resúmenes completos, no incrementos. Un reintento no suma muestras; un resumen anterior no sustituye uno más reciente y una recuperación con menos muestras no reduce el resumen conservado.
-- Los cálculos ya emitidos conservan sus identificadores históricos, sin mantener los reportes individuales ni atribuir aquellos cálculos a medias que no utilizaron. Los resúmenes revisados no se sobrescriben con una recuperación automática.
-- La compactación es reanudable. Las entregas pendientes del protocolo anterior se transforman en ventanas dentro de la misma transacción. Se conservan huellas para detectar repeticiones y conflictos, recibos sin mediciones y cursores para reanudar la recuperación.
+- Los cálculos ya emitidos conservan sus identificadores históricos, sin mantener los reportes individuales ni atribuir aquellos cálculos a medias que no utilizaron.
 - La evaluación usa las medias de intervalos completos. Un intervalo con muestras inválidas, contradictorias o una frontera que impida atribuir su media completa queda explícitamente sin cobertura utilizable. Se mantienen los umbrales de duración y la distinción entre ausencia y medición fuera de rango.
-
-### Conversión de fuentes antiguas
-
-- Los reportes individuales de fuentes antiguas son entradas para la conversión. Dos reportes distintos con igual valor cuentan como dos muestras.
-- La identidad del reporte es independiente de su valor, instante y cámara. Se distingue la fuente, la continuidad de sus identificadores y la vía de captura.
-- Un reenvío con la misma identidad y contenido no se suma de nuevo. Un contenido contradictorio se marca para revisión. Una lectura tardía se atribuye por su instante observado, no por el de recepción.
-- Captura y recuperación conservan pendientes durables y puntos de avance contiguos. No se avanza saltando páginas pendientes ni usando solo el mayor identificador o timestamp visto.
-- La captura directa y el histórico tienen recursos separados. Se recupera lo que Recorder conserve; no se sintetizan lecturas para ocultar huecos.
-- La conversión aplica la última interpretación de cada variante, incluidas correcciones, exclusiones y calidad disputada. Antes de retirar los originales se comprueba la cobertura de los resúmenes.
-- La equivalencia entre identidades exige evidencia y elección explícita del representante. No se deduce por coincidencia de hora y valor, ni concede por sí sola calidad a una medición.
-- Las correcciones invalidan los contextos anteriores y nuevos que afecten. Se conservan los resultados históricos ya emitidos.
-- Las credenciales se guardan en la configuración, no en código, originales de medición ni paquetes.

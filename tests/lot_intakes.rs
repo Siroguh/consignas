@@ -64,8 +64,6 @@ async fn new_intakes_force_102_and_preserve_the_entire_lot_at_days_14_15_and_16(
     let s = setup(&app, "2026-12-03T11:00:00Z").await?;
     let mut body = reception(&s, "2026-12-03");
     body["quantity"] = json!("9007199254740993");
-    body["created_on"] = json!("2026-12-03");
-    body["chamber_id"] = json!(s.initial);
     let response = app.post("/api/lots").token(&s.token).json(body.clone()).await;
     response
         .assert_ok()
@@ -331,7 +329,7 @@ async fn destination_uses_its_current_plan_and_retained_age_without_retroactive_
         .await
         .assert_ok();
     assert!(
-        chamber_plans::resolve(s.destination, None, "2026-11-20".parse()?)
+        chamber_plans::resolve_at(s.destination, chamber_plans::instant("2026-11-20".parse()?)?)
             .await?
             .plan_version_id
             .is_none()
@@ -342,7 +340,7 @@ async fn destination_uses_its_current_plan_and_retained_age_without_retroactive_
     assert_eq!(state["state"]["reference_created_on"], "2026-11-05");
     assert_eq!(lot_intakes::snapshot(lot).await?.unwrap()["due_on"], "2026-11-20");
     assert!(
-        chamber_plans::resolve(s.destination, None, "2026-11-20".parse()?)
+        chamber_plans::resolve_at(s.destination, chamber_plans::instant("2026-11-20".parse()?)?)
             .await?
             .plan_version_id
             .is_none()

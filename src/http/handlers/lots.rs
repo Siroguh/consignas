@@ -3,11 +3,10 @@ use laravel::pagination::Paginator;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
-use laravel::validation::Sometimes;
 use serde_json::{Value, json};
 
 use crate::actions::lot_intakes::{self, Reception};
-use crate::actions::{lot_revisions, movement_replay, movement_revisions::ReferenceChoice};
+use crate::actions::{lot_revisions, movement_replay};
 use crate::models::{ApiToken, Lot, ProductionPolicy};
 
 #[laravel::query]
@@ -46,12 +45,7 @@ pub struct StoreLot {
     command_id: Uuid,
     #[validate(required, max_length(255))]
     code: String,
-    created_on: Option<Date>,
-    #[validate(one_of("pieces"))]
-    unit: Option<String>,
     quantity: String,
-    #[validate(min_value(1))]
-    chamber_id: Option<i64>,
     #[validate(min_value(1))]
     destination_id: i64,
     occurred_on: Date,
@@ -68,10 +62,7 @@ pub async fn store(
         &Reception {
             command_id: input.command_id,
             code: input.code,
-            created_on: input.created_on,
-            unit: input.unit,
             quantity: input.quantity,
-            chamber_id: input.chamber_id,
             destination_id: input.destination_id,
             occurred_on: input.occurred_on,
             reason: input.reason,
@@ -91,13 +82,9 @@ pub struct UpdateLot {
     #[validate(min_value(1))]
     expected_route_revision: i64,
     #[validate(required, max_length(255))]
-    code: Sometimes<String>,
-    created_on: Sometimes<Date>,
+    code: String,
     #[validate(required, max_length(4096))]
     reason: String,
-    #[serde(default)]
-    #[validate(max_items(1000))]
-    reference_choices: Vec<ReferenceChoice>,
 }
 
 pub async fn update(
@@ -105,17 +92,15 @@ pub async fn update(
     lot: Lot,
     Valid(input): Valid<UpdateLot>,
 ) -> laravel::Result<Json<Value>> {
-    lot_revisions::patch(
+    lot_revisions::rename(
         lot.id,
         token.actor_id,
-        lot_revisions::Patch {
+        lot_revisions::Rename {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
             expected_route_revision: input.expected_route_revision,
             code: input.code,
-            created_on: input.created_on,
             reason: input.reason,
-            reference_choices: input.reference_choices,
         },
     )
     .await

@@ -1,62 +1,7 @@
-use crate::actions::movement_revisions::{self, Correction, Descendant, ReferenceChoice};
 use crate::models::{ApiToken, ProductionPolicy};
 use laravel::db;
 use laravel::prelude::*;
-use laravel::str::Uuid;
-use laravel::time::civil::Date;
 use serde_json::{Value, json};
-
-#[laravel::input]
-#[validate(authorize(ProductionPolicy::write))]
-#[serde(deny_unknown_fields)]
-pub struct StoreRevision {
-    command_id: Uuid,
-    #[validate(min_value(0), max_value(2147483646))]
-    expected_revision: i32,
-    #[validate(min_value(1))]
-    expected_route_revision: Option<i64>,
-    #[validate(one_of("corrected", "cancelled"))]
-    status: String,
-    #[validate(min_value(1))]
-    destination_id: Option<i64>,
-    quantity: Option<String>,
-    occurred_on: Date,
-    #[validate(required, max_length(4096))]
-    reason: String,
-    #[serde(default)]
-    #[validate(max_items(1000))]
-    reference_choices: Vec<ReferenceChoice>,
-    #[serde(default)]
-    #[validate(max_items(999))]
-    descendants: Vec<Descendant>,
-    reviewed_changes: Option<Value>,
-}
-
-pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
-    Params(movement): Params<i64>,
-    Valid(input): Valid<StoreRevision>,
-) -> laravel::Result<Json<Value>> {
-    movement_revisions::publish(
-        movement,
-        token.actor_id,
-        &Correction {
-            command_id: input.command_id,
-            expected_revision: input.expected_revision,
-            expected_route_revision: input.expected_route_revision,
-            status: input.status,
-            destination_id: input.destination_id,
-            quantity: input.quantity,
-            occurred_on: input.occurred_on,
-            reason: input.reason,
-            reference_choices: input.reference_choices,
-            descendants: input.descendants,
-            reviewed_changes: input.reviewed_changes,
-        },
-    )
-    .await
-    .map(Json)
-}
 
 #[laravel::query]
 pub struct Filters {

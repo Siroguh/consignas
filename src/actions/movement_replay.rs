@@ -134,11 +134,7 @@ async fn prepare_route(
         }
     }
     let current = route_revision(lot).await?;
-    if correction
-        .expected_route_revision
-        .is_some_and(|expected| expected != current)
-        || (affected.len() > 1 && correction.expected_route_revision.is_none())
-    {
+    if correction.expected_route_revision != current {
         return Err(laravel::abort(409));
     }
     let mut overrides = BTreeMap::new();

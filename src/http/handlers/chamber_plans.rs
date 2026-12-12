@@ -28,7 +28,7 @@ pub async fn show(
     } else {
         laravel::now().timestamp()
     };
-    let assignment = chamber_plans::resolve_at(chamber.id, None, at).await?;
+    let assignment = chamber_plans::resolve_at(chamber.id, at).await?;
     let plan = crate::models::Plan::query()
         .filter(crate::models::Plan::chamber_id.eq(chamber.id))
         .first()
@@ -90,16 +90,4 @@ pub async fn store(
             laravel::validation::invalid!(source_plan_id => "Choose either a source plan or a complete new definition (title and steps).")
         }
     }
-}
-
-pub(super) async fn resolved(chamber: i64, revision: Option<i32>, on: Date) -> laravel::Result<Value> {
-    let assignment = chamber_plans::resolve(chamber, revision, on).await?;
-    let status = if assignment.plan_version_id.is_some() {
-        "assigned"
-    } else {
-        "unassigned"
-    };
-    Ok(json!({"chamber_id": chamber, "on": on, "status": status,
-        "calendar_policy": "production-days-v1", "timezone": "Europe/Madrid", "origin_day": 1,
-        "assignment": assignment}))
 }

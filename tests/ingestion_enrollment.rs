@@ -18,12 +18,6 @@ async fn enrollment_is_repeatable_and_never_rewrites_a_sensors_metric(app: Appli
     app.assert_database_count("sources", 1).await;
     app.assert_database_count("source_epochs", 1).await;
     app.assert_database_count("sensors", 1).await;
-    app.assert_database_has(
-        "source_reading_storage",
-        json!({"source_id":source,"mode":"five_minute"}),
-    )
-    .await;
-
     input.epoch_key = "a-new-epoch".into();
     input.sensors[0].metric = "humidity".into();
     assert!(enroll(&input).await.is_err());

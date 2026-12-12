@@ -1,15 +1,14 @@
 use crate::actions::incidents::{self, Note};
-use crate::http::commands;
 use crate::models::{ApiToken, ProductionPolicy};
 use laravel::prelude::*;
 use laravel::time::civil::Date;
-use laravel::validation::ValidRequest;
 use serde_json::Value;
 
 #[laravel::input]
 #[validate(authorize(ProductionPolicy::write))]
 #[serde(deny_unknown_fields)]
 pub struct StoreIncident {
+    command_id: laravel::str::Uuid,
     #[validate(min_value(1))]
     pub lot_id: i64,
     #[validate(required, max_length(255))]
@@ -23,6 +22,9 @@ pub struct StoreIncident {
 #[validate(authorize(ProductionPolicy::write))]
 #[serde(deny_unknown_fields)]
 pub struct EditIncident {
+    command_id: laravel::str::Uuid,
+    #[validate(min_value(1))]
+    expected_revision: i32,
     #[validate(required, max_length(255))]
     pub title: String,
     #[validate(required, max_length(10000))]
@@ -61,13 +63,12 @@ pub async fn show(
 
 pub async fn store(
     Authenticated(token): Authenticated<ApiToken>,
-    input: ValidRequest<StoreIncident>,
+    Valid(input): Valid<StoreIncident>,
 ) -> laravel::Result<Json<Value>> {
-    let (input, request) = input.into_parts();
     incidents::create(
         input.lot_id,
         token.actor_id,
-        commands::key(&request, None)?,
+        input.command_id,
         &Note {
             title: input.title,
             description: input.description,
@@ -81,14 +82,13 @@ pub async fn store(
 pub async fn update(
     Authenticated(token): Authenticated<ApiToken>,
     Params(id): Params<i64>,
-    input: ValidRequest<EditIncident>,
+    Valid(input): Valid<EditIncident>,
 ) -> laravel::Result<Json<Value>> {
-    let (input, request) = input.into_parts();
     incidents::edit(
         id,
         token.actor_id,
-        commands::key(&request, None)?,
-        commands::revision(&request)?,
+        input.command_id,
+        input.expected_revision,
         &Note {
             title: input.title,
             description: input.description,

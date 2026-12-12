@@ -1,4 +1,6 @@
-use app::actions::{api_tokens, chamber_plans, chambers, plans, production};
+#[path = "support/stock.rs"]
+mod stock;
+use app::actions::{api_tokens, chamber_plans, chambers, plans};
 use app::models::Chamber;
 use laravel::{db, str, testing::prelude::*};
 use serde_json::Value;
@@ -451,20 +453,16 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
     }).await?;
     let owned = plans::copy_to_chamber(chamber.id, template.id, actor, str::uuid(), "Assign owned plan").await?;
     let today = app::actions::production_commands::today()?;
-    let reception = production::receive(
-        actor,
-        &production::Reception {
-            command_id: str::uuid(),
-            code: "CATALOGUE-LOT".into(),
-            created_on: today,
-            quantity: "10".into(),
-            unit: "pieces".into(),
-            chamber_id: chamber.id,
-            occurred_on: today,
-            reason: "Occupy chamber with legacy lot".into(),
-        },
-    )
-    .await?;
+    let received = app
+        .post("/api/lots")
+        .token(&production_token)
+        .json(json!({
+            "command_id":str::uuid(),"code":"CATALOGUE-LOT","quantity":"10","destination_id":chamber.id,
+            "occurred_on":today.checked_sub(15.days())?,"reason":"Arrival"
+        }))
+        .await;
+    received.assert_ok();
+    let reception = received.json();
     let before = db::query!("SELECT to_jsonb(c) FROM chamber_controls c WHERE chamber_id = {chamber.id}")
         .scalar::<Value>()
         .await?
@@ -493,7 +491,7 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
         portions
     );
     assert_eq!(
-        chamber_plans::resolve_at(chamber.id, None, laravel::now().timestamp())
+        chamber_plans::resolve_at(chamber.id, laravel::now().timestamp())
             .await?
             .plan_version_id,
         owned["id"].as_i64()
@@ -559,7 +557,7 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
         history
     );
     assert_eq!(
-        chamber_plans::resolve_at(chamber.id, None, laravel::now().timestamp())
+        chamber_plans::resolve_at(chamber.id, laravel::now().timestamp())
             .await?
             .plan_version_id,
         owned["id"].as_i64()
@@ -572,23 +570,10 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
     app.post("/api/lots")
         .token(&production_token)
         .json(json!({"command_id":str::uuid(), "code":"BLOCKED",
-            "quantity":"1","unit":"pieces","destination_id":chamber.id,"occurred_on":today,"reason":"New entry"}))
+            "quantity":"1","destination_id":chamber.id,"occurred_on":today,"reason":"New entry"}))
         .await
         .assert_status(422);
-    let incoming = production::receive(
-        actor,
-        &production::Reception {
-            command_id: str::uuid(),
-            code: "INCOMING".into(),
-            created_on: today,
-            quantity: "1".into(),
-            unit: "pieces".into(),
-            chamber_id: other.id,
-            occurred_on: today,
-            reason: "Legacy lot elsewhere".into(),
-        },
-    )
-    .await?;
+    let incoming = stock::place(actor, other.id, "INCOMING", "1", today, today).await?;
     app.post(format!("/api/lot-portions/{}/movements", incoming["portion_id"]))
         .token(&production_token)
         .json(json!({"command_id":str::uuid(),"destination_id":chamber.id,
@@ -601,9 +586,9 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
     app.patch(format!("/api/lots/{lot}")).token(&production_token).json(json!({"command_id":str::uuid(),
         "expected_revision":0,"expected_route_revision":route_revision,"code":"CORRECTED-HISTORICAL","reason":"Correct historical lot"}))
         .await.assert_ok();
-    let cancellation = json!({"command_id":str::uuid(),"expected_revision":0,"status":"cancelled","destination_id":null,
+    let cancellation = json!({"command_id":str::uuid(),"expected_route_revision":app::actions::movement_replay::route_revision(lot).await?,"expected_revision":0,"status":"cancelled","destination_id":null,
             "quantity":null,"occurred_on":today,"reason":"Correct mistaken departure","reference_choices":[],"descendants":[]});
-    app.post(format!("/api/movements/{}/revisions", moved.json()["operation_id"]))
+    app.patch(format!("/api/movements/{}", moved.json()["operation_id"]))
         .token(&production_token)
         .json(cancellation.clone())
         .await
@@ -619,7 +604,7 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
         },
     )
     .await?;
-    app.post(format!("/api/movements/{}/revisions", moved.json()["operation_id"]))
+    app.patch(format!("/api/movements/{}", moved.json()["operation_id"]))
         .token(&production_token)
         .json(cancellation)
         .await

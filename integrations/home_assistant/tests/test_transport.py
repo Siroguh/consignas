@@ -2,28 +2,33 @@ import aiohttp
 import pytest
 from aiohttp import web
 
-from custom_components.registros_camaras_v2.protocol import Batch, envelope
+from custom_components.registros_camaras_v2.protocol import Delivery, encode
 from custom_components.registros_camaras_v2.transport import Client, TransportError
 
-from .conftest import BINDING, TOKEN, receipt, report
+from .conftest import BINDING, TOKEN
+from .test_windows import receipt
 
 
 async def test_real_http_sends_exact_bytes_and_requires_matching_ack(
     aiohttp_server, socket_enabled
 ):
-    batch = Batch("batch-1", "live", envelope(BINDING, "batch-1", "live", [report()[1]]), 1)
+    delivery = Delivery(
+        "key",
+        "live_windows",
+        encode({"lane": "live", "generated_at": "2026-12-10T00:00:00Z", "windows": []}),
+    )
 
     async def accept(request):
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
-        assert await request.read() == batch.payload
-        return web.json_response(receipt(batch))
+        assert await request.read() == delivery.payload
+        return web.json_response(receipt(delivery))
 
     app = web.Application()
-    app.router.add_post("/api/ingestion/batches", accept)
+    app.router.add_post("/api/ingestion/reading-windows", accept)
     server = await aiohttp_server(app)
     async with aiohttp.ClientSession() as session:
         client = Client(session, str(server.make_url("/")).rstrip("/"), TOKEN)
-        assert await client.send(BINDING, batch) == receipt(batch)
+        assert await client.publish(BINDING, delivery) == receipt(delivery)
 
 
 async def test_redirect_is_not_followed(aiohttp_server, socket_enabled):
@@ -53,10 +58,14 @@ async def test_success_status_without_receipt_is_not_custody(aiohttp_server, soc
         return web.json_response({"ok": True})
 
     app = web.Application()
-    app.router.add_post("/api/ingestion/batches", wrong)
+    app.router.add_post("/api/ingestion/reading-windows", wrong)
     server = await aiohttp_server(app)
-    batch = Batch("batch-1", "live", envelope(BINDING, "batch-1", "live", [report()[1]]), 1)
+    delivery = Delivery(
+        "key",
+        "live_windows",
+        encode({"lane": "live", "generated_at": "2026-12-10T00:00:00Z", "windows": []}),
+    )
     async with aiohttp.ClientSession() as session:
         client = Client(session, str(server.make_url("/")).rstrip("/"), TOKEN)
         with pytest.raises(TransportError, match="invalid_receipt"):
-            await client.send(BINDING, batch)
+            await client.publish(BINDING, delivery)

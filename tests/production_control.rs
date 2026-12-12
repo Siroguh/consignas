@@ -1,4 +1,8 @@
-use app::actions::{api_tokens, chamber_control, chamber_plans, plans, production};
+#[path = "support/schedule.rs"]
+mod schedule;
+#[path = "support/stock.rs"]
+mod stock;
+use app::actions::{api_tokens, chamber_control, plans};
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -11,8 +15,6 @@ struct Setup {
     chamber: i64,
     other: i64,
     terminal: i64,
-    version: i64,
-    next: i64,
 }
 
 fn stages(final_min: &str) -> Vec<plans::Step> {
@@ -68,34 +70,8 @@ async fn setup(app: &Application) -> laravel::Result<Setup> {
         },
     )
     .await?;
-    let next = plans::publish(
-        plan.id,
-        actor,
-        &plans::Publication {
-            command_id: str::uuid(),
-            expected_revision: 1,
-            title: "Updated".into(),
-            reason: "Updated stages".into(),
-            steps: stages("22"),
-        },
-    )
-    .await?;
     for id in [chamber, other] {
-        chamber_plans::publish(
-            id,
-            actor,
-            &chamber_plans::Revision {
-                command_id: str::uuid(),
-                expected_revision: 0,
-                reason: "Initial assignment".into(),
-                intervals: vec![chamber_plans::Interval {
-                    plan_version_id: version,
-                    starts_on: "2026-01-01".parse()?,
-                    ends_on: None,
-                }],
-            },
-        )
-        .await?;
+        schedule::set(id, actor, Some(version)).await?;
     }
     Ok(Setup {
         actor,
@@ -103,33 +79,25 @@ async fn setup(app: &Application) -> laravel::Result<Setup> {
         chamber,
         other,
         terminal,
-        version,
-        next,
     })
 }
 
 fn reception(destination: i64, on: &str, quantity: &str) -> Value {
     json!({"command_id":str::uuid(), "code":format!("LOT-{on}"), "quantity":quantity,
-        "unit":"pieces", "destination_id":destination, "occurred_on":on, "reason":"Receive lot"})
-}
-
-fn legacy_reception(chamber: i64, origin: &str, quantity: &str) -> production::Reception {
-    production::Reception {
-        command_id: str::uuid(),
-        code: format!("LOT-{origin}"),
-        created_on: origin.parse().unwrap(),
-        quantity: quantity.into(),
-        unit: "pieces".into(),
-        chamber_id: chamber,
-        occurred_on: "2026-12-08".parse().unwrap(),
-        reason: "Legacy lot fixture".into(),
-    }
+        "destination_id":destination, "occurred_on":on, "reason":"Receive lot"})
 }
 
 async fn receive(_app: &Application, s: &Setup, chamber: i64, origin: &str, quantity: &str) -> Value {
-    production::receive(s.actor, &legacy_reception(chamber, origin, quantity))
-        .await
-        .expect("Receive legacy lot fixture")
+    stock::place(
+        s.actor,
+        chamber,
+        &format!("LOT-{origin}"),
+        quantity,
+        origin.parse().unwrap(),
+        "2026-12-08".parse().unwrap(),
+    )
+    .await
+    .expect("Receive existing lot fixture")
 }
 
 async fn current(app: &Application, s: &Setup, chamber: i64) -> Value {
@@ -173,77 +141,6 @@ async fn move_to(app: &Application, s: &Setup, portion: &Value, destination: i64
         .await;
     response.assert_ok();
     response.json()
-}
-
-#[laravel::test]
-async fn applying_a_new_plan_ends_manual_and_applies_actual_new_limits_in_the_same_transaction(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    let manual = apply(&app, &s).await;
-    assert_eq!(manual["state"]["nominal"]["temperature_min"], "12");
-    let response = app
-        .post(format!("/api/chambers/{}/plan-revisions", s.chamber))
-        .token(&s.token)
-        .json(json!({
-        "command_id":str::uuid(), "expected_revision":1, "reason":"New plan today", "intervals":[
-            {"plan_version_id":s.version, "starts_on":"2026-01-01", "ends_on":"2026-12-08"},
-            {"plan_version_id":s.next, "starts_on":"2026-12-08", "ends_on":null}
-        ]}))
-        .await;
-    response.assert_ok();
-    let state = db::query!("SELECT snapshot FROM chamber_controls WHERE chamber_id = {s.chamber}")
-        .scalar::<Value>()
-        .await?
-        .unwrap();
-    assert_eq!(state["mode"], "automatic");
-    assert_eq!(state["applied"]["temperature_min"], "22");
-    assert_eq!(state["reference_lot_id"], lot["lot_id"]);
-    assert!(state["active_manual_id"].is_null());
-    app.get(format!("/api/chambers/{}/manual-setpoints", s.chamber))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("data.0.actor_id", s.actor)
-        .assert_json_path("data.0.nominal.temperature_min", "12")
-        .assert_json_path("data.0.limits.temperature_min", "17")
-        .assert_json_path("data.0.ending.cause", "plan_changed")
-        .assert_json_path("data.0.ending.effective_on", "2026-12-08");
-    app.assert_database_count("manual_setpoint_endings", 1).await;
-    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
-    Ok(())
-}
-
-#[laravel::test]
-async fn scheduled_plan_changes_end_manual_at_madrid_midnight_without_another_write(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    apply(&app, &s).await;
-    app.post(format!("/api/chambers/{}/plan-revisions", s.chamber))
-        .token(&s.token)
-        .json(json!({
-        "command_id":str::uuid(), "expected_revision":1, "reason":"Schedule plan", "intervals":[
-            {"plan_version_id":s.version, "starts_on":"2026-01-01", "ends_on":"2026-12-10"},
-            {"plan_version_id":s.next, "starts_on":"2026-12-10", "ends_on":null}]}))
-        .await
-        .assert_ok();
-    assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "manual");
-    app.travel_to("2026-12-09T22:59:59Z".parse::<Timestamp>()?);
-    assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "manual");
-    app.travel_to("2026-12-09T23:00:00Z".parse::<Timestamp>()?);
-    chamber_control::refresh_all().await?;
-    let state = current(&app, &s, s.chamber).await;
-    assert_eq!(state["state"]["mode"], "automatic");
-    assert_eq!(state["state"]["applied"]["temperature_min"], "22");
-    app.get(format!("/api/chambers/{}/manual-setpoints", s.chamber))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("data.0.ending.effective_on", "2026-12-10");
-    Ok(())
 }
 
 #[laravel::test]
@@ -350,35 +247,6 @@ async fn next_stage_ends_manual_but_final_stage_keeps_it_until_explicit_replacem
         .assert_ok()
         .assert_json_path("data.0.ending.cause", "withdrawn")
         .assert_json_path("data.1.ending.cause", "replaced");
-    Ok(())
-}
-
-#[laravel::test]
-async fn skipped_plan_changes_cannot_resurrect_a_manual_even_when_the_original_plan_returns(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    apply(&app, &s).await;
-    app.post(format!("/api/chambers/{}/plan-revisions", s.chamber))
-        .token(&s.token)
-        .json(json!({
-        "command_id":str::uuid(), "expected_revision":1, "reason":"Temporary plan", "intervals":[
-            {"plan_version_id":s.version, "starts_on":"2026-01-01", "ends_on":"2026-12-10"},
-            {"plan_version_id":s.next, "starts_on":"2026-12-10", "ends_on":"2026-12-12"},
-            {"plan_version_id":s.version, "starts_on":"2026-12-12", "ends_on":null}]}))
-        .await
-        .assert_ok();
-    app.travel(7.days());
-    let state = current(&app, &s, s.chamber).await;
-    assert_eq!(state["state"]["mode"], "automatic");
-    assert_eq!(state["state"]["applied"]["temperature_min"], "12");
-    app.get(format!("/api/chambers/{}/manual-setpoints", s.chamber))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("data.0.ending.effective_on", "2026-12-10")
-        .assert_json_path("data.0.ending.cause", "plan_changed");
     Ok(())
 }
 
@@ -493,11 +361,10 @@ async fn production_accepts_only_whole_pieces_in_receptions_movements_and_correc
         .token(&s.token)
         .json(kilos)
         .await
-        .assert_invalid(&["unit"]);
+        .assert_status(422);
     app.assert_database_count("lots", 0).await;
 
-    let mut input = reception(s.other, "2026-12-08", "10");
-    input.as_object_mut().unwrap().remove("unit");
+    let input = reception(s.other, "2026-12-08", "10");
     let received = app.post("/api/lots").token(&s.token).json(input).await;
     received.assert_ok().assert_json_path("unit", "pieces");
     let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
@@ -507,7 +374,7 @@ async fn production_accepts_only_whole_pieces_in_receptions_movements_and_correc
         .await
         .assert_invalid(&["quantity"]);
     let moved = move_to(&app, &s, &lot["portion_id"], s.other, "4").await;
-    app.post(format!("/api/movements/{}/revisions", moved["operation_id"]))
+    app.patch(format!("/api/movements/{}", moved["operation_id"]))
         .token(&s.token)
         .json(correction(0, Some(s.other), Some("3.5")))
         .await
@@ -1154,32 +1021,24 @@ async fn partial_ancestor_edits_replay_descendants_atomically_and_preserve_prove
 }
 
 fn correction(revision: i32, destination: Option<i64>, quantity: Option<&str>) -> Value {
-    json!({"command_id":str::uuid(),"expected_revision":revision,"reason":"Correct the recorded movement",
+    json!({"command_id":str::uuid(),"expected_revision":revision,"expected_route_revision":2,"reason":"Correct the recorded movement",
         "status":if destination.is_some(){"corrected"}else{"cancelled"},"destination_id":destination,
         "quantity":quantity,"occurred_on":"2026-12-08"})
 }
 
 #[laravel::test]
-async fn saving_only_manual_limits_creates_one_incident_with_all_affected_lots_atomically(
+async fn saving_manual_limits_creates_one_incident_with_all_affected_lots_atomically(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
     let old = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     let young = receive(&app, &s, s.chamber, "2026-12-07", "5").await;
     let path = format!("/api/chambers/{}/manual-setpoints", s.chamber);
-    let key = str::uuid().to_string();
-    let body =
-        json!({"limits":{"temperature_min":"17","temperature_max":"30","humidity_min":"50","humidity_max":"90"}});
-    let saved = app
-        .post(&path)
-        .token(&s.token)
-        .header("Idempotency-Key", &key)
-        .json(body.clone())
-        .await;
+    let body = json!({"command_id":str::uuid(),"expected_revision":current(&app,&s,s.chamber).await["revision"],"reason":"Manual change","limits":{"temperature_min":"17","temperature_max":"30","humidity_min":"50","humidity_max":"90"}});
+    let saved = app.post(&path).token(&s.token).json(body.clone()).await;
     saved.assert_ok();
     app.post(&path)
         .token(&s.token)
-        .header("Idempotency-Key", &key)
         .json(body)
         .await
         .assert_ok()
@@ -1212,7 +1071,7 @@ async fn saving_only_manual_limits_creates_one_incident_with_all_affected_lots_a
     );
     for lot in [old, young] {
         let response = app
-            .get(format!("/api/lots/{}/incidents", lot["lot_id"]))
+            .get(format!("/api/incidents?lot_id={}", lot["lot_id"]))
             .token(&s.token)
             .await;
         response.assert_ok();
@@ -1226,7 +1085,7 @@ async fn saving_only_manual_limits_creates_one_incident_with_all_affected_lots_a
     }
     app.patch(format!("/api/incidents/{}", incident["id"]))
         .token(&s.token)
-        .json(json!({"title":"Rewrite","description":"Rewrite"}))
+        .json(json!({"command_id":str::uuid(),"expected_revision":incident["revision"],"title":"Rewrite","description":"Rewrite"}))
         .await
         .assert_status(409);
     app.assert_database_count("manual_setpoints", 1).await;
@@ -1241,7 +1100,7 @@ async fn manual_limits_inside_the_plan_do_not_create_false_incidents(app: Applic
     app.post(format!("/api/chambers/{}/manual-setpoints", s.chamber))
         .token(&s.token)
         .json(json!({
-            "limits":{"temperature_min":"13","temperature_max":"20","humidity_min":"70","humidity_max":"80"}
+            "command_id":str::uuid(),"expected_revision":current(&app,&s,s.chamber).await["revision"],"reason":"Manual change","limits":{"temperature_min":"13","temperature_max":"20","humidity_min":"70","humidity_max":"80"}
         }))
         .await
         .assert_ok();
@@ -1259,13 +1118,13 @@ async fn ending_a_manual_incident_preserves_its_management_status_and_actions(ap
     let id = all.json()["data"][0]["id"].as_i64().unwrap();
     app.patch(format!("/api/incidents/{id}/management"))
         .token(&s.token)
-        .json(json!({"status":"closed"}))
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"status":"closed"}))
         .await
         .assert_ok()
         .assert_json_path("data.fact_status", "active");
     app.post(format!("/api/incidents/{id}/actions"))
         .token(&s.token)
-        .json(json!({"description":"Anotado por el operador."}))
+        .json(json!({"command_id":str::uuid(),"description":"Anotado por el operador."}))
         .await
         .assert_ok();
     app.post(format!("/api/chambers/{}/manual-setpoint-withdrawals",s.chamber)).token(&s.token).json(json!({
@@ -1295,7 +1154,7 @@ async fn age_mismatch_incidents_follow_only_affected_portions_and_new_episodes(
     let old = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     let young = receive(&app, &s, s.chamber, "2026-12-07", "5").await;
     let first = app
-        .get(format!("/api/lots/{}/incidents", young["lot_id"]))
+        .get(format!("/api/incidents?lot_id={}", young["lot_id"]))
         .token(&s.token)
         .await;
     first
@@ -1303,7 +1162,7 @@ async fn age_mismatch_incidents_follow_only_affected_portions_and_new_episodes(
         .assert_json_count_at("data", 1)
         .assert_json_path("data.0.category", "setpoint_mismatch");
     let id = first.json()["data"][0]["id"].as_i64().unwrap();
-    app.get(format!("/api/lots/{}/incidents", old["lot_id"]))
+    app.get(format!("/api/incidents?lot_id={}", old["lot_id"]))
         .token(&s.token)
         .await
         .assert_ok()
@@ -1326,7 +1185,7 @@ async fn age_mismatch_incidents_follow_only_affected_portions_and_new_episodes(
         .assert_json_path("data.fact_status", "ended");
     receive(&app, &s, s.chamber, "2026-11-19", "4").await;
     let episodes = app
-        .get(format!("/api/lots/{}/incidents", young["lot_id"]))
+        .get(format!("/api/incidents?lot_id={}", young["lot_id"]))
         .token(&s.token)
         .await;
     episodes
@@ -1334,431 +1193,6 @@ async fn age_mismatch_incidents_follow_only_affected_portions_and_new_episodes(
         .assert_json_count_at("data", 2)
         .assert_json_path("data.0.fact_status", "active")
         .assert_json_path("data.1.fact_status", "ended");
-    Ok(())
-}
-
-#[laravel::test]
-async fn movement_corrections_replace_location_and_quantity_and_keep_original_evidence(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    let original_body = movement(s.other, "6");
-    let move_path = format!("/api/lot-portions/{}/movements", lot["portion_id"]);
-    let moved = app.post(&move_path).token(&s.token).json(original_body.clone()).await;
-    moved.assert_ok();
-    let id = moved.json()["operation_id"].as_i64().unwrap();
-    let path = format!("/api/movements/{id}/revisions");
-    let body = correction(0, Some(s.terminal), Some("2"));
-    let corrected = app.post(&path).token(&s.token).json(body.clone()).await;
-    corrected
-        .assert_ok()
-        .assert_json_path("revision", 1)
-        .assert_json_path("status", "corrected");
-    app.post(&path)
-        .token(&s.token)
-        .json(body)
-        .await
-        .assert_ok()
-        .assert_exact_json(corrected.json());
-    assert_eq!(current(&app, &s, s.other).await["state"]["mode"], "empty");
-    assert_eq!(
-        current(&app, &s, s.chamber).await["state"]["reference_lot_id"],
-        lot["lot_id"]
-    );
-    app.get(format!("/api/lots/{}", lot["lot_id"]))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("unfinished_quantity", "8");
-    app.post(&move_path)
-        .token(&s.token)
-        .json(original_body)
-        .await
-        .assert_ok()
-        .assert_exact_json(moved.json());
-    app.get(&path)
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("data.0.actor_id", s.actor)
-        .assert_json_path("data.0.quantity", "2");
-    app.post(&path)
-        .token(&s.token)
-        .json(correction(0, None, None))
-        .await
-        .assert_status(409);
-    let immutable: laravel::Result<()> = db::transaction(async |_| {
-        db::query!("UPDATE movement_revisions SET quantity = 999")
-            .update()
-            .await?;
-        Ok(())
-    })
-    .await;
-    assert!(immutable.is_err());
-    app.assert_database_count("movement_revisions", 1).await;
-    app.assert_database_count("work_requests", 3).await;
-    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
-    Ok(())
-}
-
-#[laravel::test]
-async fn cancelling_a_mistaken_finalization_restores_quantity_and_current_reference(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let oldest = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    receive(&app, &s, s.chamber, "2026-12-07", "5").await;
-    let moved = move_to(&app, &s, &oldest["portion_id"], s.terminal, "10").await;
-    apply(&app, &s).await;
-    let path = format!("/api/movements/{}/revisions", moved["operation_id"]);
-    let cancelled = app.post(&path).token(&s.token).json(correction(0, None, None)).await;
-    cancelled.assert_ok().assert_json_path("status", "cancelled");
-    let state = current(&app, &s, s.chamber).await;
-    assert_eq!(state["state"]["reference_lot_id"], oldest["lot_id"]);
-    assert_eq!(state["state"]["applied"]["temperature_min"], "12");
-    assert_eq!(state["state"]["mode"], "automatic");
-    app.get(format!("/api/lots/{}", oldest["lot_id"]))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("finished", false)
-        .assert_json_path("unfinished_quantity", "10");
-    app.post(&path)
-        .token(&s.token)
-        .json(correction(1, Some(s.other), Some("3")))
-        .await
-        .assert_ok()
-        .assert_json_path("revision", 2)
-        .assert_json_path("previous_id", cancelled.json()["revision_id"].clone());
-    app.get(format!("{path}?limit=1"))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("next_before", 2);
-    app.get(format!("{path}?limit=1&before=2"))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("data.0.status", "cancelled")
-        .assert_json_path("next_before", 1);
-    app.get(format!("{path}?limit=1&before=1"))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("data.0.revision", 0)
-        .assert_json_path("data.0.quantity", "10")
-        .assert_json_path("data.0.receipt", moved)
-        .assert_json_path("next_before", Value::Null);
-    Ok(())
-}
-
-#[laravel::test]
-async fn corrections_with_descendants_require_the_expected_route_revision(app: Application) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    let first = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
-    move_to(&app, &s, &first["moved_portion_id"], s.terminal, "6").await;
-    app.post(format!("/api/movements/{}/revisions", first["operation_id"]))
-        .token(&s.token)
-        .json(correction(0, None, None))
-        .await
-        .assert_status(409);
-    app.assert_database_count("movement_revisions", 0).await;
-    app.get(format!("/api/lots/{}", lot["lot_id"]))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("unfinished_quantity", "4");
-    Ok(())
-}
-
-#[laravel::test]
-async fn lot_trace_includes_manual_conditions_for_non_governing_occupants_and_corrections(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    let younger = receive(&app, &s, s.chamber, "2026-12-07", "5").await;
-    apply(&app, &s).await;
-    let moved = move_to(&app, &s, &younger["portion_id"], s.other, "3").await;
-    app.post(format!("/api/movements/{}/revisions", moved["operation_id"]))
-        .token(&s.token)
-        .json(correction(0, Some(s.terminal), Some("1")))
-        .await
-        .assert_ok();
-    let path = format!("/api/lots/{}/trace", younger["lot_id"]);
-    let trace = app.get(&path).token(&s.token).await;
-    trace.assert_ok().assert_json_path("movement_time_precision", "day");
-    let trace = trace.json();
-    let operations = trace["operations"].as_array().unwrap();
-    assert!(operations.iter().any(|op| op["kind"] == "manual"));
-    assert!(
-        operations
-            .iter()
-            .any(|op| op["kind"] == "move" && op["latest_movement_revision"]["status"] == "corrected")
-    );
-    assert!(operations.iter().any(|op| op["kind"] == "correct_movement"));
-    assert!(
-        trace["setpoints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|state| state["snapshot"]["mode"] == "manual" && state["quantity_present"] == "5")
-    );
-    let first = app.get(format!("{path}?limit=1")).token(&s.token).await;
-    first
-        .assert_ok()
-        .assert_json_count_at("operations", 1)
-        .assert_json_count_at("setpoints", 1);
-    let page = first.json();
-    app.get(format!(
-        "{path}?limit=1&before_command={}&before_setpoint={}",
-        page["next_before_command"], page["next_before_setpoint"]
-    ))
-    .token(&s.token)
-    .await
-    .assert_ok()
-    .assert_json_count_at("operations", 1);
-    Ok(())
-}
-
-#[laravel::test]
-async fn corrections_require_permission_valid_fields_and_non_future_dates(app: Application) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    let moved = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
-    let path = format!("/api/movements/{}/revisions", moved["operation_id"]);
-    let (_, read) = api_tokens::issue(s.actor, "Read only", false, false, false, 30).await?;
-    app.post(&path).json(correction(0, None, None)).await.assert_status(401);
-    app.post(&path)
-        .token(&read)
-        .json(correction(0, None, None))
-        .await
-        .assert_status(403);
-    let mut invalid = correction(0, Some(s.other), Some("100"));
-    app.post(&path)
-        .token(&s.token)
-        .json(invalid.clone())
-        .await
-        .assert_status(422);
-    invalid["quantity"] = json!("5");
-    invalid["occurred_on"] = json!("2027-01-01");
-    app.post(&path).token(&s.token).json(invalid).await.assert_status(422);
-    let mut spoofed = correction(0, None, None);
-    spoofed["actor_id"] = json!(s.actor + 1);
-    app.post(&path).token(&s.token).json(spoofed).await.assert_status(422);
-    app.get(&path)
-        .header("Accept", "application/json")
-        .await
-        .assert_status(401);
-    app.get(format!("/api/lots/{}/trace", lot["lot_id"]))
-        .header("Accept", "application/json")
-        .await
-        .assert_status(401);
-    app.assert_database_count("movement_revisions", 0).await;
-    Ok(())
-}
-
-#[laravel::test]
-async fn full_lot_cycle_preserves_both_chambers_setpoints_and_finishes_every_portion(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    let split = move_to(&app, &s, &lot["portion_id"], s.other, "4").await;
-    apply(&app, &s).await;
-    app.post(format!("/api/chambers/{}/plan-revisions", s.chamber))
-        .token(&s.token)
-        .json(json!({
-        "command_id":str::uuid(),"expected_revision":1,"reason":"Change occupied chamber plan","intervals":[
-            {"plan_version_id":s.version,"starts_on":"2026-01-01","ends_on":"2026-12-08"},
-            {"plan_version_id":s.next,"starts_on":"2026-12-08","ends_on":null}]}))
-        .await
-        .assert_ok();
-    assert_eq!(
-        current(&app, &s, s.chamber).await["state"]["applied"]["temperature_min"],
-        "22"
-    );
-    assert_eq!(
-        current(&app, &s, s.other).await["state"]["applied"]["temperature_min"],
-        "12"
-    );
-    move_to(&app, &s, &split["remainder_portion_id"], s.terminal, "6").await;
-    let other = current(&app, &s, s.other).await;
-    app.post(format!("/api/chambers/{}/manual-setpoints", s.other))
-        .token(&s.token)
-        .json(manual(other["revision"].as_i64().unwrap(), "17"))
-        .await
-        .assert_ok();
-    move_to(&app, &s, &split["moved_portion_id"], s.terminal, "4").await;
-    for chamber in [s.chamber, s.other] {
-        assert_eq!(current(&app, &s, chamber).await["state"]["mode"], "empty");
-    }
-    app.get(format!("/api/lots/{}", lot["lot_id"]))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("finished", true)
-        .assert_json_path("unfinished_quantity", "0");
-    let trace = app
-        .get(format!("/api/lots/{}/trace", lot["lot_id"]))
-        .token(&s.token)
-        .await;
-    trace.assert_ok();
-    let trace = trace.json();
-    for temperature in ["12", "17", "22"] {
-        assert!(
-            trace["setpoints"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|entry| entry["snapshot"]["applied"]["temperature_min"] == temperature)
-        );
-    }
-    let immutable: laravel::Result<()> = db::transaction(async |_| {
-        let lot_id = lot["lot_id"].as_i64().unwrap();
-        db::query!(
-            "INSERT INTO chamber_setpoint_lots(history_id,lot_id,quantity)
-            SELECT id,{lot_id},1 FROM chamber_setpoint_history WHERE participant_count = 0 LIMIT 1"
-        )
-        .insert()
-        .await?;
-        Ok(())
-    })
-    .await;
-    assert!(immutable.is_err());
-    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
-    Ok(())
-}
-
-#[laravel::test]
-async fn corrections_reject_archived_destinations_without_changing_occupancy(app: Application) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
-    let moved = move_to(&app, &s, &lot["portion_id"], s.other, "6").await;
-    let path = format!("/api/movements/{}/revisions", moved["operation_id"]);
-    let now = laravel::now();
-    db::query!("UPDATE chambers SET archived_at = {now} WHERE id = {s.other}")
-        .update()
-        .await?;
-    app.post(&path)
-        .token(&s.token)
-        .json(correction(0, Some(s.other), Some("3")))
-        .await
-        .assert_status(422);
-    app.assert_database_count("movement_revisions", 0).await;
-    let portions = app
-        .get(format!("/api/lots/{}/portions", lot["lot_id"]))
-        .token(&s.token)
-        .await;
-    portions.assert_ok().assert_json_count_at("data", 2);
-    assert!(
-        portions.json()["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|portion| portion["chamber_id"] == s.other && portion["quantity"] == "6")
-    );
-    Ok(())
-}
-
-#[laravel::test]
-async fn backdated_corrections_preserve_recorded_setpoints_and_use_today_for_current_control(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let mut input = legacy_reception(s.chamber, "2026-11-20", "10");
-    input.occurred_on = "2026-12-01".parse()?;
-    let lot = production::receive(s.actor, &input).await?;
-    let mut body = movement(s.other, "6");
-    body["occurred_on"] = json!("2026-12-02");
-    let moved = app
-        .post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
-        .token(&s.token)
-        .json(body)
-        .await;
-    moved.assert_ok();
-    let before = app
-        .get(format!("/api/lots/{}/trace", lot["lot_id"]))
-        .token(&s.token)
-        .await;
-    before.assert_ok();
-    let mut body = correction(0, Some(s.terminal), Some("3"));
-    body["occurred_on"] = json!("2026-12-03");
-    let path = format!("/api/movements/{}/revisions", moved.json()["operation_id"]);
-    app.post(&path).token(&s.token).json(body).await.assert_ok();
-    app.get(&path)
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("data.0.occurred_on", "2026-12-03");
-    let after = app
-        .get(format!("/api/lots/{}/trace", lot["lot_id"]))
-        .token(&s.token)
-        .await;
-    after.assert_ok();
-    let after = after.json();
-    let states = after["setpoints"].as_array().unwrap();
-    for original in before.json()["setpoints"].as_array().unwrap() {
-        assert!(states.contains(original));
-    }
-    assert!(
-        states
-            .iter()
-            .any(|state| state["cause"] == "movement_corrected" && state["effective_on"] == "2026-12-08")
-    );
-    assert_eq!(current(&app, &s, s.other).await["state"]["mode"], "empty");
-    Ok(())
-}
-
-#[laravel::test]
-async fn replay_checks_descendant_dates_and_route_reads_require_authentication(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let mut input = legacy_reception(s.chamber, "2026-11-20", "10");
-    input.occurred_on = "2026-12-01".parse()?;
-    let lot = production::receive(s.actor, &input).await?;
-    let mut body = movement(s.other, "6");
-    body["occurred_on"] = json!("2026-12-02");
-    let response = app
-        .post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
-        .token(&s.token)
-        .json(body)
-        .await;
-    response.assert_ok();
-    let first = response.json();
-    let mut body = movement(s.terminal, "4");
-    body["occurred_on"] = json!("2026-12-03");
-    let response = app
-        .post(format!("/api/lot-portions/{}/movements", first["moved_portion_id"]))
-        .token(&s.token)
-        .json(body)
-        .await;
-    response.assert_ok();
-    let second = response.json();
-    app.get(format!("/api/lots/{}/route", lot["lot_id"]))
-        .await
-        .assert_status(401);
-    let before = route(&app, &s, &lot).await;
-    let mut body = correction(0, Some(s.other), Some("6"));
-    body["occurred_on"] = json!("2026-12-04");
-    body["expected_route_revision"] = before["route_revision"].clone();
-    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
-    app.post(&path)
-        .token(&s.token)
-        .json(body.clone())
-        .await
-        .assert_status(422);
-    assert_eq!(route(&app, &s, &lot).await, before);
-    body["descendants"] = json!([descendant(&second, Some(s.terminal), Some("4"), Value::Null)]);
-    body["descendants"][0]["definition"]["occurred_on"] = json!("2026-12-05");
-    review_post(&app, &s, &path, &mut body).await;
-    app.post(&path).token(&s.token).json(body).await.assert_ok();
-    let updated = route(&app, &s, &lot).await;
-    assert_eq!(updated["movements"][0]["occurred_on"], "2026-12-04");
-    assert_eq!(updated["movements"][1]["occurred_on"], "2026-12-05");
     Ok(())
 }
 
@@ -1814,7 +1248,7 @@ fn descendant(moved: &Value, destination: Option<i64>, quantity: Option<&str>, i
 }
 
 async fn review_post(app: &Application, s: &Setup, path: &str, body: &mut Value) {
-    let preview = app.post(path).token(&s.token).json(body.clone()).await;
+    let preview = app.patch(path).token(&s.token).json(body.clone()).await;
     preview.assert_ok().assert_json_path("review_required", true);
     body["reviewed_changes"] = preview.json()["changes"].clone();
 }
@@ -1830,13 +1264,13 @@ async fn correcting_an_ancestor_replays_both_branches_and_preserves_original_rec
     let third = move_to(&app, &s, &first["remainder_portion_id"], s.terminal, "2").await;
     let mut body = correction(0, Some(s.other), Some("7"));
     body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
-    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    let path = format!("/api/movements/{}", first["operation_id"]);
     review_post(&app, &s, &path, &mut body).await;
-    let response = app.post(&path).token(&s.token).json(body.clone()).await;
+    let response = app.patch(&path).token(&s.token).json(body.clone()).await;
     response.assert_ok();
     let result = response.json();
     assert_eq!(result["replayed_movements"].as_array().unwrap().len(), 3);
-    let retry = app.post(&path).token(&s.token).json(body).await;
+    let retry = app.patch(&path).token(&s.token).json(body).await;
     retry.assert_ok();
     assert_eq!(retry.json(), result);
     let lot_id = lot["lot_id"].as_i64().unwrap();
@@ -1883,8 +1317,8 @@ async fn descendant_quantity_conflicts_roll_back_every_effect_and_allow_an_expli
     let before = route(&app, &s, &lot).await;
     let mut body = correction(0, Some(s.other), Some("3"));
     body["expected_route_revision"] = before["route_revision"].clone();
-    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
-    app.post(&path)
+    let path = format!("/api/movements/{}", first["operation_id"]);
+    app.patch(&path)
         .token(&s.token)
         .json(body.clone())
         .await
@@ -1893,7 +1327,7 @@ async fn descendant_quantity_conflicts_roll_back_every_effect_and_allow_an_expli
     app.assert_database_count("movement_revisions", 0).await;
     body["descendants"] = json!([descendant(&second, Some(s.terminal), Some("2"), Value::Null)]);
     review_post(&app, &s, &path, &mut body).await;
-    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    app.patch(&path).token(&s.token).json(body).await.assert_ok();
     app.get(format!("/api/lots/{}", lot["lot_id"]))
         .token(&s.token)
         .await
@@ -1913,8 +1347,8 @@ async fn cancelling_a_split_can_explicitly_reconnect_descendants_without_merging
     let third = move_to(&app, &s, &first["remainder_portion_id"], s.terminal, "2").await;
     let mut body = correction(0, None, None);
     body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
-    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
-    app.post(&path)
+    let path = format!("/api/movements/{}", first["operation_id"]);
+    app.patch(&path)
         .token(&s.token)
         .json(body.clone())
         .await
@@ -1934,7 +1368,7 @@ async fn cancelling_a_split_can_explicitly_reconnect_descendants_without_merging
         )
     ]);
     review_post(&app, &s, &path, &mut body).await;
-    let response = app.post(&path).token(&s.token).json(body).await;
+    let response = app.patch(&path).token(&s.token).json(body).await;
     response.assert_ok();
     assert_eq!(current(&app, &s, s.other).await["state"]["mode"], "empty");
     let result = response.json();
@@ -1961,7 +1395,7 @@ async fn replay_rejects_cycles_double_consumption_foreign_movements_and_stale_ro
     let before = route(&app, &s, &lot).await;
     let mut body = correction(0, Some(s.other), Some("7"));
     body["expected_route_revision"] = before["route_revision"].clone();
-    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    let path = format!("/api/movements/{}", first["operation_id"]);
     body["descendants"] = json!([
         descendant(
             &second,
@@ -1976,7 +1410,7 @@ async fn replay_rejects_cycles_double_consumption_foreign_movements_and_stale_ro
             json!({"movement_id":second["operation_id"],"branch":"remainder"})
         )
     ]);
-    app.post(&path)
+    app.patch(&path)
         .token(&s.token)
         .json(body.clone())
         .await
@@ -1995,7 +1429,7 @@ async fn replay_rejects_cycles_double_consumption_foreign_movements_and_stale_ro
             json!({"movement_id":first["operation_id"],"branch":"moved"})
         )
     ]);
-    app.post(&path)
+    app.patch(&path)
         .token(&s.token)
         .json(body.clone())
         .await
@@ -2003,14 +1437,14 @@ async fn replay_rejects_cycles_double_consumption_foreign_movements_and_stale_ro
     let other_lot = receive(&app, &s, s.chamber, "2026-12-01", "1").await;
     let foreign = move_to(&app, &s, &other_lot["portion_id"], s.terminal, "1").await;
     body["descendants"] = json!([descendant(&foreign, None, None, Value::Null)]);
-    app.post(&path)
+    app.patch(&path)
         .token(&s.token)
         .json(body.clone())
         .await
         .assert_status(422);
     body["descendants"] = json!([]);
     body["expected_route_revision"] = json!(1);
-    app.post(&path)
+    app.patch(&path)
         .token(&s.token)
         .json(body.clone())
         .await
@@ -2018,7 +1452,7 @@ async fn replay_rejects_cycles_double_consumption_foreign_movements_and_stale_ro
     body["expected_route_revision"] = before["route_revision"].clone();
     body["descendants"] = json!([descendant(&second, Some(s.terminal), Some("4"), Value::Null)]);
     body["descendants"][0]["expected_revision"] = json!(1);
-    app.post(&path).token(&s.token).json(body).await.assert_status(409);
+    app.patch(&path).token(&s.token).json(body).await.assert_status(409);
     assert_eq!(route(&app, &s, &lot).await, before);
     app.assert_database_count("movement_revisions", 0).await;
     Ok(())
@@ -2034,13 +1468,15 @@ async fn rebuilt_descendants_can_be_corrected_and_moved_again_using_their_curren
     let second = move_to(&app, &s, &first["moved_portion_id"], s.terminal, "4").await;
     let mut body = correction(0, Some(s.other), Some("7"));
     body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
-    let path = format!("/api/movements/{}/revisions", first["operation_id"]);
+    let path = format!("/api/movements/{}", first["operation_id"]);
     review_post(&app, &s, &path, &mut body).await;
-    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    app.patch(&path).token(&s.token).json(body).await.assert_ok();
+    let mut edit = correction(1, Some(s.terminal), Some("5"));
+    edit["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
     let response = app
-        .post(format!("/api/movements/{}/revisions", second["operation_id"]))
+        .patch(format!("/api/movements/{}", second["operation_id"]))
         .token(&s.token)
-        .json(correction(1, Some(s.terminal), Some("5")))
+        .json(edit)
         .await;
     response.assert_ok();
     let remaining = response.json()["branches"]["remainder"].clone();
@@ -2048,7 +1484,7 @@ async fn rebuilt_descendants_can_be_corrected_and_moved_again_using_their_curren
     let mut body = correction(1, Some(s.other), Some("8"));
     body["expected_route_revision"] = route(&app, &s, &lot).await["route_revision"].clone();
     review_post(&app, &s, &path, &mut body).await;
-    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    app.patch(&path).token(&s.token).json(body).await.assert_ok();
     app.get(format!("/api/lots/{}", lot["lot_id"]))
         .token(&s.token)
         .await

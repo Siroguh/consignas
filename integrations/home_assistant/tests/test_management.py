@@ -21,7 +21,7 @@ async def test_operator_services_require_admin_and_a_separate_destination_bound_
     hass, entry, hass_read_only_user
 ):
     register(hass)
-    data = {"config_entry_id": entry.entry_id, "path": "/operations"}
+    data = {"config_entry_id": entry.entry_id, "path": "/chambers"}
     with pytest.raises(Unauthorized):
         await hass.services.async_call(
             DOMAIN,
@@ -43,7 +43,7 @@ async def test_operator_services_require_admin_and_a_separate_destination_bound_
             DOMAIN, "request", data, blocking=True, return_response=True
         )
         assert result == {"ok": True}
-        request.assert_awaited_once_with("GET", "/operations", None, None)
+        request.assert_awaited_once_with("GET", "/chambers", None, None)
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, "url": "https://different.test"}
     )
@@ -66,25 +66,25 @@ async def test_operator_transport_preserves_command_and_rejection_without_redire
         return web.Response(status=302, headers={"Location": "/not-allowed"})
 
     app = web.Application()
-    app.router.add_post("/api/home-assistant/workspace/lots", accept)
-    app.router.add_get("/api/home-assistant/operations", redirect)
+    app.router.add_post("/api/lots", accept)
+    app.router.add_get("/api/chambers", redirect)
     server = await aiohttp_server(app)
     async with aiohttp.ClientSession() as session:
         client = OperatorClient(session, str(server.make_url("/")).rstrip("/"), "operator-secret")
-        result = await client.request("POST", "/workspace/lots", payload)
+        result = await client.request("POST", "/lots", payload)
         assert result["status"] == 422 and not result["ok"]
         assert received == [payload]
         with pytest.raises(HomeAssistantError):
-            await client.request("GET", "/operations")
+            await client.request("GET", "/chambers")
         for path in (
-            "https://outside.test/operations",
-            "/workspace/../account",
-            "/workspace//lots",
+            "https://outside.test/chambers",
+            "/../account",
+            "//lots",
         ):
             with pytest.raises(ServiceValidationError):
                 await client.request("GET", path)
         with pytest.raises(ServiceValidationError, match="UUID"):
-            await client.request("POST", "/workspace/lots", {"quantity": "1"})
+            await client.request("POST", "/lots", {"quantity": "1"})
 
 
 async def test_operator_options_validate_permissions_without_changing_capture(hass, entry):
@@ -92,7 +92,7 @@ async def test_operator_options_validate_permissions_without_changing_capture(ha
     with patch.object(
         OperatorClient,
         "request",
-        new=AsyncMock(return_value={"ok": True, "result": {"protocol_version": 1}}),
+        new=AsyncMock(return_value={"ok": True, "result": {"data": []}}),
     ):
         result = await hass.config_entries.options.async_init(
             entry.entry_id, data={CONF_OPERATOR_TOKEN: "operator-secret"}
@@ -166,25 +166,23 @@ async def test_location_entities_include_storage_and_keep_failed_snapshots_unava
     )
 
     async def request(method, path, **kwargs):
-        if path == "/workspace/chambers":
+        if path == "/chambers":
             return {
                 "ok": True,
                 "result": {
-                    "data": {
-                        "data": [
-                            {"id": 9, "kind": "storage", "name": "108"},
-                            {"id": 29, "kind": "chamber", "name": "407"},
-                            {"id": 38, "kind": "terminal", "name": "Finalizado"},
-                        ]
-                    }
+                    "data": [
+                        {"id": 9, "kind": "storage", "name": "108"},
+                        {"id": 29, "kind": "chamber", "name": "407"},
+                        {"id": 38, "kind": "terminal", "name": "Finalizado"},
+                    ]
                 },
             }
-        if path == "/workspace/chambers/9/setpoint":
+        if path == "/chambers/9/setpoint":
             return {
                 "ok": True,
-                "result": {"data": {"state": {"mode": "empty", "participants": []}}},
+                "result": {"state": {"mode": "empty", "participants": []}},
             }
-        if path == "/workspace/chambers/29/setpoint":
+        if path == "/chambers/29/setpoint":
             return {"ok": False, "status": 503}
         raise AssertionError(path)
 

@@ -162,17 +162,17 @@ async fn administrative_registration_timing_preserves_pre_edit_plan_definition(
     assert_eq!(lot_intakes::sync_due().await?, 0);
     app.travel_to("2026-12-05T10:00:00Z".parse::<Timestamp>()?);
     for (plan, expected_revision) in [(timely_plan, 2), (late_plan, 2)] {
-        let changed = plans::edit(plan,1,timely.actor,0,&plans::Publication {
+        let changed = plans::publish(plan,timely.actor,&plans::Publication {
             command_id:str::uuid(),expected_revision:1,title:"Changed conditions".into(),reason:"New requirement on December 5".into(),
             steps:serde_json::from_value(json!([{"name":"Replacement","duration_days":null,"temperature_min":"20","temperature_max":"20","humidity_min":"80","humidity_max":"85"}]))?
-        },true).await?;
-        assert_eq!(changed["revision"], expected_revision);
+        }).await?;
+        assert_eq!(plans::snapshot(plan, changed).await?["revision"], expected_revision);
     }
     app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
     receive(&late, "LATER-ADMINISTRATION", "2026-11-12", "10").await?;
     assert_eq!(lot_intakes::sync_due().await?, 0);
     for (chamber, expected) in [(timely.destination, "3"), (late.destination, "3")] {
-        let historical = chamber_plans::resolve(chamber, None, "2026-12-02".parse()?)
+        let historical = chamber_plans::resolve_at(chamber, chamber_plans::instant("2026-12-02".parse()?)?)
             .await?
             .plan_version_id
             .unwrap();
@@ -241,9 +241,6 @@ async fn receive(s: &Setup, code: &str, on: &str, quantity: &str) -> laravel::Re
             occurred_on: on.parse()?,
             destination_id: s.destination,
             reason: "Historical intake investigation".into(),
-            created_on: None,
-            chamber_id: None,
-            unit: None,
         },
     )
     .await?["lot_id"]

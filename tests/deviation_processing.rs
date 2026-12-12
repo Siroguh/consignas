@@ -1,6 +1,10 @@
+#[path = "support/schedule.rs"]
+mod schedule;
+#[path = "support/stock.rs"]
+mod stock;
 use app::actions::{
-    api_tokens, chamber_plans, deviation_processing as detector, incidents, ingestion, ingestion_processing,
-    movement_revisions, plans, production, sensor_mappings,
+    api_tokens, chamber_plans, deviation_processing as detector, incidents, plans, production, reading_windows,
+    sensor_mappings,
 };
 use laravel::db;
 use laravel::prelude::*;
@@ -22,6 +26,10 @@ struct Setup {
 }
 
 async fn setup(app: &Application, hours: Option<&str>) -> laravel::Result<Setup> {
+    setup_lot(app, hours, false).await
+}
+
+async fn setup_lot(app: &Application, hours: Option<&str>, transferred: bool) -> laravel::Result<Setup> {
     app.travel_to("2026-12-08T11:00:00Z".parse::<Timestamp>()?);
     app.freeze_time();
     let actor = db::query!("INSERT INTO actors(kind,label) VALUES ('person','Conditions operator') RETURNING id")
@@ -37,6 +45,11 @@ async fn setup(app: &Application, hours: Option<&str>) -> laravel::Result<Setup>
         .scalar::<i64>()
         .await?
         .unwrap();
+    let (chamber, other) = if transferred {
+        (other, chamber)
+    } else {
+        (chamber, other)
+    };
     let terminal = db::query!("SELECT id FROM chambers WHERE kind = 'terminal'")
         .scalar::<i64>()
         .await?
@@ -48,11 +61,9 @@ async fn setup(app: &Application, hours: Option<&str>) -> laravel::Result<Setup>
     .insert_returning_id()
     .await?
     .unwrap();
-    db::query!(
-        "INSERT INTO source_epochs(source_id,epoch_key,identity_contract) VALUES ({source},'capture-v1','{{}}'::jsonb)"
-    )
-    .insert()
-    .await?;
+    db::query!("INSERT INTO source_epochs(source_id,epoch_key) VALUES ({source},'capture-v1')")
+        .insert()
+        .await?;
     let mut temperature = 0;
     for metric in ["temperature", "humidity"] {
         let entity = format!("sensor.{metric}");
@@ -69,7 +80,7 @@ async fn setup(app: &Application, hours: Option<&str>) -> laravel::Result<Setup>
                 reason: "Installed".into(),
                 intervals: vec![sensor_mappings::Interval {
                     chamber_id: chamber,
-                    starts_at: "2026-12-01T00:00:00Z".parse()?,
+                    starts_at: None,
                     ends_at: None,
                     position: 1,
                     certainty: sensor_mappings::Certainty::Confirmed,
@@ -106,37 +117,26 @@ async fn setup(app: &Application, hours: Option<&str>) -> laravel::Result<Setup>
         response.assert_json_path("steps.0.rules.0.duration_hours", "8");
     }
     let version = response.json()["id"].as_i64().unwrap();
-    for target in [chamber, other] {
-        chamber_plans::publish(
-            target,
-            actor,
-            &chamber_plans::Revision {
-                command_id: str::uuid(),
-                expected_revision: 0,
-                reason: "Assigned".into(),
-                intervals: vec![chamber_plans::Interval {
-                    plan_version_id: version,
-                    starts_on: "2026-12-01".parse()?,
-                    ends_on: None,
-                }],
-            },
-        )
-        .await?;
+    if !transferred {
+        for target in [chamber, other] {
+            schedule::set(target, actor, Some(version)).await?;
+        }
     }
-    let received = production::receive(
-        actor,
-        &production::Reception {
-            command_id: str::uuid(),
-            code: "LOT-CONDITIONS".into(),
-            created_on: "2026-12-01".parse()?,
-            unit: "pieces".into(),
-            quantity: "10".into(),
-            chamber_id: chamber,
-            occurred_on: "2026-12-08".parse()?,
-            reason: "Received".into(),
-        },
-    )
-    .await?;
+    let received = if transferred {
+        let response=app.post("/api/lots").token(&token).json(json!({"command_id":str::uuid(),"code":"LOT-CONDITIONS","occurred_on":"2026-11-16","destination_id":chamber,"quantity":"10","reason":"Arrival"})).await;
+        response.assert_ok();
+        response.json()
+    } else {
+        stock::place(
+            actor,
+            chamber,
+            "LOT-CONDITIONS",
+            "10",
+            "2026-12-01".parse()?,
+            "2026-12-08".parse()?,
+        )
+        .await?
+    };
     Ok(Setup {
         actor,
         source,
@@ -150,32 +150,41 @@ async fn setup(app: &Application, hours: Option<&str>) -> laravel::Result<Setup>
     })
 }
 
-fn report(metric: &str, key: &str, value: &str, at: Timestamp) -> Value {
-    json!({"entity_key":format!("sensor.{metric}"),"namespace":"ha-report-v1","event_key":key,"state":value,
-        "unit":if metric == "temperature" { "°C" } else { "%" },"timestamp":at})
+fn window(metric: &str, value: &str, at: Timestamp) -> Value {
+    json!({"entity_key":format!("sensor.{metric}"),"starts_at":at,"sample_count":1,"numeric_count":1,
+        "value_sum":value,"minimum":value,"maximum":value,"first_observed_at":at,"last_observed_at":at,
+        "unit":if metric=="temperature"{"°C"}else{"%"}})
 }
-
 async fn readings(s: &Setup, temperature: Option<&str>) -> laravel::Result<()> {
-    let start: Timestamp = "2026-12-07T23:00:00Z".parse()?;
-    let mut data = Vec::new();
-    for hour in 0..12 {
-        let at = start.checked_add(hour.hours())?;
-        data.push(report("humidity", &format!("humidity-{hour}"), "70", at));
+    let mut windows = vec![];
+    for i in 0..144 {
+        let at = "2026-12-07T23:00:00Z"
+            .parse::<Timestamp>()?
+            .checked_add((i * 5).minutes())?;
+        windows.push(window("humidity", "70", at));
         if let Some(value) = temperature {
-            data.push(report("temperature", &format!("temperature-{hour}"), value, at));
+            windows.push(window("temperature", value, at));
         }
     }
-    receive(s, data).await
+    receive(s, windows).await
 }
-
-async fn receive(s: &Setup, data: Vec<Value>) -> laravel::Result<()> {
-    ingestion::receive(s.source,&serde_json::to_vec(&json!({"protocol_version":"1","batch_key":str::uuid(),"epoch_key":"capture-v1","lane":"history","items":data}))?).await?;
-    let now = laravel::now();
-    db::query!("UPDATE ingestion_work w SET available_at = {now} FROM ingestion_batches b WHERE b.id = w.batch_id AND b.source_id = {s.source} AND w.state = 'pending'").update().await?;
-    ingestion_processing::run(100).await?;
+async fn receive(s: &Setup, windows: Vec<Value>) -> laravel::Result<()> {
+    for group in windows.chunks(500) {
+        reading_windows::receive(s.source,&serde_json::to_vec(&json!({"protocol_version":reading_windows::POLICY,"epoch_key":"capture-v1","generated_at":laravel::now().timestamp(),"lane":"history","windows":group}))?).await?;
+    }
     Ok(())
 }
-
+async fn correct_temperature(app: &Application, s: &Setup, hour: i64, value: &str) -> laravel::Result<()> {
+    app.travel(1.seconds());
+    let mut windows = vec![];
+    for i in 0..12 {
+        let at = "2026-12-07T23:00:00Z"
+            .parse::<Timestamp>()?
+            .checked_add((hour * 60 + i * 5).minutes())?;
+        windows.push(window("temperature", value, at));
+    }
+    receive(s, windows).await
+}
 async fn process() -> laravel::Result<()> {
     for _ in 0..20 {
         let Some(claim) = detector::claim().await? else {
@@ -201,207 +210,6 @@ async fn temperature_incident(s: &Setup) -> laravel::Result<Value> {
         }
     }
     panic!("No current temperature incident")
-}
-
-#[laravel::test]
-async fn five_minute_compaction_preserves_prior_incidents_and_references_new_means(
-    app: Application,
-) -> laravel::Result<()> {
-    use app::actions::reading_compaction;
-    let s = setup(&app, None).await?;
-    readings(&s, Some("12")).await?;
-    process().await?;
-    let old_incident = temperature_incident(&s).await?;
-    let old_run_id = old_incident["deviation_run_id"].as_i64().unwrap();
-    let old_run = detector::show(old_run_id).await?;
-    db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
-    reading_compaction::begin(s.source).await?;
-    while reading_compaction::aggregate_chunk(s.source, 3).await? {}
-    reading_compaction::prepare_pruning(s.source).await?;
-    while reading_compaction::prune_chunk(s.source, 3).await? {}
-    reading_compaction::finish_pruning(s.source).await?;
-    assert_eq!(detector::show(old_run_id).await?, old_run);
-    assert_eq!(
-        db::query!("SELECT count(*) FROM reading_variants WHERE source_id={s.source}")
-            .scalar::<i64>()
-            .await?,
-        Some(0)
-    );
-    assert!(
-        db::query!(
-            "SELECT EXISTS(SELECT 1 FROM deviation_run_references WHERE run_id={old_run_id}
-        AND compacted_evidence->>'variant_id' IS NOT NULL)"
-        )
-        .scalar::<bool>()
-        .await?
-        .unwrap()
-    );
-    db::query!("SET CONSTRAINTS ALL DEFERRED").statement().await?;
-    process().await?;
-    let summaries = db::query!("SELECT count(*) FROM deviation_run_references WHERE summary_id IS NOT NULL")
-        .scalar::<i64>()
-        .await?
-        .unwrap();
-    assert!(summaries > 0);
-    let policy =
-        db::query!("SELECT policy_version FROM deviation_runs WHERE chamber_id={s.chamber} ORDER BY id DESC LIMIT 1")
-            .scalar::<String>()
-            .await?;
-    assert_eq!(policy.as_deref(), Some("natural-plan-five-minute-means-v5"));
-    assert_eq!(detector::show(old_run_id).await?, old_run);
-    Ok(())
-}
-
-#[laravel::test]
-async fn operational_observation_corrections_retract_exposure_with_exact_version_references(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
-    let (_, token) = api_tokens::issue(s.actor, "Evidence review", true, false, false, 30).await?;
-    readings(&s, Some("12")).await?;
-    process().await?;
-    let incident = temperature_incident(&s).await?;
-    let incident_id = incident["id"].as_i64().unwrap();
-    let old_run_id = incident["deviation_run_id"].as_i64().unwrap();
-    let old_run = detector::show(old_run_id).await?;
-    incidents::manage(incident_id, s.actor, str::uuid(), None, "closed", Some(Some(s.actor))).await?;
-    incidents::action(
-        incident_id,
-        s.actor,
-        str::uuid(),
-        None,
-        None,
-        "Se conserva la investigación original.",
-    )
-    .await?;
-    app.travel(1.minutes());
-    let claim = detector::claim().await?.unwrap();
-    let prepared = detector::prepare(&claim).await?;
-    let variants = db::query!("SELECT jsonb_build_object('id',v.id,'observed_at',v.observed_at) FROM reading_variants v JOIN readings r ON r.id = v.reading_id
-        WHERE r.sensor_id = {s.temperature} ORDER BY v.id").select_as::<Value>().await?;
-    let mut observation_ids = Vec::new();
-    for variant in variants {
-        let response = app.post(format!("/api/reading-variants/{}/observations",variant["id"])).token(&token).json(json!({
-            "command_id":str::uuid(),"expected_revision":1,"reason":"Correct documented scale interpretation",
-            "interpretation":{"value_status":"numeric","numeric_value":"6","unit":"°C","observed_at":variant["observed_at"],
-                "parse_error":null,"quality":"recorded","excluded":false}
-        })).await;
-        response.assert_ok();
-        observation_ids.push(response.json()["id"].as_i64().unwrap());
-    }
-    assert_eq!(detector::publish(&claim, &prepared).await?, detector::Outcome::Stale);
-    process().await?;
-    let run = db::query!("SELECT id FROM deviation_runs WHERE chamber_id = {s.chamber} ORDER BY id DESC LIMIT 1")
-        .scalar::<i64>()
-        .await?
-        .unwrap();
-    for id in observation_ids {
-        app.assert_database_has("deviation_run_references", json!({"run_id":run,"observation_id":id}))
-            .await;
-    }
-    let retracted = incidents::show(incident_id).await?;
-    assert_eq!(retracted["data"]["fact_status"], "superseded");
-    assert_eq!(retracted["data"]["status"], "closed");
-    assert_eq!(
-        incidents::actions(incident_id, None, 50).await?["data"][0]["description"],
-        "Se conserva la investigación original."
-    );
-    assert_eq!(detector::show(old_run_id).await?, old_run);
-    Ok(())
-}
-
-#[laravel::test]
-async fn identity_resolution_recalculates_exposure_and_revocation_keeps_all_prior_evidence(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app, Some("1")).await?;
-    let (_, token) = api_tokens::issue(s.actor, "Identity review", true, false, false, 30).await?;
-    readings(&s, Some("6")).await?;
-    let mut recovered = report("temperature", "recorder-copy", "12", "2026-12-07T23:00:00Z".parse()?);
-    recovered["namespace"] = json!("ha-recorder-v1");
-    receive(&s, vec![recovered]).await?;
-    process().await?;
-    let incident = temperature_incident(&s).await?;
-    let incident_id = incident["id"].as_i64().unwrap();
-    let old_run_id = incident["deviation_run_id"].as_i64().unwrap();
-    let old_run = detector::show(old_run_id).await?;
-    incidents::action(
-        incident_id,
-        s.actor,
-        str::uuid(),
-        None,
-        None,
-        "Contraste de las dos vías de captura.",
-    )
-    .await?;
-    let original =
-        db::query!("SELECT id FROM readings WHERE sensor_id = {s.temperature} AND source_event_key = 'temperature-0'")
-            .scalar::<i64>()
-            .await?
-            .unwrap();
-    let duplicate =
-        db::query!("SELECT id FROM readings WHERE sensor_id = {s.temperature} AND source_event_key = 'recorder-copy'")
-            .scalar::<i64>()
-            .await?
-            .unwrap();
-    app.travel(1.minutes());
-    let claim = detector::claim().await?.unwrap();
-    let prepared = detector::prepare(&claim).await?;
-    let path = format!("/api/sensors/{}/identity-resolutions", s.temperature);
-    let mut input = json!({"command_id":str::uuid(),"left_reading_id":original.min(duplicate),"right_reading_id":original.max(duplicate),
-        "expected_revision":0,"expected_left_variant_count":1,"expected_right_variant_count":1,
-        "decision":"equivalent","canonical_reading_id":original,"reason":"Resolve duplicated delivery","evidence":"Original event matched in the capture journal"});
-    let response = app.post(&path).token(&token).json(input.clone()).await;
-    response.assert_ok();
-    let resolution = response.json()["id"].as_i64().unwrap();
-    assert_eq!(detector::publish(&claim, &prepared).await?, detector::Outcome::Stale);
-    process().await?;
-    assert_eq!(incidents::show(incident_id).await?["data"]["fact_status"], "superseded");
-    let run = db::query!("SELECT id FROM deviation_runs WHERE chamber_id = {s.chamber} ORDER BY id DESC LIMIT 1")
-        .scalar::<i64>()
-        .await?
-        .unwrap();
-    app.assert_database_has(
-        "deviation_run_references",
-        json!({"run_id":run,"identity_resolution_id":resolution}),
-    )
-    .await;
-    let resolved_run = detector::show(run).await?;
-    input["command_id"] = json!(str::uuid());
-    input["expected_revision"] = json!(1);
-    input["decision"] = json!("revoked");
-    input["canonical_reading_id"] = Value::Null;
-    let revoked = app.post(&path).token(&token).json(input).await;
-    revoked.assert_ok();
-    process().await?;
-    let renewed = temperature_incident(&s).await?;
-    let renewed_run = renewed["deviation_run_id"].as_i64().unwrap();
-    app.assert_database_has(
-        "deviation_run_references",
-        json!({"run_id":renewed_run,"identity_resolution_id":revoked.json()["id"]}),
-    )
-    .await;
-    assert_eq!(
-        incidents::actions(incident_id, None, 50).await?["data"][0]["description"],
-        "Contraste de las dos vías de captura."
-    );
-    assert_eq!(detector::show(old_run_id).await?, old_run);
-    assert_eq!(detector::show(run).await?, resolved_run);
-    use app::actions::reading_compaction;
-    db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
-    reading_compaction::begin(s.source).await?;
-    while reading_compaction::aggregate_chunk(s.source, 100).await? {}
-    reading_compaction::prepare_pruning(s.source).await?;
-    while reading_compaction::prune_chunk(s.source, 3).await? {}
-    reading_compaction::finish_pruning(s.source).await?;
-    app.assert_database_count("readings", 0).await;
-    app.assert_database_has(
-        "deviation_run_references",
-        json!({"run_id":run,"compacted_evidence":{"identity_resolution_id":resolution}}),
-    )
-    .await;
-    assert_eq!(detector::show(run).await?, resolved_run);
-    Ok(())
 }
 
 #[laravel::test]
@@ -432,7 +240,7 @@ async fn missing_readings_create_an_attributed_incident_and_sealed_evidence_afte
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("policy_version", "natural-plan-known-history-v4");
+        .assert_json_path("policy_version", "natural-plan-five-minute-means-v5");
     app.get(format!("/api/deviation-runs/{run}"))
         .header("Accept", "application/json")
         .await
@@ -487,14 +295,14 @@ async fn recovery_keeps_the_same_incident_and_preserves_closed_management_and_ac
     process().await?;
     let first = temperature_incident(&s).await?;
     let id = first["id"].as_i64().unwrap();
-    incidents::manage(id, s.actor, str::uuid(), None, "closed", Some(Some(s.actor))).await?;
-    incidents::action(id, s.actor, str::uuid(), None, None, "Se revisó el lote.").await?;
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed", Some(Some(s.actor))).await?;
+    incidents::action(id, s.actor, str::uuid(), None, "Se revisó el lote.").await?;
     app.travel_to("2026-12-08T11:30:00Z".parse::<Timestamp>()?);
     receive(
         &s,
         vec![
-            report("temperature", "recovered", "8", "2026-12-08T11:00:00Z".parse()?),
-            report("humidity", "more", "70", "2026-12-08T11:00:00Z".parse()?),
+            window("temperature", "8", "2026-12-08T11:00:00Z".parse()?),
+            window("humidity", "70", "2026-12-08T11:00:00Z".parse()?),
         ],
     )
     .await?;
@@ -530,17 +338,6 @@ async fn late_good_data_retracts_a_false_incident_without_erasing_its_history(ap
     Ok(())
 }
 
-async fn correct_temperature(s: &Setup, key: &str, value: &str, change: &str) -> laravel::Result<()> {
-    let now = laravel::now();
-    db::query!("INSERT INTO observation_versions(source_id,reading_id,variant_id,revision,previous_id,change_key,actor_id,recorded_at,
-        reason,normalizer_version,value_status,numeric_value,unit,observed_at,parse_error)
-        SELECT o.source_id,o.reading_id,o.variant_id,o.revision+1,o.id,{change},{s.actor},{now},'Correct value',o.normalizer_version,
-            'numeric',{value}::numeric,o.unit,o.observed_at,NULL
-        FROM readings r JOIN LATERAL (SELECT * FROM observation_versions WHERE reading_id = r.id ORDER BY revision DESC LIMIT 1) o ON true
-        WHERE r.sensor_id = {s.temperature} AND r.source_event_key = {key}").insert().await?;
-    Ok(())
-}
-
 #[laravel::test]
 async fn corrected_data_can_split_and_merge_incidents_without_moving_human_actions(
     app: Application,
@@ -554,11 +351,10 @@ async fn corrected_data_can_split_and_merge_incidents_without_moving_human_actio
         s.actor,
         str::uuid(),
         None,
-        None,
         "Actuación sobre el hecho original.",
     )
     .await?;
-    correct_temperature(&s, "temperature-5", "6", "good-correction").await?;
+    correct_temperature(&app, &s, 5, "6").await?;
     process().await?;
     let old = incidents::show(original).await?;
     assert_eq!(old["data"]["fact_status"], "superseded");
@@ -570,7 +366,7 @@ async fn corrected_data_can_split_and_merge_incidents_without_moving_human_actio
             .iter()
             .all(|link| link["relation"] == "split")
     );
-    correct_temperature(&s, "temperature-5", "9", "bad-correction").await?;
+    correct_temperature(&app, &s, 5, "9").await?;
     process().await?;
     let merged = temperature_incident(&s).await?;
     assert_ne!(merged["id"], original);
@@ -652,24 +448,10 @@ async fn movement_corrections_recalculate_both_chambers_and_finalization_ends_ex
     .unwrap();
     let source = db::query!("SELECT id FROM incidents WHERE chamber_id = {s.chamber} AND category = 'measured_deviation' ORDER BY id LIMIT 1").scalar::<i64>().await?.unwrap();
     assert_eq!(incidents::show(source).await?["data"]["fact_status"], "active");
-    let correction = movement_revisions::publish(
-        moved["operation_id"].as_i64().unwrap(),
-        s.actor,
-        &movement_revisions::Correction {
-            reviewed_changes: None,
-            expected_route_revision: None,
-            descendants: vec![],
-            command_id: str::uuid(),
-            expected_revision: 0,
-            status: "cancelled".into(),
-            destination_id: None,
-            quantity: None,
-            occurred_on: "2026-12-09".parse()?,
-            reason: "Incorrect movement".into(),
-            reference_choices: vec![],
-        },
-    )
-    .await?;
+    let response=app.patch(format!("/api/movements/{}",moved["operation_id"])).token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":0,"expected_route_revision":2,"status":"cancelled","reason":"Incorrect movement"})).await;
+    response.assert_ok();
+    let correction = response.json();
     process().await?;
     let withdrawn = incidents::show(destination).await?;
     assert_eq!(withdrawn["data"]["fact_status"], "superseded");
@@ -752,21 +534,20 @@ async fn replaying_an_ancestor_recalculates_historical_stays_and_retracts_descen
         s.actor,
         str::uuid(),
         None,
-        None,
         "Revisión anterior del recorrido.",
     )
     .await?;
     let route = app.get(format!("/api/lots/{}/route", s.lot)).token(&s.token).await;
     route.assert_ok();
-    let path = format!("/api/movements/{}/revisions", moved["operation_id"]);
+    let path = format!("/api/movements/{}", moved["operation_id"]);
     let mut input = json!({
         "command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route.json()["route_revision"],
         "status":"corrected","destination_id":s.other,"quantity":"10","occurred_on":"2026-12-10","reason":"Correct arrival day"
     });
-    let preview = app.post(&path).token(&s.token).json(input.clone()).await;
+    let preview = app.patch(&path).token(&s.token).json(input.clone()).await;
     preview.assert_ok().assert_json_path("review_required", true);
     input["reviewed_changes"] = preview.json()["changes"].clone();
-    let response = app.post(&path).token(&s.token).json(input).await;
+    let response = app.patch(&path).token(&s.token).json(input).await;
     response.assert_ok();
     process().await?;
     let withdrawn = incidents::show(destination).await?;
@@ -807,21 +588,7 @@ async fn replace_plan(s: &Setup, steps: Value) -> laravel::Result<()> {
         },
     )
     .await?;
-    chamber_plans::publish(
-        s.chamber,
-        s.actor,
-        &chamber_plans::Revision {
-            command_id: str::uuid(),
-            expected_revision: 1,
-            reason: "Updated calendar".into(),
-            intervals: vec![chamber_plans::Interval {
-                plan_version_id: version,
-                starts_on: "2026-12-01".parse()?,
-                ends_on: None,
-            }],
-        },
-    )
-    .await?;
+    schedule::starting(s.chamber, s.actor, Some(version), "2026-12-08").await?;
     Ok(())
 }
 
@@ -829,9 +596,9 @@ async fn replace_plan(s: &Setup, steps: Value) -> laravel::Result<()> {
 async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_without_erasing_actions(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup_lot(&app, None, true).await?;
     replace_plan(&s,json!([
-        {"name":"Young","duration_days":10,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
+        {"name":"Young","duration_days":25,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
         {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80"}
     ])).await?;
     readings(&s, Some("6")).await?;
@@ -849,11 +616,11 @@ async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_w
     let route = app.get(format!("/api/lots/{}/route", s.lot)).token(&s.token).await;
     route.assert_ok();
     let response = app
-        .post(format!("/api/lots/{}/revisions", s.lot))
+        .patch(format!("/api/lots/{}/intake", s.lot))
         .token(&s.token)
         .json(json!({
             "command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route.json()["route_revision"],
-            "code":"CORRECTED-LOT","created_on":"2026-11-20","reason":"Correct origin date"
+            "received_on":"2026-11-10","reason":"Correct origin date"
         }))
         .await;
     response.assert_ok();
@@ -868,9 +635,9 @@ async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_w
         run["content"]["context"]["authority"]["lot_revision_ids"]
             .as_array()
             .unwrap()
-            .contains(&correction["revision_id"])
+            .contains(&correction["lot_revision"]["revision_id"])
     );
-    let revision_id = correction["revision_id"].as_i64().unwrap();
+    let revision_id = correction["lot_revision"]["revision_id"].as_i64().unwrap();
     app.assert_database_has(
         "deviation_run_references",
         json!({"run_id":run_id,"lot_revision_id":revision_id}),
@@ -878,24 +645,16 @@ async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_w
     .await;
     let streams = run["content"]["context"]["streams"].as_object().unwrap();
     let portion = &streams.values().next().unwrap()["intervals"][0]["portions"][0];
-    assert_eq!(portion["created_on"], "2026-11-20");
-    assert_eq!(portion["lot_code"], "CORRECTED-LOT");
+    assert_eq!(portion["created_on"], "2026-11-10");
+    assert_eq!(portion["lot_code"], "LOT-CONDITIONS");
     assert_eq!(portion["lot_revision_id"], revision_id);
-    incidents::manage(id, s.actor, str::uuid(), None, "closed", Some(Some(s.actor))).await?;
-    incidents::action(
-        id,
-        s.actor,
-        str::uuid(),
-        None,
-        None,
-        "Se revisó la documentación de origen.",
-    )
-    .await?;
-    app.post(format!("/api/lots/{}/revisions", s.lot))
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed", Some(Some(s.actor))).await?;
+    incidents::action(id, s.actor, str::uuid(), None, "Se revisó la documentación de origen.").await?;
+    app.patch(format!("/api/lots/{}/intake", s.lot))
         .token(&s.token)
         .json(json!({
             "command_id":str::uuid(),"expected_revision":1,"expected_route_revision":correction["route_revision"],
-            "code":"LOT-CONDITIONS","created_on":"2026-12-01","reason":"Restore documented origin"
+            "received_on":"2026-11-16","reason":"Restore documented origin"
         }))
         .await
         .assert_ok();
@@ -916,18 +675,18 @@ async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_w
 async fn corrected_origin_recalculates_finished_lot_exposure_in_former_chambers(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup_lot(&app, None, true).await?;
     replace_plan(&s,json!([
-        {"name":"Young","duration_days":10,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
+        {"name":"Young","duration_days":25,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
         {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80"}
     ])).await?;
     app.travel_to("2026-12-09T12:00:00Z".parse::<Timestamp>()?);
     let start: Timestamp = "2026-12-07T23:00:00Z".parse()?;
     let mut reports = Vec::new();
-    for hour in 0..24 {
-        let at = start.checked_add(hour.hours())?;
-        reports.push(report("temperature", &format!("temp-{hour}"), "6", at));
-        reports.push(report("humidity", &format!("hum-{hour}"), "70", at));
+    for i in 0..288 {
+        let at = start.checked_add((i * 5).minutes())?;
+        reports.push(window("temperature", "6", at));
+        reports.push(window("humidity", "70", at));
     }
     receive(&s, reports).await?;
     production::move_portion(
@@ -947,20 +706,18 @@ async fn corrected_origin_recalculates_finished_lot_exposure_in_former_chambers(
     app.assert_database_count("incidents", 0).await;
     let route = app.get(format!("/api/lots/{}/route", s.lot)).token(&s.token).await;
     route.assert_ok();
-    app.post(format!("/api/lots/{}/revisions", s.lot))
-        .token(&s.token)
-        .json(json!({
-            "command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route.json()["route_revision"],
-            "code":"FINISHED-CORRECTED","created_on":"2026-11-20","reason":"Origin correction after completion"
-        }))
-        .await
-        .assert_ok();
+    let path = format!("/api/lots/{}/intake", s.lot);
+    let mut body = json!({"command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route.json()["route_revision"],"received_on":"2026-11-10","reason":"Origin correction after completion"});
+    let review = app.patch(&path).token(&s.token).json(body.clone()).await;
+    review.assert_ok().assert_json_path("review_required", true);
+    body["reviewed_changes"] = review.json()["changes"].clone();
+    app.patch(&path).token(&s.token).json(body).await.assert_ok();
     process().await?;
     let incident = temperature_incident(&s).await?;
     assert_eq!(incident["fact_status"], "ended");
     assert_eq!(incident["deviation"]["starts_at"], "2026-12-07T23:00:00+00:00");
     assert_eq!(incident["deviation"]["ends_at"], "2026-12-08T23:00:00+00:00");
-    assert_eq!(incident["lots"][0]["code"], "FINISHED-CORRECTED");
+    assert_eq!(incident["lots"][0]["code"], "LOT-CONDITIONS");
     app.get(format!("/api/lots/{}", s.lot))
         .token(&s.token)
         .await
@@ -978,8 +735,8 @@ async fn cumulative_rules_use_an_exact_sliding_window_and_recover_when_the_old_b
         "rules":[{"metric":"temperature","mode":"cumulative","permitted_below":"0","permitted_above":"0","duration_hours":"2","window_hours":"4"},
             {"metric":"humidity","mode":"continuous","permitted_below":"0","permitted_above":"0","duration_hours":"8","window_hours":null}]}])).await?;
     readings(&s, Some("6")).await?;
-    correct_temperature(&s, "temperature-0", "9", "first-bad-hour").await?;
-    correct_temperature(&s, "temperature-2", "9", "second-bad-hour").await?;
+    correct_temperature(&app, &s, 0, "9").await?;
+    correct_temperature(&app, &s, 2, "9").await?;
     process().await?;
     let incident = temperature_incident(&s).await?;
     assert_eq!(incident["fact_status"], "ended");
@@ -1001,18 +758,13 @@ async fn each_lot_is_compared_to_its_natural_stage_instead_of_the_governing_lots
         {"name":"Young","duration_days":5,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
         {"name":"Older","duration_days":null,"temperature_min":"10","temperature_max":"14","humidity_min":"60","humidity_max":"80"}
     ])).await?;
-    let young = production::receive(
+    let young = stock::place(
         s.actor,
-        &production::Reception {
-            command_id: str::uuid(),
-            code: "YOUNG".into(),
-            created_on: "2026-12-08".parse()?,
-            unit: "pieces".into(),
-            quantity: "5".into(),
-            chamber_id: s.chamber,
-            occurred_on: "2026-12-08".parse()?,
-            reason: "Young arrival".into(),
-        },
+        s.chamber,
+        "YOUNG",
+        "5",
+        "2026-12-08".parse()?,
+        "2026-12-08".parse()?,
     )
     .await?;
     readings(&s, Some("6")).await?;
@@ -1047,7 +799,7 @@ async fn all_mapped_sensors_are_required_and_a_good_sensor_does_not_hide_a_missi
             reason: "Second position".into(),
             intervals: vec![sensor_mappings::Interval {
                 chamber_id: s.chamber,
-                starts_at: "2026-12-01T00:00:00Z".parse()?,
+                starts_at: None,
                 ends_at: None,
                 position: 2,
                 certainty: sensor_mappings::Certainty::Confirmed,
@@ -1081,22 +833,20 @@ async fn fixed_sensor_windows_cover_the_stay_before_the_mapping_was_registered(
 ) -> laravel::Result<()> {
     let s = setup(&app, Some("0.25")).await?;
     readings(&s, Some("12")).await?;
-    app::actions::reading_compaction::begin(s.source).await?;
-    while app::actions::reading_compaction::aggregate_chunk(s.source, 100).await? {}
     sensor_mappings::publish(
         s.temperature,
         s.actor,
         &sensor_mappings::Revision {
             command_id: str::uuid(),
             expected_revision: 1,
-            reason: "Correct installation time".into(),
+            reason: "Confirm placement".into(),
             intervals: vec![sensor_mappings::Interval {
                 chamber_id: s.chamber,
-                starts_at: "2026-12-08T10:15:00Z".parse()?,
+                starts_at: None,
                 ends_at: None,
                 position: 1,
                 certainty: sensor_mappings::Certainty::Confirmed,
-                evidence_note: "Installed at 10:15".into(),
+                evidence_note: "Verified placement".into(),
             }],
         },
     )
@@ -1171,17 +921,7 @@ async fn withdrawing_mappings_or_plans_keeps_the_authority_for_absence_and_retra
             .unwrap()
             .contains(&json!(mapping))
     );
-    let calendar = chamber_plans::publish(
-        s.chamber,
-        s.actor,
-        &chamber_plans::Revision {
-            command_id: str::uuid(),
-            expected_revision: 1,
-            reason: "Withdraw mistaken plan".into(),
-            intervals: vec![],
-        },
-    )
-    .await?;
+    let calendar = schedule::set(s.chamber, s.actor, None).await?;
     process().await?;
     let withdrawn = incidents::show(incident["id"].as_i64().unwrap()).await?;
     assert_eq!(withdrawn["data"]["fact_status"], "superseded");
@@ -1203,45 +943,21 @@ async fn retrospective_reappearances_link_previous_evidence_and_closed_incidents
     process().await?;
     let original = temperature_incident(&s).await?;
     let id = original["id"].as_i64().unwrap();
-    incidents::manage(id, s.actor, str::uuid(), None, "closed", None).await?;
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed", None).await?;
     assert_eq!(incidents::show(id).await?["data"]["new_evidence_since_closure"], false);
     app.travel_to("2026-12-08T12:00:00Z".parse::<Timestamp>()?);
     process().await?;
     let updated = incidents::show(id).await?;
     assert_eq!(updated["data"]["status"], "closed");
     assert_eq!(updated["data"]["new_evidence_since_closure"], true);
-    let version = chamber_plans::resolve_at(s.chamber, None, laravel::now().timestamp())
+    let version = chamber_plans::resolve_at(s.chamber, laravel::now().timestamp())
         .await?
         .plan_version_id
         .unwrap();
-    chamber_plans::publish(
-        s.chamber,
-        s.actor,
-        &chamber_plans::Revision {
-            command_id: str::uuid(),
-            expected_revision: 1,
-            reason: "Withdraw mistaken attribution".into(),
-            intervals: vec![],
-        },
-    )
-    .await?;
+    schedule::set(s.chamber, s.actor, None).await?;
     process().await?;
     assert_eq!(incidents::show(id).await?["data"]["fact_status"], "superseded");
-    chamber_plans::publish(
-        s.chamber,
-        s.actor,
-        &chamber_plans::Revision {
-            command_id: str::uuid(),
-            expected_revision: 2,
-            reason: "Restore verified attribution".into(),
-            intervals: vec![chamber_plans::Interval {
-                plan_version_id: version,
-                starts_on: "2026-12-01".parse()?,
-                ends_on: None,
-            }],
-        },
-    )
-    .await?;
+    schedule::set(s.chamber, s.actor, Some(version)).await?;
     process().await?;
     let reappeared = temperature_incident(&s).await?;
     assert_ne!(reappeared["id"], id);

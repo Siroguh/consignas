@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{chamber_plans, plan_stages, sensor_coverage};
 use crate::models::Sensor;
 
-pub const POLICY: &str = "natural-plan-known-history-v4";
+pub const POLICY: &str = "natural-plan-five-minute-means-v5";
 
 #[derive(Serialize)]
 pub struct Context {
@@ -88,7 +88,6 @@ pub struct Sample {
     pub mapping_interval_id: i64,
     pub missing_reason: Option<String>,
     pub numeric_value: Option<String>,
-    pub unplaced_report_count: i64,
     pub observation: sensor_coverage::Interval,
 }
 
@@ -101,51 +100,6 @@ struct Mapping {
     starts_at: Option<Timestamp>,
     ends_at: Option<Timestamp>,
     certainty: String,
-}
-
-struct Coverage {
-    intervals: Vec<sensor_coverage::Interval>,
-    unplaced_report_count: i64,
-    references: BTreeSet<(&'static str, i64)>,
-}
-
-async fn coverage(sensor: &Sensor, from: Timestamp, to: Timestamp) -> laravel::Result<Coverage> {
-    let mut pending = vec![(from, to)];
-    let mut result = Coverage {
-        intervals: vec![],
-        unplaced_report_count: 0,
-        references: BTreeSet::new(),
-    };
-    while let Some((from, to)) = pending.pop() {
-        match sensor_coverage::calculate(sensor, from, to).await {
-            Ok(part) => {
-                result.unplaced_report_count = result.unplaced_report_count.max(part.unplaced_report_count);
-                result.intervals.extend(part.intervals);
-                for evidence in part.retained_evidence {
-                    result.references.insert(("variant_id", evidence.variant_id));
-                    if let Some(id) = evidence.observation_id {
-                        result.references.insert(("observation_id", id));
-                    }
-                }
-                for id in part.identity_resolution_ids {
-                    result.references.insert(("identity_resolution_id", id));
-                }
-                for id in part.summary_ids {
-                    result.references.insert(("summary_id", id));
-                }
-            }
-            Err(error)
-                if error.status().as_u16() == 422 && to.as_nanosecond() - from.as_nanosecond() > 1_000_000_000 =>
-            {
-                let half = ((to.as_nanosecond() - from.as_nanosecond()) / 2000) as i64;
-                let middle = from.checked_add(half.microseconds())?;
-                pending.push((middle, to));
-                pending.push((from, middle));
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(result)
 }
 
 pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context> {
@@ -183,12 +137,12 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
     let mappings = db::query!("SELECT i.id,i.revision_id,r.sensor_id,s.metric,i.starts_at,i.ends_at,i.certainty
         FROM sensors s JOIN LATERAL (SELECT id,sensor_id FROM sensor_mapping_revisions WHERE sensor_id = s.id
             AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
-        JOIN effective_sensor_locations i ON i.revision_id = r.id WHERE i.chamber_id = {chamber} ORDER BY s.id,i.starts_at")
+        JOIN sensor_mapping_intervals i ON i.revision_id = r.id WHERE i.chamber_id = {chamber} ORDER BY s.id,i.starts_at")
         .select_as::<Mapping>().await?;
     let mut result = Context {
         policy_version: POLICY,
         production_time_basis: "declared-day-midnight-Europe/Madrid",
-        sensor_policy: "all-mapped-sensors-required-no-averaging",
+        sensor_policy: "all-mapped-sensors-required-five-minute-means",
         authority,
         streams: BTreeMap::new(),
         unassigned: vec![],
@@ -233,18 +187,11 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         }
         result.references.insert(("mapping_revision_id", mapping.revision_id));
     }
-    for sensor in sensors.values() {
-        if super::reading_windows::mode(sensor.source_id).await?.as_deref() == Some("five_minute") {
-            result.policy_version = "natural-plan-five-minute-means-v5";
-            result.sensor_policy = "all-mapped-sensors-required-five-minute-means";
-            break;
-        }
-    }
     let mut from = plan_stages::midnight(first_day)?;
     while from < through {
         let day = from.in_tz(plan_stages::TIMEZONE)?.date();
         let next = day.checked_add(1.days())?;
-        let assignment = chamber_plans::resolve_at(chamber, None, from).await?;
+        let assignment = chamber_plans::resolve_at(chamber, from).await?;
         let to = plan_stages::midnight(next)?
             .min(through)
             .min(assignment.next_assignment_at.unwrap_or(through));
@@ -289,8 +236,10 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
             .filter(|m| m.starts_at.is_none_or(|start| start < to) && m.ends_at.is_none_or(|end| from < end))
         {
             if let Entry::Vacant(entry) = coverage.entry(mapping.sensor_id) {
-                let samples = self::coverage(&sensors[&mapping.sensor_id], from, to).await?;
-                result.references.extend(&samples.references);
+                let samples = sensor_coverage::calculate(&sensors[&mapping.sensor_id], from, to).await?;
+                result
+                    .references
+                    .extend(samples.summary_ids.iter().map(|&id| ("summary_id", id)));
                 entry.insert(samples);
             }
         }
@@ -328,9 +277,12 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                     .collect();
                 let mut boundaries = BTreeSet::from([from, to]);
                 for mapping in &selected {
-                    stream
-                        .evidence_references
-                        .extend(&coverage[&mapping.sensor_id].references);
+                    stream.evidence_references.extend(
+                        coverage[&mapping.sensor_id]
+                            .summary_ids
+                            .iter()
+                            .map(|&id| ("summary_id", id)),
+                    );
                     boundaries.insert(mapping.starts_at.unwrap_or(from).max(from));
                     boundaries.insert(mapping.ends_at.unwrap_or(to).min(to));
                     for interval in &coverage[&mapping.sensor_id].intervals {
@@ -374,19 +326,12 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                             let value: Decimal = value.parse()?;
                             measured |= value < minimum || value > maximum;
                         }
-                        for evidence in &observation.evidence {
-                            result.references.insert(("variant_id", evidence.variant_id));
-                            if let Some(id) = evidence.observation_id {
-                                result.references.insert(("observation_id", id));
-                            }
-                        }
                         samples.push(Sample {
                             sensor_id: mapping.sensor_id,
                             mapping_revision_id: mapping.revision_id,
                             mapping_interval_id: mapping.id,
                             missing_reason: reason.map(str::to_owned),
                             numeric_value,
-                            unplaced_report_count: source.unplaced_report_count,
                             observation,
                         });
                     }
@@ -418,7 +363,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         .filter(|p| p.starts_on <= on && p.ends_on.is_none_or(|end| on < end))
         .collect();
     result.ongoing = !present.is_empty();
-    let assignment = chamber_plans::resolve_at(chamber, None, through).await?;
+    let assignment = chamber_plans::resolve_at(chamber, through).await?;
     if let Some(version) = assignment.plan_version_id {
         for lot in present.iter().map(|p| p.lot_id).collect::<BTreeSet<_>>() {
             let origin = present.iter().find(|p| p.lot_id == lot).or_abort(500)?.created_on;
