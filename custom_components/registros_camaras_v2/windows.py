@@ -161,19 +161,6 @@ class WindowStore:
                 (*key, encode(window).decode(), generations[key]),
             )
 
-    def migrate_pending(self):
-        with self.spool.connect() as db:
-            rows = db.execute(
-                "SELECT event_key,payload FROM reports WHERE lane='live' "
-                "AND julianday(json_extract(CAST(payload AS TEXT),'$.timestamp'))>=julianday(?) "
-                "AND event_key NOT IN(SELECT key FROM summary_events) ORDER BY id LIMIT 1000",
-                (timestamp(self.live_from),),
-            ).fetchall()
-            self._append(db, rows)
-            # The transition is acknowledged by the server's explicit storage policy...
-            db.executemany("DELETE FROM reports WHERE event_key=?", [(row[0],) for row in rows])
-            return bool(rows)
-
     def stage_live(self, now):
         with self.spool.connect() as db:
             if db.execute(

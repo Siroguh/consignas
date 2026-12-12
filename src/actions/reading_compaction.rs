@@ -59,6 +59,11 @@ pub async fn aggregate_chunk(source: i64, limit: u32) -> laravel::Result<bool> {
         let Some(end)=end else {
             db::query!("UPDATE source_reading_storage SET mode='five_minute',completed_at={now} WHERE source_id={source}")
                 .update().await?;
+            db::query!("UPDATE ingestion_work w SET state='completed',completed_at={now},leased_until=NULL,last_error=NULL
+                FROM ingestion_batches b WHERE b.id=w.batch_id AND b.source_id={source}
+                AND w.state IN ('pending','running','retry') AND NOT EXISTS(
+                    SELECT 1 FROM ingestion_batch_items i WHERE i.batch_id=b.id AND i.disposition IN ('conflict','quarantined'))")
+                .update().await?;
             db::query!("UPDATE deviation_generation SET generation=generation+1 WHERE id=1").update().await?;
             return Ok(false);
         };
@@ -119,7 +124,9 @@ pub async fn prepare_pruning(source: i64) -> laravel::Result<()> {
                 UNION SELECT reading_id FROM observation_versions WHERE revision>1
                 UNION SELECT left_reading_id FROM report_identity_resolutions
                 UNION SELECT right_reading_id FROM report_identity_resolutions
-                UNION SELECT reading_id FROM reading_variants WHERE observed_at IS NULL
+                 UNION SELECT reading_id FROM reading_variants WHERE observed_at IS NULL
+                 UNION SELECT v.reading_id FROM reading_variants v JOIN ingestion_batches b ON b.id=v.first_batch_id
+                     WHERE b.receipt->>'window_backfill'='true'
             ) ON CONFLICT(reading_id) DO NOTHING").insert().await?;
         let now=laravel::now();
         db::query!("UPDATE source_reading_storage SET prune_prepared_at={now} WHERE source_id={source}").update().await?;
@@ -144,13 +151,17 @@ pub async fn prune_chunk(source: i64, limit: u32) -> laravel::Result<bool> {
         db::query!("ALTER TABLE reading_variants DISABLE TRIGGER USER").statement().await?;
         db::query!("ALTER TABLE readings DISABLE TRIGGER USER").statement().await?;
         db::query!("DELETE FROM ingestion_batch_items WHERE reading_id IN (SELECT value::bigint FROM jsonb_array_elements_text({ids}::jsonb))
-            AND reading_id NOT IN (SELECT reading_id FROM reading_compaction_kept WHERE source_id={source})").delete().await?;
+            AND reading_id NOT IN (SELECT reading_id FROM reading_compaction_kept WHERE source_id={source})
+            AND reading_id NOT IN (SELECT v.reading_id FROM reading_variants v JOIN ingestion_batches b ON b.id=v.first_batch_id WHERE b.receipt->>'window_backfill'='true')").delete().await?;
         db::query!("DELETE FROM observation_versions WHERE reading_id IN (SELECT value::bigint FROM jsonb_array_elements_text({ids}::jsonb))
-            AND reading_id NOT IN (SELECT reading_id FROM reading_compaction_kept WHERE source_id={source})").delete().await?;
+            AND reading_id NOT IN (SELECT reading_id FROM reading_compaction_kept WHERE source_id={source})
+            AND reading_id NOT IN (SELECT v.reading_id FROM reading_variants v JOIN ingestion_batches b ON b.id=v.first_batch_id WHERE b.receipt->>'window_backfill'='true')").delete().await?;
         db::query!("DELETE FROM reading_variants WHERE reading_id IN (SELECT value::bigint FROM jsonb_array_elements_text({ids}::jsonb))
-            AND reading_id NOT IN (SELECT reading_id FROM reading_compaction_kept WHERE source_id={source})").delete().await?;
+            AND reading_id NOT IN (SELECT reading_id FROM reading_compaction_kept WHERE source_id={source})
+            AND reading_id NOT IN (SELECT v.reading_id FROM reading_variants v JOIN ingestion_batches b ON b.id=v.first_batch_id WHERE b.receipt->>'window_backfill'='true')").delete().await?;
         db::query!("DELETE FROM readings WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text({ids}::jsonb))
-            AND id NOT IN (SELECT reading_id FROM reading_compaction_kept WHERE source_id={source})").delete().await?;
+            AND id NOT IN (SELECT reading_id FROM reading_compaction_kept WHERE source_id={source})
+            AND id NOT IN (SELECT v.reading_id FROM reading_variants v JOIN ingestion_batches b ON b.id=v.first_batch_id WHERE b.receipt->>'window_backfill'='true')").delete().await?;
         db::query!("ALTER TABLE ingestion_batch_items ENABLE TRIGGER USER").statement().await?;
         db::query!("ALTER TABLE observation_versions ENABLE TRIGGER USER").statement().await?;
         db::query!("ALTER TABLE reading_variants ENABLE TRIGGER USER").statement().await?;
@@ -172,14 +183,16 @@ pub async fn finish_pruning(source: i64) -> laravel::Result<Value> {
         db::query!("ALTER TABLE recovery_conflicts DISABLE TRIGGER USER").statement().await?;
         db::query!("UPDATE ingestion_batches SET payload=convert_to('{{}}','UTF8'),
             receipt=(receipt-'items') || jsonb_build_object('retention','five-minute-sample-mean-v1','compacted',true)
-            WHERE source_id={source} AND NOT COALESCE((receipt->>'compacted')::boolean,false)").update().await?;
+            WHERE source_id={source} AND NOT COALESCE((receipt->>'compacted')::boolean,false)
+            AND NOT COALESCE((receipt->>'window_backfill')::boolean,false)").update().await?;
         db::query!("UPDATE recovery_receipts SET payload=convert_to((convert_from(payload,'UTF8')::jsonb-'batch')::text,'UTF8'),
             receipt=(receipt-'batch') || jsonb_build_object('retention','five-minute-sample-mean-v1','compacted',true)
-            WHERE source_id={source} AND NOT COALESCE((receipt->>'compacted')::boolean,false)").update().await?;
+            WHERE source_id={source} AND NOT COALESCE((receipt->>'compacted')::boolean,false)
+            AND NOT COALESCE((receipt->>'window_backfill')::boolean,false)").update().await?;
         db::query!("UPDATE ingestion_conflicts SET incoming_payload=convert_to('{{}}','UTF8') WHERE batch_id IN
-            (SELECT id FROM ingestion_batches WHERE source_id={source})").update().await?;
+            (SELECT id FROM ingestion_batches WHERE source_id={source} AND NOT COALESCE((receipt->>'window_backfill')::boolean,false))").update().await?;
         db::query!("UPDATE recovery_conflicts SET payload=convert_to('{{}}','UTF8') WHERE receipt_id IN
-            (SELECT id FROM recovery_receipts WHERE source_id={source})").update().await?;
+            (SELECT id FROM recovery_receipts WHERE source_id={source} AND NOT COALESCE((receipt->>'window_backfill')::boolean,false))").update().await?;
         db::query!("ALTER TABLE ingestion_batches ENABLE TRIGGER USER").statement().await?;
         db::query!("ALTER TABLE recovery_receipts ENABLE TRIGGER USER").statement().await?;
         db::query!("ALTER TABLE ingestion_conflicts ENABLE TRIGGER USER").statement().await?;

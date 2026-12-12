@@ -19,6 +19,8 @@ from custom_components.registros_camaras_v2.windows import (
 )
 
 from .conftest import BINDING, CATALOGUE
+from .conftest import receipt as batch_receipt
+from .test_recovery import delivery_receipt, seed
 
 
 @pytest.fixture
@@ -213,3 +215,64 @@ async def test_runtime_switches_to_summary_capture_and_persists_policy(runtime):
     assert not await runtime.deliver_once("live")
     with runtime.spool.connect() as db:
         assert db.execute("SELECT count(*) FROM summary_live").fetchone()[0] == 1
+
+
+async def test_transition_drains_frozen_history_and_live_only_after_exact_receipts(
+    hass, recorder_mock, runtime
+):
+    await seed(recorder_mock, hass, count=2)
+    await runtime.recovery.once("sensor.temperature")
+    old_history = runtime.spool.next_delivery("history_page", time.time())
+    runtime.spool.fail_delivery(old_history, "http_503", 0)
+    start = int(time.time() // 300) * 300 - 600
+    runtime.spool.append([item("old-live", "2", start - 1)])
+    old_live = runtime.spool.next_batch("live", time.time())
+    runtime.windows = configured(runtime.spool, start)
+    runtime.window_policy = runtime.windows.restore()
+    runtime.windows.append([item("new-live", "7", start + 1)])
+    runtime.windows.stage_live(start + 302)
+    current = runtime.spool.next_delivery("live_windows", time.time())
+    runtime.spool.acknowledge_delivery(current, receipt(current))
+    assert runtime.spool.status()["recovery_delivery_errors"] == ["http_503"]
+    bad = delivery_receipt(old_history)
+    bad["payload_sha256"] = "0" * 64
+    with patch.object(runtime.client, "publish", return_value=bad):
+        with pytest.raises(InvalidReceipt):
+            await runtime.publish_once("history_page")
+    assert runtime.spool.next_delivery("history_page", time.time()).payload == old_history.payload
+    with patch.object(runtime.client, "publish", return_value=delivery_receipt(old_history)):
+        assert await runtime.publish_once("history_page")
+    with patch.object(runtime.client, "send", return_value=batch_receipt(old_live)):
+        assert await runtime.deliver_once("live")
+    status = runtime.spool.status()
+    assert status["pending_reports"] == 0
+    assert not status["recovery_delivery_errors"]
+    assert not status["delivery_queues"]
+
+
+@pytest.mark.parametrize("kind", ["batch", "page"])
+async def test_compacted_receipt_requires_original_hash_and_explicit_review_disposition(
+    hass, recorder_mock, runtime, kind
+):
+    if kind == "page":
+        await seed(recorder_mock, hass, count=1)
+        await runtime.recovery.once("sensor.temperature")
+        pending = runtime.spool.next_delivery("history_page", time.time())
+        ack = delivery_receipt(pending)
+        del ack["batch"]
+        acknowledge = runtime.spool.acknowledge_delivery
+    else:
+        runtime.spool.append([item("old", "2", time.time() - 600)])
+        pending = runtime.spool.next_batch("live", time.time())
+        ack = batch_receipt(pending)
+        del ack["items"]
+        acknowledge = runtime.spool.acknowledge
+    ack.update(compacted=True, retention=POLICY)
+    with pytest.raises(InvalidReceipt):
+        acknowledge(pending, ack)
+    ack["review_required"] = False
+    wrong = {**ack, "payload_sha256": "0" * 64}
+    with pytest.raises(InvalidReceipt):
+        acknowledge(pending, wrong)
+    acknowledge(pending, ack)
+    assert runtime.spool.status()["last_ack"] is not None

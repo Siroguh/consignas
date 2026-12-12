@@ -34,6 +34,7 @@ pub struct Receipt {
 struct StoredBatch {
     id: i64,
     payload: Vec<u8>,
+    payload_sha256: Vec<u8>,
     #[db(json)]
     receipt: Value,
 }
@@ -60,12 +61,13 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
     let count = batch.items.len() as i32;
 
     db::transaction_with_attempts(3, async |_| {
-        db::query!("SELECT id FROM sources WHERE id = {source} AND archived_at IS NULL FOR SHARE")
+        db::query!("SELECT id FROM sources WHERE id = {source} AND archived_at IS NULL FOR UPDATE")
             .scalar::<i64>()
             .await?
             .or_abort(401)?;
 
-        if super::reading_windows::mode(source).await?.is_some() {
+        let mode = super::reading_windows::mode(source).await?;
+        if mode.as_deref() == Some("compacting") {
             return Err(laravel::abort(503));
         }
 
@@ -81,17 +83,26 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
 
         let Some(batch_id) = inserted else {
             let stored: StoredBatch = db::query!(
-                "SELECT id, payload, receipt FROM ingestion_batches
+                "SELECT id, payload, payload_sha256, receipt FROM ingestion_batches
                  WHERE source_id = {source} AND batch_key = {batch.batch_key}"
             )
             .select_one_as()
             .await?
             .or_abort(500)?;
-            if stored.payload == payload {
-                return Ok(Receipt {
-                    conflict: false,
-                    body: stored.receipt,
-                });
+            if stored.payload == payload || (stored.receipt["compacted"] == true && stored.payload_sha256 == hash) {
+                let mut body = stored.receipt;
+                if body["compacted"] == true {
+                    body["review_required"] = json!(
+                        db::query!(
+                            "SELECT EXISTS(SELECT 1 FROM ingestion_batch_items
+                        WHERE batch_id={stored.id} AND disposition IN ('conflict','quarantined'))"
+                        )
+                        .scalar::<bool>()
+                        .await?
+                        .unwrap_or(true)
+                    );
+                }
+                return Ok(Receipt { conflict: false, body });
             }
             db::query!(
                 "INSERT INTO ingestion_conflicts
@@ -114,15 +125,22 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
                 .or_abort(422)?;
 
         let items = receive_items(source, epoch, batch_id, &batch.items, received_at).await?;
-        let body = json!({
+        let mut body = json!({
             "protocol_version": "1", "source_id": source, "epoch_key": batch.epoch_key,
             "batch_key": batch.batch_key, "batch_id": batch_id, "lane": batch.lane,
             "payload_sha256": hex::encode(hash), "custody": true,
             "item_count": count, "items": items,
         });
+        if mode.as_deref() == Some("five_minute") {
+            body["window_backfill"] = json!(true);
+        }
         db::query!("UPDATE ingestion_batches SET receipt = {body}, sealed_at = {received_at} WHERE id = {batch_id}")
             .update()
             .await?;
+
+        if mode.as_deref() == Some("five_minute") {
+            super::reading_backfill::apply(source, batch_id).await?;
+        }
 
         Ok(Receipt { conflict: false, body })
     })

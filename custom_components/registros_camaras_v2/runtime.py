@@ -152,8 +152,6 @@ class Runtime:
                         self.windows = store
                         self.recovery = WindowRecovery(self)
                     self.window_policy = policy
-                    while await self.disk(self.windows.migrate_pending):
-                        pass
                     await self.disk(self.windows.stage_live, time.time())
                 self.transport_error = None
             except TransportError as err:
@@ -209,8 +207,6 @@ class Runtime:
             await asyncio.sleep(0.5 if progress else 60)
 
     async def publish_once(self, kind):
-        if self.window_policy and kind == "history_page":
-            return False
         delivery = await self.disk(self.spool.next_delivery, kind, time.time())
         if delivery is None:
             return False
@@ -317,8 +313,6 @@ class Runtime:
                 self.ready.set()
 
     async def deliver_once(self, lane: str) -> bool:
-        if self.window_policy:
-            return False
         if time.time() < self.retry_after:
             return False
         batch = await self.disk(self.spool.next_batch, lane, time.time())

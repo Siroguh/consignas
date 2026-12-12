@@ -281,6 +281,16 @@ async fn historical_conversion_resumes_across_chunks_then_removes_raw_copies(app
     db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
     reading_compaction::begin(SOURCE).await?;
     assert!(reading_compaction::aggregate_chunk(SOURCE, 1).await?);
+    let paused = ingestion::receive(
+        SOURCE,
+        &serde_json::to_vec(&json!({"protocol_version":"1",
+        "batch_key":"paused","epoch_key":"epoch","lane":"history",
+        "items":[raw("new","2","2026-12-10T10:10:00Z")]}))?,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(paused.status().as_u16(), 503);
     reading_compaction::begin(SOURCE).await?;
     while reading_compaction::aggregate_chunk(SOURCE, 1).await? {}
     assert!(!reading_compaction::aggregate_chunk(SOURCE, 1).await?);
@@ -295,17 +305,6 @@ async fn historical_conversion_resumes_across_chunks_then_removes_raw_copies(app
             .collect::<Vec<_>>(),
         vec![4.into(), 100.into()]
     );
-    let error = ingestion::receive(
-        SOURCE,
-        &serde_json::to_vec(
-            &json!({"protocol_version":"1","batch_key":"blocked","epoch_key":"epoch",
-        "lane":"live","items":[raw("new","2","2026-12-10T10:10:00Z")]}),
-        )?,
-    )
-    .await
-    .err()
-    .unwrap();
-    assert_eq!(error.status().as_u16(), 503);
     reading_compaction::prepare_pruning(SOURCE).await?;
     while reading_compaction::prune_chunk(SOURCE, 2).await? {}
     reading_compaction::finish_pruning(SOURCE).await?;
@@ -320,6 +319,85 @@ async fn historical_conversion_resumes_across_chunks_then_removes_raw_copies(app
     reading_compaction::prepare_pruning(SOURCE).await?;
     assert!(!reading_compaction::prune_chunk(SOURCE, 2).await?);
     reading_compaction::finish_pruning(SOURCE).await?;
+    Ok(())
+}
+
+#[laravel::test(app=configured)]
+async fn frozen_backlog_extends_compacted_prefix_once_and_survives_pruning(app: Application) -> laravel::Result<()> {
+    setup(&app).await?;
+    let original = serde_json::to_vec(
+        &json!({"protocol_version":"1","batch_key":"original","epoch_key":"epoch",
+        "lane":"history","items":[raw("one","1","2026-12-10T10:00:00Z")]}),
+    )?;
+    ingestion::receive(SOURCE, &original).await?;
+    activate().await?;
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
+    reading_compaction::prepare_pruning(SOURCE).await?;
+    while reading_compaction::prune_chunk(SOURCE, 10).await? {}
+    reading_compaction::finish_pruning(SOURCE).await?;
+    let replay = ingestion::receive(SOURCE, &original).await?;
+    assert!(!replay.conflict);
+    assert_eq!(replay.body["compacted"], true);
+    assert_eq!(replay.body["review_required"], false);
+    db::query!("SET CONSTRAINTS ALL DEFERRED").statement().await?;
+    let pending = serde_json::to_vec(&json!({"protocol_version":"1","batch_key":"late","epoch_key":"epoch",
+        "lane":"history","items":[raw("two","3","2026-12-10T10:02:00Z"),raw("three","8","2026-12-10T10:04:00Z")]}))?;
+    let first = ingestion::receive(SOURCE, &pending).await?;
+    assert_eq!(first.body["window_backfill"], true);
+    assert_eq!(ingestion::receive(SOURCE, &pending).await?.body, first.body);
+    legacy(vec![raw("two", "3", "2026-12-10T10:02:00Z")]).await?;
+    app.assert_database_has("sensor_reading_windows", json!({"sample_count":3,"value_sum":"12"}))
+        .await;
+    app.assert_database_has(
+        "ingestion_work",
+        json!({"batch_id":first.body["batch_id"],"state":"completed"}),
+    )
+    .await;
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
+    reading_compaction::prepare_pruning(SOURCE).await?;
+    while reading_compaction::prune_chunk(SOURCE, 10).await? {}
+    reading_compaction::finish_pruning(SOURCE).await?;
+    app.assert_database_count("reading_variants", 2).await;
+    assert_eq!(ingestion::receive(SOURCE, &pending).await?.body, first.body);
+    let changed = String::from_utf8(original)?.replace("\"state\":\"1\"", "\"state\":\"9\"");
+    assert!(ingestion::receive(SOURCE, changed.as_bytes()).await?.conflict);
+    Ok(())
+}
+
+#[laravel::test(app=configured)]
+async fn late_history_preserves_complete_summaries_and_live_has_priority(app: Application) -> laravel::Result<()> {
+    setup(&app).await?;
+    activate().await?;
+    app.post(ENDPOINT)
+        .token(TOKEN)
+        .json(delivery(vec![window()]))
+        .await
+        .assert_ok();
+    legacy(vec![raw("late-history", "3", "2026-12-10T10:02:00Z")]).await?;
+    app.assert_database_has(
+        "sensor_reading_windows",
+        json!({"sample_count":3,"value_sum":"12","origin":"summary_5m_v1"}),
+    )
+    .await;
+    app.assert_database_count("reading_variants", 1).await;
+    let mut live = raw("late-live", "7", "2026-12-10T10:02:00Z");
+    live["namespace"] = json!("ha-report-v1");
+    legacy(vec![live.clone()]).await?;
+    legacy(vec![raw("another-history", "8", "2026-12-10T10:03:00Z")]).await?;
+    app.assert_database_has(
+        "sensor_reading_windows",
+        json!({"sample_count":1,"value_sum":"7","lane":"live"}),
+    )
+    .await;
+    live["state"] = json!("9");
+    legacy(vec![live]).await?;
+    app.assert_database_has("sensor_reading_windows", json!({"conflicted":true,"reviewed":true}))
+        .await;
+    app.assert_database_has(
+        "ingestion_work",
+        json!({"state":"blocked","last_error":"backfill_items_require_review"}),
+    )
+    .await;
     Ok(())
 }
 

@@ -10,5 +10,5 @@
     "requirements": [],
     "dependencies": ["http"],
     "after_dependencies": ["recorder", "lovelace"],
-    "version": "0.10.2"
+    "version": "0.10.3"
 }

@@ -42,6 +42,7 @@ struct CaptureEvent {
 struct Stored {
     id: i64,
     payload: Vec<u8>,
+    payload_sha256: Vec<u8>,
     #[db(json)]
     receipt: Value,
 }
@@ -65,7 +66,8 @@ pub async fn page(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
     }
     db::transaction_with_attempts(3, async |_| {
         let epoch = lock(source,&page.epoch_key).await?;
-        if super::reading_windows::mode(source).await?.is_some() { return Err(laravel::abort(503)); }
+        let mode = super::reading_windows::mode(source).await?;
+        if mode.as_deref() == Some("compacting") { return Err(laravel::abort(503)); }
         if let Some(mut receipt) = replay(epoch,"history_page",&page.page_key,payload).await? {
             // Older receipts may have rounded a Recorder cursor; the exact original remains authoritative...
             if !receipt.conflict { receipt.body["cursor_after"] = page.cursor_after.clone(); }
@@ -116,10 +118,11 @@ pub async fn page(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
             db::query!("INSERT INTO history_page_batches(page_id,batch_id,source_id) VALUES ({id},{batch},{source})").insert().await?;
         }
         db::query!("UPDATE history_pages SET sealed_at = {now} WHERE id = {id}").update().await?;
-        let receipt = json!({"protocol_version":"1","source_id":source,"epoch_key":page.epoch_key,"kind":"history_page",
+        let mut receipt = json!({"protocol_version":"1","source_id":source,"epoch_key":page.epoch_key,"kind":"history_page",
             "delivery_key":page.page_key,"custody":true,"payload_sha256":hex::encode(Sha256::digest(payload)),
             "import_id":import,"page_id":id,"sequence":page.sequence,"cursor_after":page.cursor_after,
             "completed":page.completed,"batch":batch_receipt});
+        if mode.as_deref() == Some("five_minute") { receipt["window_backfill"] = json!(true); }
         save(source,epoch,"history_page",&page.page_key,payload,&receipt,Some(id),None).await?;
         Ok(Receipt { conflict:false,body:receipt })
     }).await
@@ -189,16 +192,29 @@ async fn sensor(source: i64, entity: &str) -> laravel::Result<i64> {
 }
 
 async fn replay(epoch: i64, kind: &str, key: &str, payload: &[u8]) -> laravel::Result<Option<Receipt>> {
-    let stored = db::query!("SELECT id,payload,receipt FROM recovery_receipts WHERE source_epoch_id = {epoch} AND kind = {kind} AND delivery_key = {key}")
+    let stored = db::query!("SELECT id,payload,payload_sha256,receipt FROM recovery_receipts WHERE source_epoch_id = {epoch} AND kind = {kind} AND delivery_key = {key}")
         .select_one_as::<Stored>().await?;
     let Some(stored) = stored else {
         return Ok(None);
     };
-    if stored.payload == payload {
-        return Ok(Some(Receipt {
-            conflict: false,
-            body: stored.receipt,
-        }));
+    if stored.payload == payload
+        || (stored.receipt["compacted"] == true && stored.payload_sha256 == Sha256::digest(payload).to_vec())
+    {
+        let mut body = stored.receipt;
+        if body["compacted"] == true {
+            body["review_required"] = json!(
+                db::query!(
+                    "SELECT EXISTS(SELECT 1 FROM history_page_batches p
+                JOIN ingestion_batch_items i ON i.batch_id=p.batch_id
+                WHERE p.page_id=(SELECT page_id FROM recovery_receipts WHERE id={stored.id})
+                AND i.disposition IN ('conflict','quarantined'))"
+                )
+                .scalar::<bool>()
+                .await?
+                .unwrap_or(true)
+            );
+        }
+        return Ok(Some(Receipt { conflict: false, body }));
     }
     let now = laravel::now();
     let hash = Sha256::digest(payload).to_vec();

@@ -95,6 +95,8 @@ def validate_delivery(binding: Binding, delivery: Delivery, receipt: object) -> 
         raise InvalidReceipt("Invalid checkpoint types")
     if any(receipt.get(k) != page[k] for k in ("sequence", "cursor_after", "completed")):
         raise InvalidReceipt("Checkpoint does not match local custody")
+    if receipt.get("compacted") is True:
+        return validate_compacted(receipt)
     batch = page["batch"]
     if batch is None:
         if receipt.get("batch") is not None:
@@ -139,6 +141,8 @@ def validate_receipt(binding: Binding, batch: Batch, receipt: object) -> bool:
         raise InvalidReceipt("Receipt does not identify this batch")
     if type(receipt.get("batch_id")) is not int or receipt["batch_id"] < 1:
         raise InvalidReceipt("Missing receipt identity")
+    if receipt.get("compacted") is True:
+        return validate_compacted(receipt)
     items = receipt.get("items")
     if not isinstance(items, list) or len(items) != batch.count:
         raise InvalidReceipt("Incomplete item receipts")
@@ -165,3 +169,12 @@ def validate_receipt(binding: Binding, batch: Batch, receipt: object) -> bool:
     if len(batch.payload) > MAX_BATCH_BYTES:
         raise InvalidReceipt("Invalid local batch")
     return review
+
+
+def validate_compacted(receipt):
+    if (
+        receipt.get("retention") != "five-minute-sample-mean-v1"
+        or type(receipt.get("review_required")) is not bool
+    ):
+        raise InvalidReceipt("Missing compacted custody disposition")
+    return receipt["review_required"]

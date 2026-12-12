@@ -23,6 +23,7 @@ pub mod plan_stages;
 pub mod plans;
 pub mod production;
 pub mod production_commands;
+mod reading_backfill;
 pub mod reading_compaction;
 pub mod reading_windows;
 pub mod recovery;

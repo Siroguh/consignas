@@ -47,7 +47,7 @@ normal como dentro de un popup de Bubble Card. Las tarjetas antiguas
 `custom:registros-*` deben sustituirse explícitamente por estos tipos y la entrada
 actual. El recurso antiguo deja de ser necesario cuando ya no se usa en ningún panel.
 
-El módulo `/consignas/consignas-cards.js?v=0.10.2` se registra automáticamente en
+El módulo `/consignas/consignas-cards.js?v=0.10.3` se registra automáticamente en
 los recursos Lovelace de almacenamiento. En modo YAML, añade esa URL como `module`.
 El JavaScript se sirve desde la propia integración y su versión se actualiza con HACS.
 

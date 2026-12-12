@@ -9,6 +9,9 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, source: Source)
     let status = db::query!(
         "SELECT jsonb_build_object(
             'reading_storage',(SELECT to_jsonb(p) FROM source_reading_storage p WHERE p.source_id={source.id}),
+            'retained_backfill',(SELECT jsonb_build_object('batches',count(*),'items',COALESCE(sum(item_count),0),
+                'last_received_at',max(received_at)) FROM ingestion_batches
+                WHERE source_id={source.id} AND receipt->>'window_backfill'='true'),
             'five_minute_sensors',COALESCE((SELECT jsonb_agg(row) FROM (
                 SELECT s.id AS sensor_id,count(w.id) AS window_count,min(w.starts_at) AS first_window,
                     max(w.starts_at) AS last_window,max(w.generated_at) AS last_received_summary

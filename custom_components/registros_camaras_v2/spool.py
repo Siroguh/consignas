@@ -434,6 +434,13 @@ class Spool:
             checkpoints = {
                 row[0]: json.loads(row[1]) for row in db.execute("SELECT * FROM recovery_state")
             }
+            deliveries = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT kind,state,count(*) AS count,error FROM outbox "
+                    "WHERE state IN ('pending','blocked','review') GROUP BY kind,state,error"
+                )
+            ]
             return {
                 "pending_reports": queued,
                 "pending_bytes": size,
@@ -448,6 +455,7 @@ class Spool:
                 "review_recovery_deliveries": recovery.get("review", 0),
                 "recovery_delivery_errors": delivery_errors,
                 "recovery_checkpoints": checkpoints,
+                "delivery_queues": deliveries,
             }
 
     def close(self):

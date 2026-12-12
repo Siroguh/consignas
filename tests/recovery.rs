@@ -44,6 +44,54 @@ fn page() -> Value {
 }
 
 #[laravel::test(app = configured)]
+async fn frozen_pages_resume_after_compaction_and_pruned_receipts_remain_replayable(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::reading_compaction;
+    setup().await?;
+    let mut first = page();
+    first["cursor_after"] = json!({"timestamp":1779099479.4690819_f64,"state_id":42});
+    app.post(PAGES).token(TOKEN).json(first.clone()).await.assert_ok();
+    reading_compaction::begin(SOURCE).await?;
+    while reading_compaction::aggregate_chunk(SOURCE, 10).await? {}
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
+    reading_compaction::prepare_pruning(SOURCE).await?;
+    while reading_compaction::prune_chunk(SOURCE, 10).await? {}
+    reading_compaction::finish_pruning(SOURCE).await?;
+    let replay = app.post(PAGES).token(TOKEN).json(first.clone()).await;
+    replay
+        .assert_ok()
+        .assert_json_path("compacted", true)
+        .assert_json_path("review_required", false);
+    assert_eq!(replay.json()["cursor_after"], first["cursor_after"]);
+    db::query!("SET CONSTRAINTS ALL DEFERRED").statement().await?;
+    let mut next = first.clone();
+    next["page_key"] = json!("page-1");
+    next["sequence"] = json!(1);
+    next["cursor_before"] = first["cursor_after"].clone();
+    next["cursor_after"] = json!({"state_id":43});
+    next["completed"] = json!(true);
+    next["batch"]["batch_key"] = json!("batch-1");
+    next["batch"]["items"][0]["event_key"] = json!("row-43");
+    let response = app.post(PAGES).token(TOKEN).json(next.clone()).await;
+    response
+        .assert_ok()
+        .assert_json_path("window_backfill", true)
+        .assert_json_path("batch.items.0.disposition", "new");
+    app.post(PAGES)
+        .token(TOKEN)
+        .json(next.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(response.json());
+    app.assert_database_has("sensor_reading_windows", json!({"sample_count":2,"value_sum":"10"}))
+        .await;
+    next["batch"]["items"][0]["state"] = json!("7");
+    app.post(PAGES).token(TOKEN).json(next).await.assert_status(409);
+    Ok(())
+}
+
+#[laravel::test(app = configured)]
 async fn pages_publish_custody_and_contiguous_checkpoints_atomically_and_retry_exactly(
     app: Application,
 ) -> laravel::Result<()> {
