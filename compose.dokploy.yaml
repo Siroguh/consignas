@@ -1,6 +1,6 @@
 services:
     app:
-        image: ghcr.io/siroguh/consignas:0.10.2
+        image: ghcr.io/siroguh/consignas@sha256:0e9a2641e895ed4bf589611cb4df41c22660f3739c5558c10d70f926184b331e
         restart: unless-stopped
         init: true
         environment:
