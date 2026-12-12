@@ -6,6 +6,11 @@ use laravel::testing::prelude::*;
 use serde_json::Value;
 
 async fn source() -> laravel::Result<i64> {
+    db::query!(
+        "INSERT INTO sources(installation_key,name) VALUES ('00000000-0000-0000-0000-000000000001','Legacy source')"
+    )
+    .insert()
+    .await?;
     enroll(&Enrollment {
         installation_key: "00000000-0000-0000-0000-000000000001".into(),
         name: "Home Assistant".into(),

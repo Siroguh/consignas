@@ -98,7 +98,7 @@ struct Mapping {
     revision_id: i64,
     sensor_id: i64,
     metric: String,
-    starts_at: Timestamp,
+    starts_at: Option<Timestamp>,
     ends_at: Option<Timestamp>,
     certainty: String,
 }
@@ -183,7 +183,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
     let mappings = db::query!("SELECT i.id,i.revision_id,r.sensor_id,s.metric,i.starts_at,i.ends_at,i.certainty
         FROM sensors s JOIN LATERAL (SELECT id,sensor_id FROM sensor_mapping_revisions WHERE sensor_id = s.id
             AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
-        JOIN sensor_mapping_intervals i ON i.revision_id = r.id WHERE i.chamber_id = {chamber} ORDER BY s.id,i.starts_at")
+        JOIN effective_sensor_locations i ON i.revision_id = r.id WHERE i.chamber_id = {chamber} ORDER BY s.id,i.starts_at")
         .select_as::<Mapping>().await?;
     let mut result = Context {
         policy_version: POLICY,
@@ -286,7 +286,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         let mut coverage = BTreeMap::new();
         for mapping in mappings
             .iter()
-            .filter(|m| m.starts_at < to && m.ends_at.is_none_or(|end| from < end))
+            .filter(|m| m.starts_at.is_none_or(|start| start < to) && m.ends_at.is_none_or(|end| from < end))
         {
             if let Entry::Vacant(entry) = coverage.entry(mapping.sensor_id) {
                 let samples = self::coverage(&sensors[&mapping.sensor_id], from, to).await?;
@@ -320,14 +320,18 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                 });
                 let selected: Vec<_> = mappings
                     .iter()
-                    .filter(|m| m.metric == metric && m.starts_at < to && m.ends_at.is_none_or(|end| from < end))
+                    .filter(|m| {
+                        m.metric == metric
+                            && m.starts_at.is_none_or(|start| start < to)
+                            && m.ends_at.is_none_or(|end| from < end)
+                    })
                     .collect();
                 let mut boundaries = BTreeSet::from([from, to]);
                 for mapping in &selected {
                     stream
                         .evidence_references
                         .extend(&coverage[&mapping.sensor_id].references);
-                    boundaries.insert(mapping.starts_at.max(from));
+                    boundaries.insert(mapping.starts_at.unwrap_or(from).max(from));
                     boundaries.insert(mapping.ends_at.unwrap_or(to).min(to));
                     for interval in &coverage[&mapping.sensor_id].intervals {
                         boundaries.insert(interval.from);
@@ -344,14 +348,18 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                     let mut measured = false;
                     for mapping in selected
                         .iter()
-                        .filter(|m| m.starts_at <= start && m.ends_at.is_none_or(|end| start < end))
+                        .filter(|m| m.starts_at.is_none_or(|at| at <= start) && m.ends_at.is_none_or(|end| start < end))
                     {
                         let source = &coverage[&mapping.sensor_id];
                         let index = source.intervals.partition_point(|i| i.to <= start);
                         let observation = source.intervals.get(index).or_abort(500)?.clone();
                         let reason = if mapping.certainty == "uncertain" {
                             Some("uncertain_mapping")
-                        } else if observation.observed_at.is_some_and(|at| at < mapping.starts_at) {
+                        } else if observation
+                            .observed_at
+                            .zip(mapping.starts_at)
+                            .is_some_and(|(at, start)| at < start)
+                        {
                             Some("reading_before_mapping")
                         } else {
                             observation.reason

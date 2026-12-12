@@ -82,7 +82,7 @@
 - Todos los sensores asignados son necesarios. La media temporal se calcula por sensor; nunca se promedian sensores distintos ni se usa uno conforme para ocultar otro fuera de rango o sin datos.
 - La evaluación usa el plan natural de cada lote. Una consigna manual no sustituye ese requisito.
 - Una división dentro de una estancia continua no reinicia el contador. Una nueva regla/etapa o una estancia discontinua inicia su propio cómputo. Las porciones simultáneas no multiplican el tiempo transcurrido.
-- Las estancias de cámaras diferentes se evalúan en sus contextos. Una lectura anterior a la instalación del sensor en una cámara no se arrastra a ella.
+- El sensor fijo pertenece a su cámara durante todo el histórico, independientemente de cuándo se registró. Se atribuyen al lote solo las ventanas de sus estancias conocidas. Si hay un traslado físico documentado del sensor se respetan los tramos de cada cámara.
 - El estado del hecho y la gestión humana son independientes. Recuperar las condiciones no cierra automáticamente el expediente humano.
 - Un recálculo puede retirar, dividir o unir hechos detectados. Conserva los cálculos anteriores y los enlaces entre resultados; no traslada automáticamente actuaciones ni responsables entre expedientes.
 - Los cálculos conservan las versiones exactas de planes, movimientos, fichas, observaciones y decisiones utilizadas. Un trabajo obsoleto no sustituye resultados más recientes.
@@ -91,26 +91,22 @@
 
 ### Almacenamiento resumido
 
-- El histórico y las nuevas mediciones se conservan en intervalos UTC de cinco minutos `[inicio, fin)`, por sensor: media aritmética de las muestras numéricas, mínimo, máximo y número de muestras; se distingue el número de muestras no utilizables. La frecuencia física de los sensores no cambia.
+- Las fuentes nuevas usan el almacenamiento resumido desde el alta. El histórico y las nuevas mediciones se conservan en intervalos UTC de cinco minutos `[inicio, fin)`, por sensor: media aritmética de las muestras numéricas, mínimo, máximo y número de muestras; se distingue el número de muestras no utilizables. La frecuencia física de los sensores no cambia.
 - Los resúmenes sustituyen el almacenamiento permanente de los reportes granulares: como máximo 288 intervalos por sensor y día UTC. Un intervalo vacío queda sin datos, nunca como cero ni como repetición del último valor. Los extremos temporales conservan el primer y último instante realmente observado.
 - La captura directa tiene prioridad por intervalo; Recorder completa intervalos sin captura directa. No se suman ambas vías ni se deducen equivalencias entre identidades por coincidencia de valor. Recorder solo aporta las filas que conserva y puede carecer de reportes repetidos sin cambio.
 - Las entregas contienen resúmenes completos, no incrementos. Un reintento no suma muestras; un resumen anterior no sustituye uno más reciente y una recuperación con menos muestras no reduce el resumen conservado.
-- Las evidencias originales referenciadas por cálculos anteriores, las correcciones y las decisiones de identidad se conservan como excepciones de auditoría. Sus referencias no se convierten en referencias ficticias a una media. Los resúmenes con correcciones revisadas no se sobrescriben con una recuperación automática.
-- La compactación es reanudable. Al activarla, la fuente pasa al protocolo resumido y deja de admitir entregas granulares. El índice de lecturas originales pasa a representar únicamente la evidencia de auditoría conservada.
+- Los cálculos ya emitidos conservan sus identificadores históricos, sin mantener los reportes individuales ni atribuir aquellos cálculos a medias que no utilizaron. Los resúmenes revisados no se sobrescriben con una recuperación automática.
+- La compactación es reanudable. Las entregas pendientes del protocolo anterior se transforman en ventanas dentro de la misma transacción. Se conservan huellas para detectar repeticiones y conflictos, recibos sin mediciones y cursores para reanudar la recuperación.
 - La evaluación usa las medias de intervalos completos. Un intervalo con muestras inválidas, contradictorias o una frontera que impida atribuir su media completa queda explícitamente sin cobertura utilizable. Se mantienen los umbrales de duración y la distinción entre ausencia y medición fuera de rango.
 
-### Evidencia granular anterior a la compactación
+### Conversión de fuentes antiguas
 
-- Antes de activar la compactación, conservar los reportes que produce Home Assistant, sin imponer otra frecuencia de muestreo. Dos reportes distintos con igual valor siguen siendo dos reportes.
+- Los reportes individuales de fuentes antiguas son entradas para la conversión. Dos reportes distintos con igual valor cuentan como dos muestras.
 - La identidad del reporte es independiente de su valor, instante y cámara. Se distingue la fuente, la continuidad de sus identificadores y la vía de captura.
-- Un reenvío con la misma identidad y contenido devuelve su recibo original. Un contenido contradictorio conserva sus variantes y conflicto; no sobrescribe el original.
-- Conservar el contenido recibido y los instantes observado y de recepción por separado. Una lectura tardía se atribuye según su instante observado y el mapa histórico del sensor.
-- La confirmación de custodia se entrega después de guardar originales, recibo y trabajo pendiente en una transacción. No significa que la evaluación haya terminado.
+- Un reenvío con la misma identidad y contenido no se suma de nuevo. Un contenido contradictorio se marca para revisión. Una lectura tardía se atribuye por su instante observado, no por el de recepción.
 - Captura y recuperación conservan pendientes durables y puntos de avance contiguos. No se avanza saltando páginas pendientes ni usando solo el mayor identificador o timestamp visto.
 - La captura directa y el histórico tienen recursos separados. Se recupera lo que Recorder conserve; no se sintetizan lecturas para ocultar huecos.
-- Una corrección de interpretación conserva autor, motivo y versión anterior. Las exclusiones y la calidad disputada son decisiones explícitas, no una política automática de desconfianza.
-- Excluir una variante no la borra ni prolonga la cobertura de otra lectura más allá de su caducidad. Otra revisión puede restaurarla.
+- La conversión aplica la última interpretación de cada variante, incluidas correcciones, exclusiones y calidad disputada. Antes de retirar los originales se comprueba la cobertura de los resúmenes.
 - La equivalencia entre identidades exige evidencia y elección explícita del representante. No se deduce por coincidencia de hora y valor, ni concede por sí sola calidad a una medición.
-- Revocar una equivalencia conserva la decisión anterior. Una variante nueva requiere revisar la decisión antes de seguir aplicándola a esa evidencia nueva.
-- Las correcciones invalidan los contextos anteriores y nuevos que afecten, conservando la evidencia que justifica cada resultado.
+- Las correcciones invalidan los contextos anteriores y nuevos que afecten. Se conservan los resultados históricos ya emitidos.
 - Las credenciales se guardan en la configuración, no en código, originales de medición ni paquetes.

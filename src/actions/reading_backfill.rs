@@ -1,34 +1,43 @@
 use laravel::db;
 use laravel::time::Timestamp;
-use serde_json::json;
+use serde_json::Value;
 
-#[derive(db::FromRow)]
-struct Sample {
-    sensor_id: i64,
-    identity_namespace: String,
-    raw_state: String,
-    raw_unit: Option<String>,
-    metric: String,
-    observed_at: Timestamp,
-}
-
-pub async fn apply(source: i64, batch: i64) -> laravel::Result<()> {
-    let rows = db::query!(
-        "SELECT r.sensor_id,r.identity_namespace,v.raw_state,v.raw_unit,s.metric,v.observed_at
-        FROM reading_variants v JOIN readings r ON r.id=v.reading_id JOIN sensors s ON s.id=r.sensor_id
-        WHERE v.first_batch_id={batch} AND v.observed_at IS NOT NULL
-        AND NOT EXISTS(SELECT 1 FROM reading_variants other WHERE other.reading_id=r.id AND other.id<>v.id)"
-    )
-    .select_as::<Sample>()
-    .await?;
-    let samples = rows.into_iter().map(|row| {
-        let unit = if row.metric == "temperature" { "°C" } else { "%" };
-        let value = (row.raw_unit.as_deref() == Some(unit))
-            .then(|| super::observation_numeric::parse(row.raw_state.trim()).ok()).flatten();
-        json!({"sensor_id":row.sensor_id,"lane":if row.identity_namespace == "ha-report-v1" {"live"} else {"history"},
-            "observed_at":row.observed_at,"value":value})
-    }).collect::<Vec<_>>();
-    let samples = serde_json::to_value(samples)?;
+pub async fn apply(epoch: i64, items: &Value) -> laravel::Result<bool> {
+    let invalid = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["observed_at"].is_null());
+    let samples = db::query!("WITH incoming AS (
+        SELECT DISTINCT ON (sensor_id,namespace,event_key,hash_hex) sensor_id,
+            backfill_key({epoch},namespace,event_key) AS event_hash,decode(hash_hex,'hex') AS payload_hash,
+            CASE WHEN namespace='ha-report-v1' THEN 'live' ELSE 'history' END AS lane,
+            observed_at,value,date_bin(interval '5 minutes',observed_at,timestamptz 'epoch') AS starts_at
+        FROM jsonb_to_recordset({items}::jsonb) i(sensor_id bigint,namespace text,event_key text,
+            hash_hex text,observed_at timestamptz,value text) WHERE observed_at IS NOT NULL
+    ), fresh AS (
+        INSERT INTO reading_backfill_keys(sensor_id,event_hash,payload_hash,starts_at)
+        SELECT sensor_id,event_hash,payload_hash,starts_at FROM incoming ON CONFLICT DO NOTHING RETURNING *
+    ) SELECT COALESCE(jsonb_agg(jsonb_build_object('sensor_id',sensor_id,'observed_at',i.observed_at,
+        'value',i.value,'lane',i.lane)),'[]'::jsonb) FROM fresh JOIN incoming i USING(sensor_id,event_hash,payload_hash)")
+        .scalar::<Value>().await?.unwrap();
+    let disputes = db::query!("WITH conflicts AS (
+        SELECT DISTINCT k.sensor_id,k.starts_at,i.namespace FROM jsonb_to_recordset({items}::jsonb)
+            i(sensor_id bigint,namespace text,event_key text)
+        JOIN reading_backfill_keys k ON k.sensor_id=i.sensor_id AND k.event_hash=backfill_key({epoch},i.namespace,i.event_key)
+        WHERE EXISTS(SELECT 1 FROM reading_backfill_keys other WHERE other.sensor_id=k.sensor_id
+            AND other.event_hash=k.event_hash AND other.payload_hash<>k.payload_hash)
+    ), affected AS (
+        SELECT DISTINCT c.sensor_id,c.starts_at FROM conflicts c
+        LEFT JOIN sensor_reading_windows w USING(sensor_id,starts_at)
+        WHERE w.id IS NULL OR (w.origin='legacy_compaction' AND NOT w.reviewed
+            AND (w.lane='history' OR c.namespace='ha-report-v1'))
+    ), reviewed AS (
+        INSERT INTO reading_window_reviews SELECT * FROM affected ON CONFLICT DO NOTHING
+    ), disputed AS (
+        UPDATE sensor_reading_windows w SET conflicted=true,reviewed=true,revision=revision+1
+        FROM affected a WHERE w.sensor_id=a.sensor_id AND w.starts_at=a.starts_at AND NOT w.conflicted
+    ) SELECT EXISTS(SELECT 1 FROM conflicts)").scalar::<bool>().await?.unwrap_or(true);
     let now = laravel::now();
     // Frozen deliveries extend the compacted prefix; complete summaries remain authoritative...
     let changed = db::query!("WITH samples AS (
@@ -55,33 +64,16 @@ pub async fn apply(source: i64, batch: i64) -> laravel::Result<()> {
     WHERE NOT sensor_reading_windows.reviewed AND NOT sensor_reading_windows.conflicted AND (
         (sensor_reading_windows.origin='legacy_compaction' AND sensor_reading_windows.lane=EXCLUDED.lane)
         OR (sensor_reading_windows.lane='history' AND EXCLUDED.lane='live'))").insert().await?;
-    let conflicts = db::query!(
-        "INSERT INTO reading_window_reviews(sensor_id,starts_at)
-        SELECT DISTINCT r.sensor_id,date_bin(interval '5 minutes',v.observed_at,timestamptz '1970-01-01 00:00:00+00')
-        FROM ingestion_batch_items i JOIN readings r ON r.id=i.reading_id JOIN reading_variants v ON v.reading_id=r.id
-        WHERE i.batch_id={batch} AND i.disposition='conflict' AND v.observed_at IS NOT NULL
-        ON CONFLICT DO NOTHING"
-    )
-    .insert()
-    .await?;
-    let disputed = db::query!("UPDATE sensor_reading_windows w SET conflicted=true,reviewed=true,revision=revision+1
-        WHERE NOT w.conflicted AND EXISTS(SELECT 1 FROM ingestion_batch_items i
-            JOIN readings r ON r.id=i.reading_id JOIN reading_variants v ON v.reading_id=r.id
-            WHERE i.batch_id={batch} AND i.disposition='conflict' AND r.source_id={source}
-            AND r.sensor_id=w.sensor_id AND date_bin(interval '5 minutes',v.observed_at,timestamptz '1970-01-01 00:00:00+00')=w.starts_at)")
-        .update().await?;
-    if changed.rows_affected() > 0 || conflicts.rows_affected() > 0 || disputed > 0 {
+    if changed.rows_affected() > 0 || disputes {
         db::query!("UPDATE deviation_generation SET generation=generation+1 WHERE id=1")
             .update()
             .await?;
     }
-    let review = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM ingestion_batch_items WHERE batch_id={batch}
-        AND disposition IN ('conflict','quarantined'))"
-    )
-    .scalar::<bool>()
-    .await?
-    .unwrap_or(true);
+    Ok(invalid || disputes)
+}
+
+pub async fn complete(batch: i64, review: bool) -> laravel::Result<()> {
+    let now = laravel::now();
     let state = if review { "blocked" } else { "completed" };
     let completed: Option<Timestamp> = (!review).then(|| now.clone().into());
     let error = review.then_some("backfill_items_require_review");

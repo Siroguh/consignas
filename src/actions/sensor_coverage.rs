@@ -321,12 +321,6 @@ async fn summarized(
         .filter(|i| i.state == "missing")
         .map(|i| i.duration_microseconds)
         .sum();
-    let unplaced_report_count=db::query!("SELECT count(*) FROM reading_variants v JOIN readings r ON r.id=v.reading_id
-        LEFT JOIN LATERAL(SELECT id,observed_at,excluded FROM observation_versions WHERE variant_id=v.id ORDER BY revision DESC LIMIT 1) o ON true
-        WHERE r.sensor_id={sensor.id} AND (CASE WHEN o.id IS NULL THEN v.observed_at ELSE o.observed_at END) IS NULL
-            AND NOT COALESCE(o.excluded,false)
-            AND NOT EXISTS(SELECT 1 FROM effective_report_identity_resolutions d WHERE d.duplicate_reading_id=r.id AND d.applicable)")
-        .scalar::<i64>().await?.unwrap_or(0);
     Ok(Coverage {
         sensor_id: sensor.id,
         metric: sensor.metric.clone(),
@@ -339,8 +333,8 @@ async fn summarized(
         calculated_at,
         covered_microseconds,
         missing_microseconds,
-        unplaced_report_count,
-        unplaced_report_scope: "retained_unplaced_evidence",
+        unplaced_report_count: 0,
+        unplaced_report_scope: "five_minute_windows_only",
         intervals,
         retained_evidence: vec![],
         identity_resolution_ids: vec![],

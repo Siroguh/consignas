@@ -214,9 +214,6 @@ async fn five_minute_compaction_preserves_prior_incidents_and_references_new_mea
     let old_incident = temperature_incident(&s).await?;
     let old_run_id = old_incident["deviation_run_id"].as_i64().unwrap();
     let old_run = detector::show(old_run_id).await?;
-    let before = db::query!("SELECT count(*) FROM reading_variants WHERE source_id={s.source}")
-        .scalar::<i64>()
-        .await?;
     db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
     reading_compaction::begin(s.source).await?;
     while reading_compaction::aggregate_chunk(s.source, 3).await? {}
@@ -228,7 +225,16 @@ async fn five_minute_compaction_preserves_prior_incidents_and_references_new_mea
         db::query!("SELECT count(*) FROM reading_variants WHERE source_id={s.source}")
             .scalar::<i64>()
             .await?,
-        before
+        Some(0)
+    );
+    assert!(
+        db::query!(
+            "SELECT EXISTS(SELECT 1 FROM deviation_run_references WHERE run_id={old_run_id}
+        AND compacted_evidence->>'variant_id' IS NOT NULL)"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap()
     );
     db::query!("SET CONSTRAINTS ALL DEFERRED").statement().await?;
     process().await?;
@@ -380,6 +386,20 @@ async fn identity_resolution_recalculates_exposure_and_revocation_keeps_all_prio
         "Contraste de las dos vías de captura."
     );
     assert_eq!(detector::show(old_run_id).await?, old_run);
+    assert_eq!(detector::show(run).await?, resolved_run);
+    use app::actions::reading_compaction;
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
+    reading_compaction::begin(s.source).await?;
+    while reading_compaction::aggregate_chunk(s.source, 100).await? {}
+    reading_compaction::prepare_pruning(s.source).await?;
+    while reading_compaction::prune_chunk(s.source, 3).await? {}
+    reading_compaction::finish_pruning(s.source).await?;
+    app.assert_database_count("readings", 0).await;
+    app.assert_database_has(
+        "deviation_run_references",
+        json!({"run_id":run,"compacted_evidence":{"identity_resolution_id":resolution}}),
+    )
+    .await;
     assert_eq!(detector::show(run).await?, resolved_run);
     Ok(())
 }
@@ -1056,11 +1076,13 @@ async fn all_mapped_sensors_are_required_and_a_good_sensor_does_not_hide_a_missi
 }
 
 #[laravel::test]
-async fn a_sensor_cannot_carry_a_reading_from_its_previous_chamber_into_the_new_one(
+async fn fixed_sensor_windows_cover_the_stay_before_the_mapping_was_registered(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app, Some("0.25")).await?;
-    readings(&s, Some("6")).await?;
+    readings(&s, Some("12")).await?;
+    app::actions::reading_compaction::begin(s.source).await?;
+    while app::actions::reading_compaction::aggregate_chunk(s.source, 100).await? {}
     sensor_mappings::publish(
         s.temperature,
         s.actor,
@@ -1086,10 +1108,11 @@ async fn a_sensor_cannot_carry_a_reading_from_its_previous_chamber_into_the_new_
     let intervals = run["content"]["context"]["streams"][scope]["intervals"]
         .as_array()
         .unwrap();
-    let last = intervals.last().unwrap();
-    assert_eq!(last["samples"][0]["missing_reason"], "reading_before_mapping");
-    assert!(last["samples"][0]["numeric_value"].is_null());
-    assert_eq!(last["samples"][0]["observation"]["numeric_value"], "6");
+    assert_eq!(intervals[0]["state"], "measured_outside");
+    let sample = &intervals[0]["samples"][0];
+    assert!(sample["missing_reason"].is_null());
+    assert_eq!(sample["sensor_id"], s.temperature);
+    assert_eq!(sample["observation"]["summary"]["sample_count"], 1);
     Ok(())
 }
 

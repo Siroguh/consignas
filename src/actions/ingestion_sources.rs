@@ -37,7 +37,7 @@ pub async fn enroll(input: &Enrollment) -> laravel::Result<i64> {
     }
 
     db::transaction(async |_| {
-        db::query!(
+        let inserted = db::query!(
             "INSERT INTO sources (installation_key, name) VALUES ({input.installation_key}::uuid, {input.name})
              ON CONFLICT (installation_key) DO NOTHING"
         )
@@ -50,6 +50,15 @@ pub async fn enroll(input: &Enrollment) -> laravel::Result<i64> {
         .scalar::<i64>()
         .await?
         .or_abort(409)?;
+        if inserted.rows_affected() > 0 {
+            let now = laravel::now();
+            db::query!(
+                "INSERT INTO source_reading_storage(source_id,mode,through_id,started_at,completed_at)
+                VALUES ({source},'five_minute',0,{now},{now})"
+            )
+            .insert()
+            .await?;
+        }
         let contract = json!({
             "protocol_version": "1", "namespace": "ha-report-v1",
             "identity": "capture_uuid_persisted_before_delivery", "payload": "json-bytes-v1",

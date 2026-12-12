@@ -30,6 +30,12 @@ pub async fn index(
     {
         return Err(laravel::abort(400));
     }
+    let storage_mode = crate::actions::reading_windows::mode(sensor.source_id).await?;
+    if storage_mode.is_some() {
+        return Ok(Json(json!({"data":[],"next_after":null,"time_basis":"received_at",
+            "storage_mode":storage_mode,"raw_scope":"none",
+            "summaries_url":format!("/api/sensors/{}/reading-windows",sensor.id)})));
+    }
     let take = i64::from(filters.limit) + 1;
     let mut data = db::query!(
         "SELECT jsonb_build_object('reading_id', r.id, 'variant_id', v.id, 'sensor_id', r.sensor_id,
@@ -64,10 +70,9 @@ pub async fn index(
     let next_after = more
         .then(|| data.last().and_then(|row| row["variant_id"].as_i64()))
         .flatten();
-    let storage_mode = crate::actions::reading_windows::mode(sensor.source_id).await?;
     Ok(Json(
         json!({"data": data, "next_after": next_after, "time_basis": "received_at",
-            "storage_mode":storage_mode,"raw_scope":if storage_mode.is_some(){"retained_audit_evidence"}else{"all_reports"},
+            "storage_mode":storage_mode,"raw_scope":"all_reports",
             "summaries_url":format!("/api/sensors/{}/reading-windows",sensor.id)}),
     ))
 }

@@ -70,12 +70,14 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
         if mode.as_deref() == Some("compacting") {
             return Err(laravel::abort(503));
         }
+        let compact = mode.as_deref() == Some("five_minute");
+        let stored_payload = if compact { b"{}".as_slice() } else { payload };
 
         let inserted = db::query!(
             "INSERT INTO ingestion_batches
                 (source_id, batch_key, protocol_version, lane, received_at, payload, payload_sha256, item_count)
              VALUES ({source}, {batch.batch_key}, {batch.protocol_version}, {batch.lane},
-                     {received_at}, {payload}, {hash}, {count})
+                     {received_at}, {stored_payload}, {hash}, {count})
              ON CONFLICT (source_id, batch_key) DO NOTHING RETURNING id"
         )
         .scalar::<i64>()
@@ -91,7 +93,7 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
             .or_abort(500)?;
             if stored.payload == payload || (stored.receipt["compacted"] == true && stored.payload_sha256 == hash) {
                 let mut body = stored.receipt;
-                if body["compacted"] == true {
+                if body["compacted"] == true && !body["review_required"].is_boolean() {
                     body["review_required"] = json!(
                         db::query!(
                             "SELECT EXISTS(SELECT 1 FROM ingestion_batch_items
@@ -107,7 +109,7 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
             db::query!(
                 "INSERT INTO ingestion_conflicts
                     (batch_id, incoming_payload, incoming_sha256, received_at, reason)
-                 VALUES ({stored.id}, {payload}, {hash}, {received_at}, 'batch_key_reused')
+                 VALUES ({stored.id}, {stored_payload}, {hash}, {received_at}, 'batch_key_reused')
                  ON CONFLICT (batch_id, incoming_sha256) DO NOTHING"
             )
             .insert()
@@ -124,22 +126,28 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
                 .await?
                 .or_abort(422)?;
 
-        let items = receive_items(source, epoch, batch_id, &batch.items, received_at).await?;
+        let prepared = prepare_items(source, &batch.items, compact).await?;
         let mut body = json!({
             "protocol_version": "1", "source_id": source, "epoch_key": batch.epoch_key,
             "batch_key": batch.batch_key, "batch_id": batch_id, "lane": batch.lane,
             "payload_sha256": hex::encode(hash), "custody": true,
-            "item_count": count, "items": items,
+            "item_count": count,
         });
-        if mode.as_deref() == Some("five_minute") {
+        if compact {
+            let review = super::reading_backfill::apply(epoch, &prepared).await?;
             body["window_backfill"] = json!(true);
+            body["compacted"] = json!(true);
+            body["retention"] = json!(super::reading_windows::POLICY);
+            body["review_required"] = json!(review);
+        } else {
+            body["items"] = json!(receive_items(source, epoch, batch_id, &prepared, received_at).await?);
         }
         db::query!("UPDATE ingestion_batches SET receipt = {body}, sealed_at = {received_at} WHERE id = {batch_id}")
             .update()
             .await?;
 
-        if mode.as_deref() == Some("five_minute") {
-            super::reading_backfill::apply(source, batch_id).await?;
+        if compact {
+            super::reading_backfill::complete(batch_id, body["review_required"] == true).await?;
         }
 
         Ok(Receipt { conflict: false, body })
@@ -151,6 +159,7 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
 struct Sensor {
     id: i64,
     entity_key: String,
+    metric: String,
 }
 
 #[derive(Serialize, db::FromRow)]
@@ -165,23 +174,20 @@ struct ItemReceipt {
     error: Option<String>,
 }
 
-async fn receive_items(
-    source: i64,
-    epoch: i64,
-    batch: i64,
-    items: &[Box<RawValue>],
-    received_at: Timestamp,
-) -> laravel::Result<Vec<ItemReceipt>> {
-    let sensors = db::query!("SELECT id, entity_key FROM sensors WHERE source_id = {source}")
+async fn prepare_items(source: i64, items: &[Box<RawValue>], compact: bool) -> laravel::Result<Value> {
+    let sensors = db::query!("SELECT id, entity_key, metric FROM sensors WHERE source_id = {source}")
         .select_as::<Sensor>()
         .await?
         .into_iter()
-        .map(|sensor| (sensor.entity_key, sensor.id))
+        .map(|sensor| (sensor.entity_key, (sensor.id, sensor.metric)))
         .collect::<std::collections::HashMap<_, _>>();
     let mut prepared = Vec::with_capacity(items.len());
     for (ordinal, raw) in items.iter().enumerate() {
         let payload = raw.get().as_bytes();
-        let mut item = json!({"ordinal": ordinal, "payload_hex": hex::encode(payload)});
+        let mut item = json!({"ordinal": ordinal});
+        if !compact {
+            item["payload_hex"] = json!(hex::encode(payload));
+        }
         let report = serde_json::from_str::<Report>(raw.get()).ok().filter(|report| {
             valid_key(&report.entity_key)
                 && valid_key(&report.namespace)
@@ -194,13 +200,20 @@ async fn receive_items(
             None => item["error_code"] = json!("invalid_report"),
             Some(report) => match sensors.get(&report.entity_key) {
                 None => item["error_code"] = json!("unknown_sensor"),
-                Some(sensor) => {
+                Some((sensor, metric)) => {
                     item["sensor_id"] = json!(sensor);
                     item["namespace"] = json!(report.namespace);
                     item["event_key"] = json!(report.event_key);
-                    item["state"] = json!(report.state);
-                    item["unit"] = json!(report.unit);
-                    item["timestamp"] = json!(report.timestamp);
+                    if compact {
+                        let unit = if metric == "temperature" { "°C" } else { "%" };
+                        if report.unit.as_deref() == Some(unit) {
+                            item["value"] = json!(super::observation_numeric::parse(report.state.trim()).ok());
+                        }
+                    } else {
+                        item["state"] = json!(report.state);
+                        item["unit"] = json!(report.unit);
+                        item["timestamp"] = json!(report.timestamp);
+                    }
                     item["observed_at"] = json!(report.timestamp.parse::<Timestamp>().ok());
                     item["hash_hex"] = json!(hex::encode(Sha256::digest(payload)));
                 }
@@ -208,7 +221,16 @@ async fn receive_items(
         }
         prepared.push(item);
     }
+    Ok(Value::Array(prepared))
+}
 
+async fn receive_items(
+    source: i64,
+    epoch: i64,
+    batch: i64,
+    prepared: &Value,
+    received_at: Timestamp,
+) -> laravel::Result<Vec<ItemReceipt>> {
     db::query!(
         "INSERT INTO readings
             (source_id, source_epoch_id, sensor_id, identity_namespace, source_event_key, first_batch_id)

@@ -77,7 +77,19 @@ async fn frozen_pages_resume_after_compaction_and_pruned_receipts_remain_replaya
     response
         .assert_ok()
         .assert_json_path("window_backfill", true)
-        .assert_json_path("batch.items.0.disposition", "new");
+        .assert_json_path("compacted", true)
+        .assert_json_path("review_required", false);
+    app.assert_database_count("readings", 0).await;
+    app.assert_database_count("reading_variants", 0).await;
+    app.assert_database_count("ingestion_batch_items", 0).await;
+    assert_eq!(
+        db::query!(
+            "SELECT count(*) FROM recovery_receipts WHERE convert_from(payload,'UTF8')::jsonb->'batch' IS NOT NULL"
+        )
+        .scalar::<i64>()
+        .await?,
+        Some(0)
+    );
     app.post(PAGES)
         .token(TOKEN)
         .json(next.clone())
@@ -88,6 +100,12 @@ async fn frozen_pages_resume_after_compaction_and_pruned_receipts_remain_replaya
         .await;
     next["batch"]["items"][0]["state"] = json!("7");
     app.post(PAGES).token(TOKEN).json(next).await.assert_status(409);
+    assert_eq!(
+        db::query!("SELECT payload FROM recovery_conflicts")
+            .scalar::<Vec<u8>>()
+            .await?,
+        Some(b"{}".to_vec())
+    );
     Ok(())
 }
 

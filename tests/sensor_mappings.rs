@@ -224,7 +224,8 @@ async fn a_late_reading_uses_observed_time_and_a_pinned_mapping_revision(app: Ap
     assert_eq!(sensor_mappings::locate(boundary, old).await?.chamber_id, Some(first));
     assert_eq!(sensor_mappings::locate(boundary, corrected).await?.position, Some(3));
     assert!(sensor_mappings::locate(unknown, corrected).await?.chamber_id.is_none());
-    assert!(sensor_mappings::locate(earlier, old).await?.chamber_id.is_none());
+    assert_eq!(sensor_mappings::locate(earlier, old).await?.chamber_id, Some(first));
+    assert!(sensor_mappings::locate(earlier, corrected).await?.chamber_id.is_none());
     let empty = Revision {
         command_id: str::uuid(),
         expected_revision: 2,

@@ -125,8 +125,8 @@ pub async fn locate(observation: i64, revision: i64) -> laravel::Result<Location
         "SELECT m.id AS revision_id, i.id AS interval_id, i.chamber_id, i.position, i.certainty, i.evidence_note
          FROM observation_versions o JOIN readings r ON r.id = o.reading_id
          JOIN sensor_mapping_revisions m ON m.sensor_id = r.sensor_id AND m.id = {revision} AND m.sealed_at IS NOT NULL
-         LEFT JOIN sensor_mapping_intervals i ON i.revision_id = m.id
-            AND o.observed_at >= i.starts_at AND (i.ends_at IS NULL OR o.observed_at < i.ends_at)
+         LEFT JOIN effective_sensor_locations i ON i.revision_id = m.id AND o.observed_at IS NOT NULL
+            AND (i.starts_at IS NULL OR o.observed_at >= i.starts_at) AND (i.ends_at IS NULL OR o.observed_at < i.ends_at)
          WHERE o.id = {observation}"
     )
     .select_one_as()

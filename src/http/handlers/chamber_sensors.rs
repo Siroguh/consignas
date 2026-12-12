@@ -33,8 +33,8 @@ pub async fn index(
          FROM sensors s JOIN LATERAL (
             SELECT id, revision FROM sensor_mapping_revisions WHERE sensor_id = s.id AND sealed_at IS NOT NULL
             ORDER BY revision DESC LIMIT 1
-         ) m ON true JOIN sensor_mapping_intervals i ON i.revision_id = m.id
-         WHERE i.chamber_id = {chamber.id} AND i.starts_at <= {filters.at}
+         ) m ON true JOIN effective_sensor_locations i ON i.revision_id = m.id
+         WHERE i.chamber_id = {chamber.id} AND (i.starts_at IS NULL OR i.starts_at <= {filters.at})
             AND (i.ends_at IS NULL OR i.ends_at > {filters.at})
             AND ({filters.include_archived} OR s.archived_at IS NULL)
             AND ({filters.after}::bigint IS NULL OR s.id > {filters.after})

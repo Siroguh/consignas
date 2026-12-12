@@ -158,7 +158,8 @@ async fn a_chambers_sensor_api_preserves_all_positions_and_requires_a_valid_inst
         .token(&c.token)
         .await
         .assert_ok()
-        .assert_json_count_at("data", 0);
+        .assert_json_count_at("data", 4)
+        .assert_json_path("data.0.starts_at", Value::Null);
     app.get(&path).token(&c.token).await.assert_status(400);
     app.get(format!("{path}?at=invalid"))
         .token(&c.token)

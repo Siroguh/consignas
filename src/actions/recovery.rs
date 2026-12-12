@@ -68,7 +68,8 @@ pub async fn page(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
         let epoch = lock(source,&page.epoch_key).await?;
         let mode = super::reading_windows::mode(source).await?;
         if mode.as_deref() == Some("compacting") { return Err(laravel::abort(503)); }
-        if let Some(mut receipt) = replay(epoch,"history_page",&page.page_key,payload).await? {
+        let compact = mode.as_deref() == Some("five_minute");
+        if let Some(mut receipt) = replay(epoch,"history_page",&page.page_key,payload,compact).await? {
             // Older receipts may have rounded a Recorder cursor; the exact original remains authoritative...
             if !receipt.conflict { receipt.body["cursor_after"] = page.cursor_after.clone(); }
             return Ok(receipt);
@@ -122,7 +123,13 @@ pub async fn page(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
             "delivery_key":page.page_key,"custody":true,"payload_sha256":hex::encode(Sha256::digest(payload)),
             "import_id":import,"page_id":id,"sequence":page.sequence,"cursor_after":page.cursor_after,
             "completed":page.completed,"batch":batch_receipt});
-        if mode.as_deref() == Some("five_minute") { receipt["window_backfill"] = json!(true); }
+        if compact {
+            receipt["window_backfill"] = json!(true);
+            receipt["compacted"] = json!(true);
+            receipt["retention"] = json!(super::reading_windows::POLICY);
+            receipt["review_required"] = json!(receipt["batch"]["review_required"] == true);
+            receipt.as_object_mut().unwrap().remove("batch");
+        }
         save(source,epoch,"history_page",&page.page_key,payload,&receipt,Some(id),None).await?;
         Ok(Receipt { conflict:false,body:receipt })
     }).await
@@ -149,7 +156,7 @@ pub async fn event(source: i64, payload: &[u8]) -> laravel::Result<Receipt> {
     }
     db::transaction_with_attempts(3, async |_| {
         let epoch = lock(source,&event.epoch_key).await?;
-        if let Some(receipt) = replay(epoch,"capture_event",&event.event_key,payload).await? { return Ok(receipt); }
+        if let Some(receipt) = replay(epoch,"capture_event",&event.event_key,payload,false).await? { return Ok(receipt); }
         let sensor = match &event.entity_key { Some(entity) => Some(sensor(source,entity).await?), None => None };
         let now = laravel::now();
         let id = db::query!("INSERT INTO capture_events(source_id,source_epoch_id,sensor_id,event_key,kind,reported_at,received_at,details)
@@ -191,23 +198,33 @@ async fn sensor(source: i64, entity: &str) -> laravel::Result<i64> {
         .or_abort(422)
 }
 
-async fn replay(epoch: i64, kind: &str, key: &str, payload: &[u8]) -> laravel::Result<Option<Receipt>> {
+async fn replay(
+    epoch: i64,
+    kind: &str,
+    key: &str,
+    payload: &[u8],
+    summaries_only: bool,
+) -> laravel::Result<Option<Receipt>> {
     let stored = db::query!("SELECT id,payload,payload_sha256,receipt FROM recovery_receipts WHERE source_epoch_id = {epoch} AND kind = {kind} AND delivery_key = {key}")
         .select_one_as::<Stored>().await?;
     let Some(stored) = stored else {
         return Ok(None);
     };
-    if stored.payload == payload
-        || (stored.receipt["compacted"] == true && stored.payload_sha256 == Sha256::digest(payload).to_vec())
-    {
+    let compact = stored.receipt["compacted"] == true;
+    let matches = if compact {
+        stored.payload_sha256 == Sha256::digest(payload).to_vec()
+    } else {
+        stored.payload == payload
+    };
+    if matches {
         let mut body = stored.receipt;
-        if body["compacted"] == true {
+        if compact && !body["review_required"].is_boolean() {
             body["review_required"] = json!(
                 db::query!(
                     "SELECT EXISTS(SELECT 1 FROM history_page_batches p
-                JOIN ingestion_batch_items i ON i.batch_id=p.batch_id
+                JOIN ingestion_batches b ON b.id=p.batch_id
                 WHERE p.page_id=(SELECT page_id FROM recovery_receipts WHERE id={stored.id})
-                AND i.disposition IN ('conflict','quarantined'))"
+                AND b.receipt->>'review_required'='true')"
                 )
                 .scalar::<bool>()
                 .await?
@@ -218,7 +235,12 @@ async fn replay(epoch: i64, kind: &str, key: &str, payload: &[u8]) -> laravel::R
     }
     let now = laravel::now();
     let hash = Sha256::digest(payload).to_vec();
-    db::query!("INSERT INTO recovery_conflicts(receipt_id,payload,payload_sha256,received_at) VALUES ({stored.id},{payload},{hash},{now})
+    let stored_payload = if summaries_only || compact {
+        b"{}".as_slice()
+    } else {
+        payload
+    };
+    db::query!("INSERT INTO recovery_conflicts(receipt_id,payload,payload_sha256,received_at) VALUES ({stored.id},{stored_payload},{hash},{now})
         ON CONFLICT(receipt_id,payload_sha256) DO NOTHING").insert().await?;
     Ok(Some(Receipt {
         conflict: true,
@@ -239,7 +261,13 @@ async fn save(
 ) -> laravel::Result<()> {
     let now = laravel::now();
     let hash = Sha256::digest(payload).to_vec();
+    let cursor = serde_json::to_vec(&json!({"cursor_after":receipt["cursor_after"]}))?;
+    let stored_payload = if receipt["compacted"] == true {
+        cursor.as_slice()
+    } else {
+        payload
+    };
     db::query!("INSERT INTO recovery_receipts(source_id,source_epoch_id,kind,delivery_key,payload,payload_sha256,receipt,page_id,capture_event_id,received_at)
-        VALUES ({source},{epoch},{kind},{key},{payload},{hash},{receipt},{page},{event},{now})").insert().await?;
+        VALUES ({source},{epoch},{kind},{key},{stored_payload},{hash},{receipt},{page},{event},{now})").insert().await?;
     Ok(())
 }

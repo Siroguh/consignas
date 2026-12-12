@@ -16,8 +16,14 @@ struct Setup {
 async fn setup(app: &Application) -> laravel::Result<Setup> {
     app.travel_to("2026-12-08T12:00:00Z".parse::<Timestamp>()?);
     app.freeze_time();
+    let installation_key = str::uuid().to_string();
+    db::query!(
+        "INSERT INTO sources(installation_key,name) VALUES ({installation_key}::uuid,'Legacy decimal evidence')"
+    )
+    .insert()
+    .await?;
     let source = ingestion_sources::enroll(&ingestion_sources::Enrollment {
-        installation_key: str::uuid().to_string(),
+        installation_key,
         name: "Decimal evidence".into(),
         epoch_key: "capture-v1".into(),
         sensors: vec![ingestion_sources::Sensor {

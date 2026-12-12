@@ -323,6 +323,73 @@ async fn historical_conversion_resumes_across_chunks_then_removes_raw_copies(app
 }
 
 #[laravel::test(app=configured)]
+async fn pruning_stops_before_removing_evidence_if_the_summary_is_incomplete(app: Application) -> laravel::Result<()> {
+    setup(&app).await?;
+    legacy(vec![
+        raw("one", "3", "2026-12-10T10:00:00Z"),
+        raw("two", "3", "2026-12-10T10:02:00Z"),
+    ])
+    .await?;
+    activate().await?;
+    db::query!("UPDATE sensor_reading_windows SET sample_count=1,numeric_count=1,value_sum=3")
+        .update()
+        .await?;
+    let error = reading_compaction::prepare_pruning(SOURCE).await.unwrap_err();
+    assert_eq!(error.status().as_u16(), 409);
+    assert!(reading_compaction::prune_chunk(SOURCE, 10).await.is_err());
+    app.assert_database_count("reading_variants", 2).await;
+    Ok(())
+}
+
+#[laravel::test(app=configured)]
+async fn pruning_keeps_the_review_flag_after_removing_quarantined_reports(app: Application) -> laravel::Result<()> {
+    setup(&app).await?;
+    let payload = serde_json::to_vec(
+        &json!({"protocol_version":"1","batch_key":"partial","epoch_key":"epoch",
+        "lane":"history","items":[raw("one","1","2026-12-10T10:01:00Z"),{"malformed":true}]}),
+    )?;
+    ingestion::receive(SOURCE, &payload).await?;
+    activate().await?;
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").statement().await?;
+    db::query!("SET CONSTRAINTS ALL DEFERRED").statement().await?;
+    reading_compaction::prepare_pruning(SOURCE).await?;
+    while reading_compaction::prune_chunk(SOURCE, 10).await? {}
+    reading_compaction::finish_pruning(SOURCE).await?;
+    let replay = ingestion::receive(SOURCE, &payload).await?;
+    assert_eq!(replay.body["review_required"], true);
+    app.assert_database_count("ingestion_batch_items", 0).await;
+    app.assert_database_has("ingestion_work", json!({"state":"blocked"}))
+        .await;
+    Ok(())
+}
+
+#[laravel::test(app=configured)]
+async fn invalid_backlog_items_require_review_without_saving_payloads_or_inventing_values(
+    app: Application,
+) -> laravel::Result<()> {
+    setup(&app).await?;
+    activate().await?;
+    let payload = serde_json::to_vec(
+        &json!({"protocol_version":"1","batch_key":"partial","epoch_key":"epoch",
+        "lane":"history","items":[raw("one","unknown","2026-12-10T10:01:00Z"),raw("bad","4","unknown"),json!({"malformed":true})]}),
+    )?;
+    let receipt = ingestion::receive(SOURCE, &payload).await?;
+    assert_eq!(receipt.body["review_required"], true);
+    assert_eq!(ingestion::receive(SOURCE, &payload).await?.body, receipt.body);
+    app.assert_database_count("ingestion_batch_items", 0).await;
+    app.assert_database_count("reading_variants", 0).await;
+    app.assert_database_has("sensor_reading_windows", json!({"sample_count":1,"numeric_count":0}))
+        .await;
+    assert_eq!(
+        db::query!("SELECT payload FROM ingestion_batches")
+            .scalar::<Vec<u8>>()
+            .await?,
+        Some(b"{}".to_vec())
+    );
+    Ok(())
+}
+
+#[laravel::test(app=configured)]
 async fn frozen_backlog_extends_compacted_prefix_once_and_survives_pruning(app: Application) -> laravel::Result<()> {
     setup(&app).await?;
     let original = serde_json::to_vec(
@@ -345,7 +412,11 @@ async fn frozen_backlog_extends_compacted_prefix_once_and_survives_pruning(app: 
     let first = ingestion::receive(SOURCE, &pending).await?;
     assert_eq!(first.body["window_backfill"], true);
     assert_eq!(ingestion::receive(SOURCE, &pending).await?.body, first.body);
-    legacy(vec![raw("two", "3", "2026-12-10T10:02:00Z")]).await?;
+    legacy(vec![
+        raw("one", "1", "2026-12-10T10:00:00Z"),
+        raw("two", "3", "2026-12-10T10:02:00Z"),
+    ])
+    .await?;
     app.assert_database_has("sensor_reading_windows", json!({"sample_count":3,"value_sum":"12"}))
         .await;
     app.assert_database_has(
@@ -357,10 +428,18 @@ async fn frozen_backlog_extends_compacted_prefix_once_and_survives_pruning(app: 
     reading_compaction::prepare_pruning(SOURCE).await?;
     while reading_compaction::prune_chunk(SOURCE, 10).await? {}
     reading_compaction::finish_pruning(SOURCE).await?;
-    app.assert_database_count("reading_variants", 2).await;
+    app.assert_database_count("readings", 0).await;
+    app.assert_database_count("reading_variants", 0).await;
+    app.assert_database_count("ingestion_batch_items", 0).await;
     assert_eq!(ingestion::receive(SOURCE, &pending).await?.body, first.body);
     let changed = String::from_utf8(original)?.replace("\"state\":\"1\"", "\"state\":\"9\"");
     assert!(ingestion::receive(SOURCE, changed.as_bytes()).await?.conflict);
+    assert_eq!(
+        db::query!("SELECT incoming_payload FROM ingestion_conflicts")
+            .scalar::<Vec<u8>>()
+            .await?,
+        Some(b"{}".to_vec())
+    );
     Ok(())
 }
 
@@ -379,14 +458,15 @@ async fn late_history_preserves_complete_summaries_and_live_has_priority(app: Ap
         json!({"sample_count":3,"value_sum":"12","origin":"summary_5m_v1"}),
     )
     .await;
-    app.assert_database_count("reading_variants", 1).await;
+    app.assert_database_count("reading_variants", 0).await;
     let mut live = raw("late-live", "7", "2026-12-10T10:02:00Z");
     live["namespace"] = json!("ha-report-v1");
     legacy(vec![live.clone()]).await?;
     legacy(vec![raw("another-history", "8", "2026-12-10T10:03:00Z")]).await?;
+    legacy(vec![raw("another-history", "9", "2026-12-10T10:03:00Z")]).await?;
     app.assert_database_has(
         "sensor_reading_windows",
-        json!({"sample_count":1,"value_sum":"7","lane":"live"}),
+        json!({"sample_count":1,"value_sum":"7","lane":"live","conflicted":false}),
     )
     .await;
     live["state"] = json!("9");
@@ -402,7 +482,7 @@ async fn late_history_preserves_complete_summaries_and_live_has_priority(app: Ap
 }
 
 #[laravel::test(app=configured)]
-async fn corrected_observations_survive_as_audit_evidence_and_feed_the_summary(
+async fn corrected_observations_feed_a_protected_summary_without_retaining_originals(
     app: Application,
 ) -> laravel::Result<()> {
     let (_, actor, _) = setup(&app).await?;
@@ -444,14 +524,18 @@ async fn corrected_observations_survive_as_audit_evidence_and_feed_the_summary(
     reading_compaction::prepare_pruning(SOURCE).await?;
     while reading_compaction::prune_chunk(SOURCE, 10).await? {}
     reading_compaction::finish_pruning(SOURCE).await?;
-    app.assert_database_count("reading_variants", 1).await;
-    app.assert_database_count("observation_versions", 2).await;
+    app.assert_database_count("reading_variants", 0).await;
+    app.assert_database_count("observation_versions", 0).await;
     let mean = db::query!("SELECT mean::text FROM sensor_reading_window_values")
         .scalar::<String>()
         .await?
         .unwrap();
     assert_eq!(mean.parse::<laravel::numeric::Decimal>()?, 4.into());
-    observation_versions::publish(variant, actor, &correction).await?;
+    assert!(
+        observation_versions::publish(variant, actor, &correction)
+            .await
+            .is_err()
+    );
     app.travel(1.minutes());
     let mut automatic = delivery(vec![window()]);
     automatic["generated_at"] = json!("2026-12-10T12:01:00Z");
