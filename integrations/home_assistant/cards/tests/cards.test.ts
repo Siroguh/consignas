@@ -87,6 +87,13 @@ const paths: Record<string, Data> = {
             id: 2,
             title: 'Desviación',
             description: 'Revisar temperatura',
+            origin: 'automatic',
+            deviation: {
+                starts_at: '2026-10-30T00:00:00Z',
+                threshold_at: '2026-10-30T08:00:00Z',
+                ends_at: '2026-10-30T09:00:00Z',
+                active: true,
+            },
             status: 'open',
             revision: 3,
             fact_status: 'active',
@@ -99,7 +106,7 @@ afterEach(() => {
     sessionStorage.clear();
 });
 
-async function mount(name: string, respond: (n: number) => Data = () => ({})) {
+async function mount(name: string, respond: (n: number) => Data = () => ({}), reads: Record<string, Data> = {}) {
     const writes: Data[] = [];
     const card = document.createElement(`consignas-${name}-card`) as HTMLElement & {
         hass: Hass;
@@ -112,7 +119,12 @@ async function mount(name: string, respond: (n: number) => Data = () => ({})) {
             const request = message.service_data as Data;
             assert.equal(message.service, 'request');
             assert.equal(request.config_entry_id, 'connection');
-            const result = request.method === 'GET' ? paths[String(request.path)] : respond(writes.push(request));
+            const path = String(request.path);
+            const page = (request.query as Data | undefined)?.page;
+            const result =
+                request.method === 'GET'
+                    ? (reads[`${path}?page=${page}`] ?? reads[path] ?? paths[path])
+                    : respond(writes.push(request));
             assert.ok(result, String(request.path));
             return { response: { ok: true, status: 200, result } } as T;
         },
@@ -173,6 +185,20 @@ test('Una división opera sobre la porción vigente', async () => {
     assert.equal(writes[0].path, '/lot-portions/14/movements');
     assert.equal((writes[0].data as Data).quantity, '10');
 });
+test('Tras recargar la tarjeta, el traslado pendiente solo se reenvía a petición del usuario', async () => {
+    const first = await mount('movement', () => {
+        throw Error('Sin confirmación');
+    });
+    await first.click('L-7');
+    await first.submit('Trasladar', { quantity: '12', destination: '38', reason: 'Salida parcial' });
+    first.root.host.remove();
+    const next = await mount('movement');
+    assert.equal(next.writes.length, 0);
+    await next.click('Reintentar');
+    assert.deepEqual(next.writes, first.writes);
+    assert.equal(sessionStorage.length, 0);
+    assert.match(next.root.textContent!, /Guardado/);
+});
 test('La corrección de entrada solo confirma los cambios revisados', async () => {
     const changes = {
         movements: [
@@ -207,13 +233,60 @@ test('Cámara: muestra medias, ocupación y límites y recarga al aplicar la con
     assert.equal(writes[1].path, '/plans/5/versions');
     assert.equal((writes[1].data as Data).expected_revision, 3);
 });
-test('Incidencias: el seguimiento conserva la revisión consultada', async () => {
-    const { click, submit, writes } = await mount('app');
+test('Una media de hace dos intervalos no se presenta como lectura actual', async () => {
+    const path = '/sensors/4/reading-windows';
+    const { root } = await mount('camera', undefined, { [path]: { ...paths[path], to: '2026-10-30T12:15:00Z' } });
+    assert.match(root.textContent!, /Sin lectura/);
+    assert.doesNotMatch(root.textContent!, /5,25 °C/);
+});
+test('Copia un plan de la segunda página en una cámara sin plan', async () => {
+    const { click, submit, writes } = await mount('camera', undefined, {
+        '/chambers/30/plan': { plan: null, current_version: null },
+        '/plans?page=1': { data: [{ id: 1, name: 'Recepción' }], next_page_url: '/plans?page=2' },
+        '/plans?page=2': { data: [{ id: 9, name: 'Secado' }], next_page_url: null },
+    });
+    await click('Plan de la cámara');
+    await submit('Copiar y aplicar', { source: '9', reason: 'Nuevo secadero' });
+    assert.equal(writes[0].path, '/chambers/30/plan');
+    assert.equal((writes[0].data as Data).source_plan_id, 9);
+});
+test('Incidencias: muestra el umbral automático y conserva la revisión de seguimiento', async () => {
+    const { root, click, submit, writes } = await mount('app');
     await click('Incidencias');
     await click('Desviación');
+    assert.match(root.querySelector('.body')!.textContent!, /Umbral alcanzado: .*\b0?9:00/);
+    assert.doesNotMatch(root.textContent!, /Corregir anotación/);
     await submit('Guardar estado', { status: 'following' });
     assert.equal(writes[0].path, '/incidents/2/management');
     assert.equal((writes[0].data as Data).expected_revision, 3);
+});
+test('Una anotación manual se corrige sin crear otra incidencia', async () => {
+    const { click, submit, writes } = await mount('app', undefined, {
+        '/incidents/2': {
+            data: {
+                id: 2,
+                origin: 'manual',
+                title: 'Desviación',
+                description: 'Revisar',
+                occurred_on: '2026-10-30',
+                revision: 4,
+                status: 'open',
+                fact_status: 'recorded',
+            },
+        },
+    });
+    await click('Incidencias');
+    await click('Desviación');
+    await submit('Guardar corrección', { description: 'Revisar humedad' });
+    assert.equal(writes[0].method, 'PATCH');
+    assert.equal(writes[0].path, '/incidents/2');
+    assert.deepEqual(writes[0].data, {
+        command_id: (writes[0].data as Data).command_id,
+        title: 'Desviación',
+        description: 'Revisar humedad',
+        occurred_on: '2026-10-30',
+        expected_revision: 4,
+    });
 });
 test('Un borrador histórico guarda datos incompletos sin confirmar ocupación', async () => {
     const { click, submit, writes } = await mount('lot');

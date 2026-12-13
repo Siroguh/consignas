@@ -579,7 +579,7 @@ export class Terminal {
         this.nav = new Bar(this, heading);
         this.status = label(renderer, heading, muted, panel);
         this.stats = box(renderer, root, { height: 3, flexDirection: 'row' });
-        for (const [i, color] of colors.entries()) {
+        for (const color of colors) {
             const card = box(renderer, this.stats, {
                 border: true,
                 height: '100%',

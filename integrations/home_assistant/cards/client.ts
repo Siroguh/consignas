@@ -43,6 +43,14 @@ export class Client {
         if (!response.ok) throw new Error(errorMessage(response));
         return response.result as T;
     }
+    async list<T>(path: string) {
+        const rows: T[] = [];
+        for (let page = 1; ; page++) {
+            const result = await this.get<{ data: T[]; next_page_url: string | null }>(path, { per_page: 100, page });
+            rows.push(...result.data);
+            if (!result.next_page_url) return rows;
+        }
+    }
 }
 
 export function errorMessage(reply: Reply): string {

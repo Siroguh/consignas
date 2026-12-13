@@ -2,7 +2,7 @@ import { Client, errorMessage, type Data, type Command, type Hass } from './clie
 import { calendarDate, decimal, readingFormat } from './presentation.ts';
 import { style } from './style.ts';
 
-type Config = { type: string; entry_id: string; title?: string; chamber_code?: string };
+type Config = { type: string; entry_id: string; chamber_code?: string };
 type Room = { id: number; name: string; code: string; kind: string };
 type Lot = { id: number; code: string; initial_quantity: string; created_on: string; revision: number };
 type Portion = { id: number; chamber_id: number; quantity: string; occurred_on: string; finished: boolean };
@@ -33,6 +33,10 @@ type State = {
     participants: { lot_id: number; quantity: string }[];
 };
 type Incident = {
+    chamber_id: number | null;
+    occurred_on: string | null;
+    origin: string;
+    deviation: { starts_at: string; threshold_at: string; ends_at: string; active: boolean } | null;
     id: number;
     revision: number;
     title: string;
@@ -46,6 +50,15 @@ type Sensor = { id: number; name: string; metric: string };
 type Reading = { starts_at: string; ends_at: string; mean: string | null; unit: string; invalid_count: number };
 type Gap = { from: string; to: string };
 type Registration = { registration_id: number; revision: number; code: string; status: string; content: Data };
+type IncidentView = 'attention' | 'active' | 'open' | 'following' | 'evidence' | 'all';
+const incidentViews: [IncidentView, string, Data][] = [
+    ['attention', 'Atención', {}],
+    ['active', 'Activas', { fact_status: 'active' }],
+    ['open', 'Abiertas', { status: 'open' }],
+    ['following', 'En seguimiento', { status: 'following' }],
+    ['evidence', 'Evidencia nueva', { new_evidence_since_closure: true }],
+    ['all', 'Todas', {}],
+];
 const definitions = [
     ['consignas-camera-card', 'Cámara', 'Consignas, ocupación, plan y medias de cinco minutos.'],
     ['consignas-lot-card', 'Nuevo lote', 'Recepción en 102 y registro histórico.'],
@@ -71,6 +84,16 @@ function details(title: string) {
 }
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Madrid' }).format(new Date());
 const days = (from: string, to = today()) => (Date.parse(to) - Date.parse(from)) / 86400000;
+const incidentFields =
+    '<label>Título<input required name="title" maxlength="255"></label><label>Fecha<input type="date" name="date"></label><label>Descripción<textarea required name="description" maxlength="10000"></textarea></label>';
+// Home Assistant can be served over local HTTP, where randomUUID is unavailable.
+function commandId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6]! & 15) | 64;
+    bytes[8] = (bytes[8]! & 63) | 128;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 const value = (root: ParentNode, name: string) =>
     root.querySelector<HTMLInputElement>(`[name="${name}"]`)!.value.trim();
 const number = (root: ParentNode, name: string) => Number(value(root, name));
@@ -133,14 +156,13 @@ abstract class Card extends HTMLElement {
     private pending?: Command;
     private nav = element('div', undefined, 'nav');
     private notice = element('div', '', 'status');
-    private heading = element('h2');
     body = element('div', undefined, 'body');
     constructor() {
         super();
         const card = element('div');
         const shell = document.createElement('ha-card');
         this.notice.setAttribute('role', 'status');
-        shell.append(this.heading, this.nav, this.notice, this.body);
+        shell.append(this.nav, this.notice, this.body);
         card.append(shell);
         this.attachShadow({ mode: 'open' }).append(element('style', style), card);
     }
@@ -164,8 +186,6 @@ abstract class Card extends HTMLElement {
         if (!this.isConnected || !this.config || !this.ha) return;
         clearInterval(this.timer);
         this.page++;
-        this.heading.textContent =
-            this.config.title || definitions.find(([type]) => this.localName === type)?.[1] || 'Consignas';
         this.body.replaceChildren();
         this.nav.replaceChildren();
         this.notice.replaceChildren();
@@ -174,17 +194,21 @@ abstract class Card extends HTMLElement {
             return;
         }
         this.client = new Client(this.ha, this.config.entry_id);
-        this.nav.append(
-            button('Inicio', () => this.open(() => this.home())),
-            button('Actualizar', () => this.open(this.current)),
-        );
+        this.nav.append(button('Inicio', () => this.open(() => this.home())));
         this.navigation();
+        this.nav.append(button('Actualizar', () => this.open(this.current)));
         const stored = sessionStorage.getItem(this.key);
         this.pending = stored ? JSON.parse(stored) : undefined;
         if (this.pending) this.retry();
         else this.open(() => this.home());
         this.timer = setInterval(() => {
-            if (!this.busy && !this.pending && !this.body.querySelector('form,details[open]')) this.open(this.current);
+            if (
+                !this.busy &&
+                !this.pending &&
+                !this.notice.querySelector('button') &&
+                !this.body.querySelector('form,details[open]')
+            )
+                this.open(this.current);
         }, 60000);
     }
     get key() {
@@ -216,7 +240,7 @@ abstract class Card extends HTMLElement {
         );
     }
     async save(path: string, data: Data, method = 'POST') {
-        if (!this.pending) await this.send({ path, method, data: { ...data, command_id: crypto.randomUUID() } });
+        if (!this.pending) await this.send({ path, method, data: { ...data, command_id: commandId() } });
     }
     private async send(cmd: Command) {
         if (this.busy) return;
@@ -255,7 +279,9 @@ abstract class Card extends HTMLElement {
                         () => void this.send({ ...cmd, data: { ...cmd.data, reviewed_changes: changes } }),
                         'primary',
                     ),
-                    button('Volver', () => this.notice.replaceChildren()),
+                    button('Volver', () =>
+                        this.body.childElementCount ? this.notice.replaceChildren() : this.open(() => this.home()),
+                    ),
                 );
                 return;
             }
@@ -271,21 +297,11 @@ abstract class Card extends HTMLElement {
             this.busy = false;
         }
     }
-    async list<T>(path: string) {
-        const rows: T[] = [];
-        let page = 1;
-        while (true) {
-            const result = await this.client.get<{ data: T[]; next_page_url: string | null }>(path, {
-                per_page: 100,
-                page,
-            });
-            rows.push(...result.data);
-            if (!result.next_page_url) return rows;
-            page++;
-        }
-    }
     async catalogue() {
-        [this.rooms, this.lots] = await Promise.all([this.list<Room>('/chambers'), this.list<Lot>('/lots')]);
+        [this.rooms, this.lots] = await Promise.all([
+            this.client.list<Room>('/chambers'),
+            this.client.list<Lot>('/lots'),
+        ]);
     }
     room(id: unknown) {
         return this.rooms.find((c) => c.id === id)?.name || `#${id}`;
@@ -294,9 +310,9 @@ abstract class Card extends HTMLElement {
         return this.rooms.filter((r) => r.kind === 'chamber' && r.code !== 'villarroya-01-01-102');
     }
     async receive() {
-        this.rooms = await this.list<Room>('/chambers');
+        this.rooms = await this.client.list<Room>('/chambers');
         const form = element('form');
-        form.innerHTML = `<h3>Recepción en 102 · 15 días</h3><label class="field">Lote<input required name="code" maxlength="255"></label><label class="field">Piezas<input required name="quantity" inputmode="numeric" pattern="[0-9]+"></label><label class="field">Entrada<input type="date" name="date" required></label><label class="field">Cámara de destino<select required name="destination"></select></label>${reason}<button class="primary">Registrar lote</button>`;
+        form.innerHTML = `<label class="field">Lote<input required name="code" maxlength="255"></label><label class="field">Piezas<input required name="quantity" inputmode="numeric" pattern="[0-9]+"></label><label class="field">Entrada en 102<input type="date" name="date" required></label><label class="field">Destino tras 15 días<select required name="destination"></select></label>${reason}<button class="primary">Registrar lote</button>`;
         const date = form.querySelector<HTMLInputElement>('[name=date]')!;
         date.value = date.max = today();
         options(form.querySelector('select')!, this.destinations);
@@ -332,7 +348,7 @@ abstract class Card extends HTMLElement {
         return root;
     }
     async record(id?: number) {
-        this.rooms = await this.list<Room>('/chambers');
+        this.rooms = await this.client.list<Room>('/chambers');
         const path = id ? `/lot-registrations/${id}` : '/lot-registrations';
         const draft = id ? await this.client.get<Registration>(path) : undefined;
         const data = draft?.content || {};
@@ -439,7 +455,11 @@ abstract class Card extends HTMLElement {
     async lotList() {
         await this.catalogue();
         const root = element('div');
-        root.append(element('h3', `${this.lots.length} lotes`));
+        root.append(
+            button('Recibir lote', () => this.open(() => this.receive())),
+            button('Datos pendientes', () => this.open(() => this.registrations())),
+        );
+        if (!this.lots.length) root.append(element('p', 'Sin lotes'));
         for (const lot of [...this.lots].reverse()) {
             const row = element('div', undefined, 'row');
             row.append(
@@ -454,6 +474,7 @@ abstract class Card extends HTMLElement {
         return root;
     }
     async lot(id: number) {
+        await this.catalogue();
         const path = `/lots/${id}`;
         const [info, route] = await Promise.all([
             this.client.get<{
@@ -566,12 +587,14 @@ abstract class Card extends HTMLElement {
         const note = details('Anotar incidencia');
         const form = element('form');
         form.innerHTML =
-            '<label>Título<input required name="title"></label><label>Fecha<input type="date" name="date"></label><label>Descripción<textarea required name="description"></textarea></label><button>Registrar</button>';
+            '<label>Hecho<textarea required name="description" maxlength="10000"></textarea></label><label>Fecha<input type="date" required name="date"></label><button>Registrar</button>';
+        const noteDate = form.querySelector<HTMLInputElement>('[name=date]')!;
+        noteDate.value = noteDate.max = today();
         form.onsubmit = (e) => {
             e.preventDefault();
             void this.save('/incidents', {
                 lot_id: id,
-                title: value(form, 'title'),
+                title: Array.from(value(form, 'description').split('\n')[0]!).slice(0, 255).join(''),
                 description: value(form, 'description'),
                 occurred_on: value(form, 'date') || null,
             });
@@ -584,11 +607,24 @@ abstract class Card extends HTMLElement {
         return root;
     }
     move(p: Portion) {
-        const box = details('Mover todo o una parte');
+        const box = details('Trasladar');
         const f = element('form');
-        f.innerHTML = `<label>Piezas<input required inputmode="numeric" pattern="[0-9]+" name="quantity"></label><label>Destino<select required name="destination"></select></label><label>Fecha<input type="date" required name="date"></label><label>Nueva referencia si hay empate<select name="reference"></select></label>${reason}<button class="primary">Trasladar</button>`;
+        f.innerHTML = `<label>Piezas<input required inputmode="numeric" pattern="[0-9]+" name="quantity"></label><label>Destino<select required name="destination"></select></label><label>Día del traslado<input type="date" required name="date"></label><details><summary>Referencia</summary><label>Nuevo lote de referencia<select name="reference"></select></label></details>${reason}<output class="field"></output><button class="primary">Trasladar</button>`;
         f.querySelector('input')!.value = p.quantity.split('.')[0]!;
-        f.querySelector<HTMLInputElement>('[name=date]')!.value = today();
+        const date = f.querySelector<HTMLInputElement>('[name=date]')!;
+        date.value = date.max = today();
+        date.min = p.occurred_on;
+        const quantity = f.querySelector<HTMLInputElement>('[name=quantity]')!;
+        const balance = f.querySelector('output')!;
+        quantity.oninput = () => {
+            const entered = quantity.value.trim();
+            const available = BigInt(p.quantity.split('.')[0]!);
+            const moved = /^\d+$/.test(entered) ? BigInt(entered) : 0n;
+            const valid = moved > 0n && moved <= available;
+            quantity.setCustomValidity(valid ? '' : `Entre 1 y ${decimal(available)} piezas`);
+            balance.textContent = valid ? `${decimal(moved)} salen · ${decimal(available - moved)} quedan` : '';
+        };
+        quantity.dispatchEvent(new Event('input'));
         options(
             f.querySelector('select')!,
             this.rooms.filter((r) => r.id !== p.chamber_id),
@@ -612,10 +648,11 @@ abstract class Card extends HTMLElement {
     }
     correct(m: Movement, revision: number) {
         const f = element('form');
-        f.innerHTML = `<label>Piezas<input name="quantity"></label><label>Destino<select name="destination"></select></label><label>Fecha<input type="date" required name="date"></label><label><input type="checkbox"> Anular movimiento</label>${reason}<button>Corregir movimiento</button>`;
+        f.innerHTML = `<label>Piezas<input name="quantity"></label><label>Destino<select name="destination"></select></label><label>Día del traslado<input type="date" required name="date"></label><label><input type="checkbox"> Anular registro</label>${reason}<button>Corregir movimiento</button>`;
         f.querySelector('input')!.value = m.quantity || '';
         options(f.querySelector('select')!, this.rooms, m.destination_id);
         f.querySelector<HTMLInputElement>('[name=date]')!.value = m.occurred_on;
+        f.querySelector<HTMLInputElement>('[name=date]')!.max = today();
         f.onsubmit = (e) => {
             e.preventDefault();
             const cancel = f.querySelector<HTMLInputElement>('[type=checkbox]')!.checked;
@@ -875,7 +912,7 @@ abstract class Card extends HTMLElement {
         const root = element('div');
         root.append(element('h3', `${room.name} · ${v ? `Versión ${v.revision}` : 'Nuevo plan'}`));
         if (!plan) {
-            const sources = await this.list<{ id: number; name: string }>('/plans');
+            const sources = await this.client.list<{ id: number; name: string }>('/plans');
             if (sources.length) {
                 const copy = element('form');
                 copy.innerHTML = `<label>Copiar plan<select required name="source"></select></label>${reason}<button>Copiar y aplicar</button>`;
@@ -890,27 +927,74 @@ abstract class Card extends HTMLElement {
         root.append(f);
         return root;
     }
-    async incidents(lot?: number, before?: number) {
+    incidentRow(i: Incident) {
+        const row = element('div', undefined, 'row');
+        row.append(button(i.title, () => this.open(() => this.incident(i.id)), 'link'));
+        const context = [
+            i.occurred_on ? calendarDate(i.occurred_on) : '',
+            i.chamber_id ? this.room(i.chamber_id) : '',
+            i.lots?.map((lot) => lot.code).join(', '),
+        ].filter(Boolean);
+        if (context.length) row.append(element('p', context.join(' · ')));
+        const state = [
+            i.fact_status === 'recorded' ? '' : modes[i.fact_status] || i.fact_status,
+            modes[i.status] || i.status,
+            i.new_evidence_since_closure ? 'Evidencia nueva' : '',
+        ].filter(Boolean);
+        row.append(element('small', state.join(' · ')));
+        return row;
+    }
+    async attention(lot?: number, limit = 6) {
         const root = element('div');
+        const groups = incidentViews.filter(([key]) => !['attention', 'all'].includes(key));
+        const pages = await Promise.all(
+            groups.map(async ([key, label, query]) => ({
+                key,
+                label,
+                page: await this.client.get<{ data: Incident[]; next_before: number | null }>('/incidents', {
+                    ...query,
+                    ...(lot ? { lot_id: lot } : {}),
+                    limit,
+                }),
+            })),
+        );
+        const incidents = new Map<number, Incident>();
+        for (const { page } of pages) for (const incident of page.data) incidents.set(incident.id, incident);
+        for (const incident of [...incidents.values()].sort((a, b) => b.id - a.id))
+            root.append(this.incidentRow(incident));
+        if (!incidents.size) root.append(element('p', 'Sin incidencias que atender'));
+        for (const { key, label, page } of pages)
+            if (page.next_before)
+                root.append(button(`Más · ${label}`, () => this.open(() => this.incidents(lot, undefined, key))));
+        return root;
+    }
+    async incidents(lot?: number, before?: number, view: IncidentView = 'attention') {
+        if (!this.rooms.length) this.rooms = await this.client.list<Room>('/chambers');
+        const root = element('div');
+        const filters = element('div', undefined, 'toolbar');
+        for (const [key, label] of incidentViews) {
+            const filter = button(
+                label,
+                () => this.open(() => this.incidents(lot, undefined, key)),
+                key === view ? 'primary' : '',
+            );
+            filter.setAttribute('aria-pressed', String(key === view));
+            filters.append(filter);
+        }
+        root.append(filters);
+        if (view === 'attention') {
+            root.append(await this.attention(lot));
+            return root;
+        }
         const page = await this.client.get<{ data: Incident[]; next_before: number }>('/incidents', {
+            ...incidentViews.find(([key]) => key === view)![2],
             ...(lot ? { lot_id: lot } : {}),
             ...(before ? { before } : {}),
         });
-        root.append(element('h3', page.data.length ? 'Incidencias' : 'Sin incidencias'));
-        for (const i of page.data) {
-            const row = element('div', undefined, 'row');
-            row.append(
-                button(i.title, () => this.open(() => this.incident(i.id)), 'link'),
-                element(
-                    'p',
-                    `${modes[i.status]} · ${modes[i.fact_status] || i.fact_status} · ${i.lots?.map((l) => l.code).join(', ') || ''}`,
-                ),
-            );
-            if (i.new_evidence_since_closure) row.append(element('strong', 'Nuevos datos tras el cierre'));
-            root.append(row);
-        }
+        if (!page.data.length) root.append(element('p', 'Sin incidencias'));
+        for (const i of page.data) root.append(this.incidentRow(i));
         if (page.next_before)
-            root.append(button('Anteriores', () => this.open(() => this.incidents(lot, page.next_before))));
+            root.append(button('Anteriores', () => this.open(() => this.incidents(lot, page.next_before, view))));
         return root;
     }
     async incident(id: number, before?: number) {
@@ -928,6 +1012,38 @@ abstract class Card extends HTMLElement {
             element('p', i.description),
             element('p', modes[i.fact_status] || i.fact_status),
         );
+        if (i.lots?.length) root.append(element('p', `Lotes: ${i.lots.map((lot) => lot.code).join(', ')}`));
+        if (i.new_evidence_since_closure) root.append(element('strong', 'Nuevos datos tras el cierre'));
+        if (i.deviation) {
+            const d = i.deviation;
+            root.append(
+                element('p', `Inicio: ${this.time(d.starts_at)} · Umbral alcanzado: ${this.time(d.threshold_at)}`),
+                element('p', `${d.active ? 'Evaluada hasta' : 'Fin'}: ${this.time(d.ends_at)}`),
+            );
+        } else if (i.occurred_on) root.append(element('p', calendarDate(i.occurred_on)));
+        if (i.origin === 'manual') {
+            const edit = details('Corregir anotación');
+            const form = element('form');
+            form.innerHTML = `${incidentFields}<button>Guardar corrección</button>`;
+            form.querySelector<HTMLInputElement>('[name=title]')!.value = i.title;
+            form.querySelector<HTMLInputElement>('[name=date]')!.value = i.occurred_on ?? '';
+            form.querySelector('textarea')!.value = i.description;
+            form.onsubmit = (e) => {
+                e.preventDefault();
+                void this.save(
+                    path,
+                    {
+                        title: value(form, 'title'),
+                        description: value(form, 'description'),
+                        occurred_on: value(form, 'date') || null,
+                        expected_revision: i.revision,
+                    },
+                    'PATCH',
+                );
+            };
+            edit.append(form);
+            root.append(edit);
+        }
         const f = element('form');
         f.innerHTML =
             '<label>Estado<select name="status"><option value="open">Abierta</option><option value="following">En seguimiento</option><option value="closed">Cerrada</option></select></label><button>Guardar estado</button>';
@@ -993,11 +1109,14 @@ class MovementCard extends Card {
         return this.lotList();
     }
 }
-class AppCard extends MovementCard {
+class AppCard extends Card {
+    async home() {
+        this.rooms = await this.client.list<Room>('/chambers');
+        return this.attention();
+    }
     override navigation() {
-        this.link('Nuevo lote', () => this.receive());
-        this.link('Históricos', () => this.registrations());
         this.link('Cámaras', () => this.cameras());
+        this.link('Lotes', () => this.lotList());
         this.link('Incidencias', () => this.incidents());
     }
 }
@@ -1062,7 +1181,6 @@ class CardEditor extends HTMLElement {
             root.append(field);
             return input;
         };
-        text('title', 'Título');
         if (this.config.type.endsWith('camera-card')) {
             const chamber = text('chamber_code', 'Cámara');
             const choices = element('datalist');
@@ -1071,10 +1189,9 @@ class CardEditor extends HTMLElement {
             root.append(choices);
             if (this.state && this.config.entry_id)
                 void new Client(this.state, this.config.entry_id)
-                    .get('/chambers', { per_page: 100 })
-                    .then((result) => {
-                        for (const row of result.data as Data[])
-                            choices.append(option(String(row.name), String(row.code)));
+                    .list<Room>('/chambers')
+                    .then((rooms) => {
+                        for (const row of rooms) choices.append(option(row.name, row.code));
                     })
                     .catch(() => {
                         chamber.placeholder = 'Configura primero la clave de operador';
