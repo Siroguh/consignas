@@ -14,7 +14,7 @@ export type Movement = {
     quantity: string | null;
     outputs: { id: number; chamber_id: number; quantity: string; branch: Branch }[];
 };
-type Portion = { room: number; quantity: bigint; since: string; input: Descendant['input'] };
+type Portion = { room: number; quantity: bigint; since: string; input: NonNullable<Descendant['input']> };
 type Root = {
     lot: number;
     id: number;
@@ -23,6 +23,8 @@ type Root = {
     quantity: string;
     createdOn?: string;
     intake?: boolean;
+    resize?: Field;
+    direct?: boolean;
     definition: () => Definition;
 };
 const names = { moved: 'Salida', remainder: 'Resto', restored: 'Restituida' };
@@ -52,7 +54,7 @@ function outputs(
     add('remainder', room, available - quantity);
 }
 
-function adjustment(api: Api, m: Movement, original: string) {
+function adjustment(api: Api, m: Movement, original: string, followTotal: boolean) {
     const prefix = `#${m.movement_id} · `;
     const input = choice(prefix + 'Origen', [], original);
     const status = select(prefix + 'Estado', { corrected: 'Traslado', cancelled: 'Anulado' }, m.status);
@@ -79,7 +81,7 @@ function adjustment(api: Api, m: Movement, original: string) {
                 : {
                       status: 'corrected',
                       destination_id: m.destination_id!,
-                      quantity: m.quantity!,
+                      quantity: followTotal ? source.quantity.toString() : m.quantity!,
                       occurred_on: m.occurred_on,
                   }
             : status.value === 'cancelled'
@@ -93,9 +95,14 @@ function adjustment(api: Api, m: Movement, original: string) {
         if (definition.occurred_on < source.since)
             throw Error(`${prefix}la porción está disponible desde ${source.since}.`);
         outputs(api, stock, m.movement_id, source.room, source.quantity, definition);
-        return { movement_id: m.movement_id, expected_revision: m.revision, input: source.input, definition };
+        return {
+            movement_id: m.movement_id,
+            expected_revision: m.revision,
+            input: key === original ? undefined : source.input,
+            definition,
+        };
     }
-    return { fields, input, status, dest, on, take, prepare };
+    return { fields, input, status, dest, on, take, prepare, movement: m };
 }
 
 export async function corrections(api: Api, root: Root) {
@@ -121,7 +128,8 @@ export async function corrections(api: Api, root: Root) {
                 continue;
             }
             affected.push(next);
-            edits.push(adjustment(api, next, `${parent.movement_id}:${o.branch}`));
+            const full = !!root.resize && next.quantity != null && pieces(next.quantity) === pieces(o.quantity);
+            edits.push(adjustment(api, next, `${parent.movement_id}:${o.branch}`, full));
         }
     const ties = new Map<number, Field>();
     for (const room of snapshot?.chambers ?? []) {
@@ -139,17 +147,29 @@ export async function corrections(api: Api, root: Root) {
                 ),
             );
     }
-    const mode = select(
-        `Posteriores · ${edits.length}`,
-        { keep: 'Mantener recorrido', edit: 'Ajustar movimientos y ramas' },
-        'keep',
-    );
+    if (root.direct && !edits.length) throw Error('Este movimiento no tiene movimientos posteriores.');
+    const mode = root.direct
+        ? choice(
+              'Movimiento posterior',
+              edits.map(({ movement: m }, i) => ({
+                  id: i,
+                  name: `#${m.movement_id} · ${m.occurred_on} · ${m.destination_id ? api.chamber(m.destination_id) : 'Anulado'}`,
+              })),
+              0,
+          )
+        : select(
+              `Posteriores · ${edits.length}`,
+              { keep: 'Mantener recorrido', edit: 'Ajustar movimientos y ramas' },
+              'keep',
+          );
     function rebuild(count: number) {
         const stock = new Map<string, Portion>();
         const definition = root.definition();
         if (since && definition.occurred_on < since) throw Error(`La porción está disponible desde ${since}.`);
-        outputs(api, stock, root.id, root.source, pieces(root.quantity), definition);
-        const descendants = edits.slice(0, count).map((e) => e.take(stock, mode.value === 'keep'));
+        outputs(api, stock, root.id, root.source, pieces(root.resize?.value ?? root.quantity), definition);
+        const descendants = edits
+            .slice(0, count)
+            .map((e, i) => e.take(stock, root.direct ? i !== Number(mode.value) : mode.value === 'keep'));
         return { stock, descendants };
     }
     let refs: [number, Field][] = [];
@@ -167,6 +187,21 @@ export async function corrections(api: Api, root: Root) {
         else spec.fields.push(reason);
         spec.advance = async (field: Field) => {
             if (field === reason || refs.some(([, f]) => f === field)) return;
+            if (root.direct) {
+                const i = Number(mode.value),
+                    current = edits[i]!;
+                if (field === mode) current.prepare(rebuild(i).stock);
+                if (field === current.input)
+                    current.dest.options = destinations(api, rebuild(i).stock.get(field.value)!.room);
+                if (field === mode || field === current.status)
+                    spec.fields.splice(start, Infinity, ...current.fields(), reason);
+                if (field === current.on) {
+                    const { stock } = rebuild(edits.length);
+                    spec.fields.splice(start + current.fields().length);
+                    finish(stock);
+                }
+                return;
+            }
             if (field === lastRoot) {
                 const { stock } = rebuild(0);
                 if (!edits.length) {
@@ -202,7 +237,12 @@ export async function corrections(api: Api, root: Root) {
     }
     return {
         guide,
-        descendants: () => (mode.value === 'edit' ? rebuild(edits.length).descendants : undefined),
+        descendants: () =>
+            root.direct
+                ? [rebuild(edits.length).descendants[Number(mode.value)]!]
+                : mode.value === 'edit'
+                  ? rebuild(edits.length).descendants
+                  : undefined,
         references: (): ReferenceChoice[] =>
             Array.from(refs, ([chamber_id, f]) => ({ chamber_id, lot_id: Number(f.value) })),
     };

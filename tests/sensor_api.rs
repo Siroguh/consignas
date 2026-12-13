@@ -44,7 +44,7 @@ fn registration(source: i64) -> Value {
 }
 
 #[laravel::test]
-async fn registration_and_renaming_are_attributed_repeatable_and_revision_checked(
+async fn registration_and_renaming_are_anonymous_repeatable_and_revision_checked(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(true).await?;
@@ -85,7 +85,7 @@ async fn registration_and_renaming_are_attributed_repeatable_and_revision_checke
         .await
         .assert_ok()
         .assert_json_count_at("data", 2)
-        .assert_json_path("data.0.actor_id", s.actor)
+        .assert_json_missing_path("data.0.actor_id")
         .assert_json_path("data.0.before.name", "New temperature sensor")
         .assert_json_path("data.0.after.name", "Temperature north wall");
     app.assert_database_count("sensor_changes", 2).await;

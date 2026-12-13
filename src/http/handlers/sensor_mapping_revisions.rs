@@ -25,7 +25,7 @@ pub async fn index(
     let take = i64::from(filters.limit) + 1;
     let mut data = db::query!(
         "SELECT jsonb_build_object('id', id, 'sensor_id', sensor_id, 'revision', revision,
-            'previous_id', previous_id, 'actor_id', actor_id, 'recorded_at', recorded_at, 'reason', reason)
+            'previous_id', previous_id, 'recorded_at', recorded_at, 'reason', reason)
          FROM sensor_mapping_revisions WHERE sensor_id = {sensor.id} AND sealed_at IS NOT NULL
             AND ({filters.before}::integer IS NULL OR revision < {filters.before})
          ORDER BY revision DESC LIMIT {take}"
@@ -79,7 +79,7 @@ pub struct MappingInterval {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     sensor: Sensor,
     Valid(input): Valid<StoreMapping>,
 ) -> laravel::Result<Json<Value>> {
@@ -100,14 +100,14 @@ pub async fn store(
             })
             .collect(),
     };
-    let id = sensor_mappings::publish(sensor.id, token.actor_id, &revision).await?;
+    let id = sensor_mappings::publish(sensor.id, super::UNATTRIBUTED, &revision).await?;
     snapshot(sensor.id, id).await.map(Json)
 }
 
 async fn snapshot(sensor: i64, id: i64) -> laravel::Result<Value> {
     db::query!(
         "SELECT jsonb_build_object('id', m.id, 'sensor_id', m.sensor_id, 'revision', m.revision,
-            'previous_id', m.previous_id, 'command_id', m.command_id, 'actor_id', m.actor_id,
+            'previous_id', m.previous_id, 'command_id', m.command_id,
             'recorded_at', m.recorded_at, 'reason', m.reason, 'sealed_at', m.sealed_at,
             'intervals', COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY i.starts_at NULLS FIRST, i.id)
                 FROM sensor_mapping_intervals i WHERE i.revision_id = m.id), '[]'::jsonb))

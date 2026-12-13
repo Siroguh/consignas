@@ -24,7 +24,7 @@ pub async fn index(
     let take = i64::from(filters.limit) + 1;
     let mut data = db::query!(
         "SELECT jsonb_build_object('id', id, 'plan_id', plan_id, 'revision', revision, 'previous_id', previous_id,
-            'actor_id', actor_id, 'recorded_at', recorded_at, 'published_at', published_at, 'title', title, 'reason', reason, 'step_count', step_count,
+            'recorded_at', recorded_at, 'published_at', published_at, 'title', title, 'reason', reason, 'step_count', step_count,
             'used_at',used_at)
          FROM plan_versions WHERE plan_id = {plan.id} AND published_at IS NOT NULL
             AND ({filters.before}::integer IS NULL OR revision < {filters.before}) ORDER BY revision DESC LIMIT {take}"
@@ -67,13 +67,13 @@ pub struct StoreVersion {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     plan: Plan,
     Valid(input): Valid<StoreVersion>,
 ) -> laravel::Result<Json<Value>> {
     let id = plans::publish(
         plan.id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Publication {
             command_id: input.command_id,
             expected_revision: input.expected_revision,

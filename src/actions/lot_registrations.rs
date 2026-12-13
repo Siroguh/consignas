@@ -74,10 +74,10 @@ pub async fn save(id: Option<i64>, actor: i64, input: &Save) -> laravel::Result<
     }
     db::transaction(async |_| {
         db::query!("SELECT pg_advisory_xact_lock(hashtextextended({input.command_id}::text,0))").statement().await?;
-        if let Some(stored)=db::query!("SELECT registration_id,revision,actor_id,reason,content FROM lot_registration_revisions WHERE command_id={input.command_id}")
+        if let Some(stored)=db::query!("SELECT registration_id,revision,reason,content FROM lot_registration_revisions WHERE command_id={input.command_id}")
             .select_one_as::<Saved>().await? {
             if id.is_none() != (stored.revision==1) || id.is_some_and(|id|id!=stored.registration_id) || stored.revision!=input.expected_revision+1
-                || stored.actor_id!=actor || stored.reason!=input.reason || stored.content!=json!(input.document) {
+                || stored.reason!=input.reason || stored.content!=json!(input.document) {
                 return Err(laravel::abort(409));
             }
             return saved_revision(stored.registration_id,stored.revision).await;
@@ -129,7 +129,7 @@ pub async fn show(id: i64) -> laravel::Result<Value> {
 }
 
 pub async fn publish(id: i64, actor: i64, key: Uuid, expected: i32, reason: &str) -> laravel::Result<Value> {
-    let payload = json!({"registration_id":id,"actor_id":actor,"expected_revision":expected,"reason":reason});
+    let payload = json!({"registration_id":id,"expected_revision":expected,"reason":reason});
     db::transaction(async |_| {
         if let Some(receipt)=commands::replay(key,&payload).await? {return Ok(receipt);}
         db::query!("SELECT id FROM lot_registrations WHERE id={id} FOR UPDATE").scalar::<i64>().await?.or_abort(404)?;
@@ -227,7 +227,6 @@ fn validate(document: &Document) -> laravel::Result<()> {
 struct Saved {
     registration_id: i64,
     revision: i32,
-    actor_id: i64,
     reason: String,
     #[db(json)]
     content: Value,

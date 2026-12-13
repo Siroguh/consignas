@@ -1,6 +1,8 @@
 import type { Api, Chamber } from './api';
 import { change, choice, edit, initialRoom, positive, select, text } from './operations';
-import { cell, col, key, line, metric, occupancy, section, stat, table, type Sheet } from './views';
+import { cell, col, key, line, metric, occupancy, section, stat, table, type Sheet, type Detail } from './views';
+import { chamberHistory, instant } from './history';
+import { sensorHistory, sources } from './diagnostics';
 
 type Sensor = Pick<Chamber, 'id' | 'name' | 'archived_at' | 'catalogue_revision'> & {
     metric: string;
@@ -14,6 +16,11 @@ type Mapping = {
     ends_at: string | null;
     certainty: string;
     evidence_note: string;
+};
+export type MappingPage = {
+    kind: 'mapping';
+    id: number;
+    draft?: { revision: number; intervals: Mapping[]; name: string };
 };
 
 export function createResource(resource: Resource) {
@@ -142,6 +149,146 @@ export function assign(id: number) {
     });
 }
 
+function microseconds(value: string) {
+    const fraction = value.match(/\.(\d+)/)?.[1] ?? '';
+    return BigInt(Date.parse(value)) * 1000n + BigInt(fraction.padEnd(6, '0').slice(3, 6));
+}
+function validateIntervals(intervals: Mapping[]) {
+    if (intervals.length > 1000) throw Error('Máximo de 1000 periodos.');
+    const sorted = intervals.slice().sort((a, b) => {
+        if (!a.starts_at) return b.starts_at ? -1 : 0;
+        return !b.starts_at ? 1 : Number(microseconds(a.starts_at) - microseconds(b.starts_at));
+    });
+    for (const [i, m] of sorted.entries()) {
+        const previous = sorted[i - 1];
+        if (!m.starts_at && m.certainty === 'uncertain') throw Error('La evidencia incierta requiere inicio.');
+        if (sorted.length === 1 && m.starts_at && !m.ends_at && m.certainty !== 'uncertain')
+            throw Error('Un único periodo con inicio confirmado o registrado requiere fin.');
+        if (m.starts_at && m.ends_at && microseconds(m.starts_at) >= microseconds(m.ends_at))
+            throw Error('El fin debe ser posterior al inicio.');
+        if (
+            previous &&
+            (!previous.ends_at || !m.starts_at || microseconds(previous.ends_at) > microseconds(m.starts_at))
+        )
+            throw Error('Se solapan periodos de asignación.');
+    }
+    return sorted;
+}
+export async function mapping(api: Api, page: MappingPage): Promise<Sheet> {
+    const path = `/sensors/${page.id}` as const;
+    if (!page.draft) {
+        const { data, current_mapping_revision } = await api.get<{
+            data: Sensor;
+            current_mapping_revision: number | null;
+        }>(path);
+        const revision = current_mapping_revision ?? 0;
+        const previous = revision
+            ? (await api.get<{ intervals: Mapping[] }>(`${path}/mappings/${revision}`)).intervals
+            : [];
+        const intervals = previous.map(({ chamber_id, position, certainty, evidence_note, starts_at, ends_at }) => ({
+            chamber_id,
+            position,
+            certainty,
+            evidence_note,
+            starts_at,
+            ends_at,
+        }));
+        page.draft = { revision, intervals, name: data.name };
+    }
+    const { revision, intervals, name } = page.draft;
+    const describe = (m: Mapping): Detail[] => [
+        { label: api.chamber(m.chamber_id), text: `Posición ${m.position} · ${m.certainty}` },
+        { label: 'Vigencia', text: `${m.starts_at ?? 'Sin inicio'} → ${m.ends_at ?? 'Sin fin'}` },
+        { label: 'Evidencia', text: m.evidence_note },
+    ];
+    const period = (index: number, remove = false) =>
+        edit('catalogue', (api) => {
+            const m = intervals[index];
+            const room = choice(
+                'Ubicación',
+                api.chambers
+                    .filter((c) => c.kind !== 'terminal')
+                    .map((c) => ({ id: c.id, name: c.name + (c.archived_at ? ' · Archivada' : '') })),
+                m?.chamber_id,
+            );
+            const position = positive('Posición', String(m?.position ?? 1), false, 2147483647);
+            const start = instant('Inicio', m?.starts_at ?? '', true),
+                end = instant('Fin excluido', m?.ends_at ?? '', true);
+            const certainty = select(
+                'Procedencia',
+                { recorded: 'Registrada', confirmed: 'Confirmada', uncertain: 'Incierta' },
+                m?.certainty ?? 'recorded',
+            );
+            const note = text('Evidencia', m?.evidence_note);
+            return {
+                title: `${remove ? 'Quitar' : m ? 'Editar' : 'Añadir'} periodo · ${name}`,
+                local: 'save',
+                context: m ? describe(m) : [],
+                fields: remove
+                    ? [select('Retirar del borrador', { yes: 'Quitar este periodo' })]
+                    : [room, position, start, end, certainty, note],
+                check() {
+                    if (remove) return;
+                    if (certainty.value === 'uncertain' && !start.value)
+                        throw Error('Indica el inicio del periodo incierto.');
+                    if (start.value && end.value && microseconds(start.value) >= microseconds(end.value))
+                        throw Error('El fin debe ser posterior al inicio.');
+                },
+                submit: async () => {
+                    if (remove) intervals.splice(index, 1);
+                    else
+                        intervals[index] = {
+                            chamber_id: Number(room.value),
+                            position: Number(position.value),
+                            certainty: certainty.value,
+                            evidence_note: note.value,
+                            starts_at: start.value || null,
+                            ends_at: end.value || null,
+                        };
+                    return { local: true };
+                },
+            };
+        });
+    const publish = (unlink: boolean) =>
+        edit('catalogue', (api) => {
+            const next = unlink ? [] : validateIntervals(intervals);
+            return change(
+                api,
+                `${next.length ? 'Publicar asignaciones' : 'Desvincular completamente'} · ${name}`,
+                `${path}/mappings`,
+                [],
+                () => ({ expected_revision: revision, intervals: next }),
+                [
+                    { label: 'Sustituye', text: `Revisión ${revision} completa` },
+                    ...(next.length
+                        ? next.flatMap(describe)
+                        : [{ text: 'Quedará sin asignación en todo el historial.', warn: true }]),
+                ],
+            );
+        });
+    const rows = intervals.map((m, i) => ({
+        ...line(
+            String(i),
+            `${api.chamber(m.chamber_id)} · ${m.position} · ${m.starts_at ?? '−∞'} → ${m.ends_at ?? '+∞'}`,
+            period(i),
+            describe(m),
+        ),
+        keys: [key('x', 'Quitar periodo', period(i, true))],
+    }));
+    return {
+        title: `Asignación avanzada · ${name} · r${revision}`,
+        rows,
+        empty: 'Sin periodos',
+        detailTitle: 'Borrador temporal',
+        detail: [{ text: 'Los huecos quedan sin asignar. Al salir se descartan los cambios sin publicar.' }],
+        keys: [
+            ...(intervals.length < 1000 ? [key('a', 'Añadir periodo', period(intervals.length))] : []),
+            ...(intervals.length ? [key('p', 'Publicar periodos', publish(false))] : []),
+            key('d', 'Desvincular completamente', publish(true)),
+        ],
+    };
+}
+
 export async function catalogue(api: Api, resource: Resource): Promise<Sheet> {
     const rooms = resource === 'chambers';
     const items: (Chamber | Sensor)[] = rooms
@@ -159,6 +306,7 @@ export async function catalogue(api: Api, resource: Resource): Promise<Sheet> {
             }),
         ],
         keys: [
+            ...(!rooms ? [key('o', 'Fuentes y procesamiento', sources())] : []),
             key('a', rooms ? 'Nueva ubicación' : 'Nuevo sensor', createResource(resource)),
             key('g', rooms ? 'Sensores' : 'Ubicaciones', {
                 kind: 'catalogue',
@@ -176,6 +324,10 @@ export async function catalogue(api: Api, resource: Resource): Promise<Sheet> {
                 { label: 'Revisión', text: String(item.catalogue_revision) },
             ];
             const keys = [key('e', 'Renombrar', rename(resource, item.id))];
+            keys.push(
+                key('y', 'Historial y diagnóstico', 'kind' in item ? chamberHistory(item.id) : sensorHistory(item)),
+            );
+            if (!rooms) keys.push(key('t', 'Asignación avanzada', { kind: 'mapping', id: item.id }));
             if (item.archived_at || code !== initialRoom)
                 keys.push(key('x', item.archived_at ? 'Restaurar' : 'Archivar', archive(resource, item)));
             if (!rooms && !item.archived_at) keys.push(key('v', 'Asignación fija', assign(item.id)));

@@ -36,7 +36,7 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
     if let Some(destination) = input.destination_id.present() {
         fields["destination_id"] = json!(destination);
     }
-    let payload = json!({"actor_id":actor,"operation":"correct_intake","lot_id":lot,"input":fields});
+    let payload = json!({"operation":"correct_intake","lot_id":lot,"input":fields});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
@@ -119,9 +119,9 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
         let lot_correction = lot_revisions::Correction {
             command_id: str::uuid(), expected_revision: current.revision,
             expected_route_revision: movement_replay::route_revision(lot).await?,
-            code: current.code.clone(), created_on: received_on, reason: input.reason.clone(),
+            code: current.code.clone(), created_on: received_on, initial_quantity:None, reason: input.reason.clone(),
         };
-        let lot_payload = json!({"actor_id":actor,"operation":"correct_lot","lot_id":lot,"intake_command_id":command,"input":lot_correction});
+        let lot_payload = json!({"operation":"correct_lot","lot_id":lot,"intake_command_id":command,"input":lot_correction});
         // Make reference selection observe the final origin before any route replay changes occupancy...
         let staged_lot = lot_revisions::stage(actor, &lot_correction, &lot_payload, current).await?;
         let movement_receipt = if let (Some(movement),Some(mut correction)) = (movement,movement_correction) {
@@ -150,7 +150,7 @@ pub async fn history(lot: i64, before: Option<i64>, limit: u32) -> laravel::Resu
             FROM lot_intakes WHERE lot_id = {lot}
         UNION ALL SELECT id,lot_id,revision,previous_id,received_on,destination_id,due_on,command_id
             FROM lot_intake_revisions WHERE lot_id = {lot}
-    ) SELECT to_jsonb(v) || jsonb_build_object('actor_id',c.actor_id,'recorded_at',c.recorded_at,'reason',c.reason,
+    ) SELECT to_jsonb(v) || jsonb_build_object('recorded_at',c.recorded_at,'reason',c.reason,
         'receipt',c.receipt,'timezone','Europe/Madrid','duration_days',15,'exit_on',v.due_on,'destination_entered_on',v.due_on)
         FROM versions v JOIN production_commands c ON c.id = v.command_id
         WHERE c.sealed_at IS NOT NULL AND ({before}::bigint IS NULL OR v.revision < {before})

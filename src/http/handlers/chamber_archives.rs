@@ -27,21 +27,21 @@ impl ArchiveChamber {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     chamber: Chamber,
     Valid(input): Valid<ArchiveChamber>,
 ) -> laravel::Result<Json<Value>> {
-    chambers::archive(chamber.id, token.actor_id, &input.command())
+    chambers::archive(chamber.id, super::UNATTRIBUTED, &input.command())
         .await
         .map(Json)
 }
 
 pub async fn destroy(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     chamber: Chamber,
     Valid(input): Valid<ArchiveChamber>,
 ) -> laravel::Result<Json<Value>> {
-    chambers::restore(chamber.id, token.actor_id, &input.command())
+    chambers::restore(chamber.id, super::UNATTRIBUTED, &input.command())
         .await
         .map(Json)
 }

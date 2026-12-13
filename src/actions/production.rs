@@ -33,7 +33,7 @@ pub(crate) async fn move_declared(
     if input.occurred_on.year() < 1 || input.occurred_on > commands::today()? {
         return Err(laravel::abort(422));
     }
-    let payload = json!({"actor_id": actor, "operation": if position_confirmation {"position_confirmation"}else{"move"}, "portion_id": portion, "input": input});
+    let payload = json!({"operation": if position_confirmation {"position_confirmation"}else{"move"}, "portion_id": portion, "input": input});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);

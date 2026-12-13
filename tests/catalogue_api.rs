@@ -200,9 +200,7 @@ async fn read_credentials_cannot_publish_mappings_or_accept_ingestion(app: Appli
 }
 
 #[laravel::test]
-async fn mapping_http_writes_keep_actor_history_retries_and_revision_conflicts(
-    app: Application,
-) -> laravel::Result<()> {
+async fn mapping_http_writes_keep_history_retries_and_revision_conflicts(app: Application) -> laravel::Result<()> {
     let c = catalogue(true).await?;
     let path = format!("/api/sensors/{}/mappings", c.sensor);
     let input = correction(c.chamber);
@@ -210,7 +208,7 @@ async fn mapping_http_writes_keep_actor_history_retries_and_revision_conflicts(
     response
         .assert_ok()
         .assert_json_path("revision", 2)
-        .assert_json_path("actor_id", c.actor);
+        .assert_json_missing_path("actor_id");
     let receipt: Value = response.json();
     app.post(&path)
         .token(&c.token)

@@ -66,6 +66,9 @@ fn resources(route: &mut Router) {
     route.get("/chambers/{chamber}/deviation-runs", deviation_runs::index);
     route.get("/lots", lots::index);
     route.get("/lots/{lot}", lots::show);
+    route
+        .patch("/lots/{lot}/quantity", lot_quantities::update)
+        .middleware(LimitBody::megabytes(1));
     route.get("/lots/{lot}/intake", lot_intakes::show);
     route
         .patch("/lots/{lot}/intake", lot_intake_revisions::update)
@@ -82,6 +85,9 @@ fn resources(route: &mut Router) {
     route.get("/lots/{lot}/revisions/{revision}", lot_revisions::show);
     route.get("/incidents", incidents::index);
     route.get("/incidents/{incident}", incidents::show);
+    route
+        .delete("/incidents/{incident}", incidents::destroy)
+        .middleware(LimitBody::megabytes(1));
     route
         .post("/incidents", incidents::store)
         .middleware(LimitBody::megabytes(1));
@@ -126,6 +132,9 @@ fn resources(route: &mut Router) {
         .middleware(LimitBody::megabytes(1));
     route.get("/plans", plans::index);
     route.get("/plans/{plan}", plans::show);
+    route
+        .patch("/plans/{plan}", plans::update)
+        .middleware(LimitBody::megabytes(1));
     route.get("/plans/{plan}/edits", plan_edits::index);
     route.post("/plans", plans::store).middleware(LimitBody::megabytes(1));
     route.get("/plans/{plan}/versions", plan_versions::index);

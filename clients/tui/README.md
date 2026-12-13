@@ -50,21 +50,29 @@ Elige una fila y pulsa `e` para editar cuando aparezca el atajo. En formularios 
 
 **Lotes.** `/` busca por código exacto y `f` incluye los finalizados. `n` recibe en 102 con traslado automático a los 15 días naturales. En la ficha, `c` corrige la recepción y `m` mueve las piezas de la porción seleccionada. El resto conserva su procedencia. El almacén 108 mantiene las piezas en curso; Finalizado las retira de la ocupación.
 
-**Recorrido.** `h` abre los hechos del lote. `e` corrige el seleccionado, `x` anula un movimiento o retira una laguna y `a` añade una laguna con fin exclusivo. Cuando hay movimientos posteriores, puedes ajustar sus ramas. Si el servidor devuelve efectos derivados, revisa el antes y el después y confirma de nuevo.
+**Recorrido.** `h` abre los hechos del lote. `e` envía los campos modificados y `x` permite anular un movimiento. Si ya está anulado, `x` corrige la fecha y `e` lo reactiva. `a` añade una laguna con fin exclusivo y `x` la retira. `d` corrige solo un descendiente. Revisa los efectos derivados antes de confirmar. `v` abre las revisiones de la recepción o el movimiento y `b` su comprobante. `y` abre la trazabilidad del lote, las porciones consumidas, las lagunas y las revisiones originales. Operaciones y consignas se pueden paginar por separado.
 
-**Altas tardías.** `b` desde Lotes. `a` crea un borrador en el servidor. Añade movimientos, posiciones confirmadas y lagunas. Cada posición requiere una laguna que termine en su fecha. `c` confirma la distribución prevista y `p` publica el lote.
+**Altas tardías.** `H` abre la lista y `a` crea un borrador en el servidor. En el alta, `h` abre revisiones. Puedes añadir movimientos parciales antes de completar la recepción. Sobre un movimiento, `d` edita datos parciales y origen, `i` inserta antes, `o` reordena y `x` retira. Al quitar el origen de una rama, elige otro antes de publicar. `b` abre la edición conjunta: cambia varias ramas, la recepción y las lagunas y pulsa `s` para guardar una sola revisión. Salir de la edición conjunta descarta los cambios locales. Cada posición confirmada requiere una laguna que termine en su fecha. `c` confirma la distribución prevista y `p` publica el lote.
 
-**Cámaras.** `p` abre el plan, `s` las consignas registradas, `c` aplica una consigna manual y `x` la retira.
+**Cámaras.** `p` abre el plan, `s` las consignas registradas, `c` aplica una consigna manual y `x` la retira. `y` consulta planes por día o instante, sensores por instante, ajustes manuales, cambios de catálogo y evaluaciones automáticas. En evaluaciones, `i` abre un cálculo por ID, incluso sin incidencias.
 
 **Planes.** `P` abre la lista. `e` edita el plan seleccionado o retoma su borrador local. `h` abre el historial: entra en una versión y pulsa `e` para usar sus etapas y reglas como base. `a` crea una plantilla. Desde una cámara sin plan, `o` copia una definición. En el borrador, `a` añade una etapa, `d` añade una regla a la etapa, `x` quita la selección y `w` descarta el borrador. Deja sin duración solo la etapa final. `p` publica una versión nueva con la revisión de partida.
 
-**Catálogo.** `c` desde la lista de cámaras o sensores. `a` crea, `e` renombra y `x` archiva o restaura. En un sensor, `v` edita la asignación fija con su procedencia y evidencia.
+En la lista de planes, `x` incluye archivados y `v` abre el registro de ediciones. Al copiar, `Enter` carga una copia editable y `c` copia directamente la versión vigente al confirmar.
 
-**Incidencias.** `f` cambia de filtro y `/` busca por lote. `a` registra una incidencia desde el lote o una actuación desde el expediente. `t` cambia la gestión y el responsable, `e` corrige una anotación manual y `c` corrige la actuación seleccionada. Cerrar la gestión no pone fin al hecho físico.
+**Catálogo.** `c` desde la lista de cámaras o sensores. `a` crea, `e` renombra, `x` archiva o restaura e `y` abre el historial. En sensores, `o` consulta las fuentes y su procesamiento. `v` edita la asignación fija. `t` abre la edición avanzada: `a` añade periodos, `Enter` modifica, `x` retira, `p` publica la lista completa y `d` desvincula para todo el historial. El fin es exclusivo y los huecos quedan sin asignar. Los cambios sin publicar se descartan al salir.
+
+**Incidencias.** `f` cambia de filtro, `/` busca por lote y `g` combina hecho, gestión, evidencia, cámara y lote. `a` registra una incidencia desde el lote o una actuación desde el expediente. `t` cambia el estado de gestión, `e` corrige una anotación manual y `c` corrige la actuación seleccionada. `h` abre revisiones, `b` todas las actuaciones y `v` el historial de la elegida. Cerrar la gestión no pone fin al hecho físico.
+
+En la ficha de incidencia, `x` elimina la incidencia de la gestión y conserva la evidencia. En `P`, `t` renombra una plantilla activa sin publicar una versión ni cambiar su código.
+
+En la ficha del lote, `t` corrige las piezas iniciales. «Mantener recorrido» ajusta los traslados completos y conserva el número de piezas de los parciales. Si faltan piezas, elige «Ajustar movimientos y ramas». Revisa las salidas y los restos calculados antes de confirmar con `s`.
 
 ## Seguimiento
 
 **Sensores:** `g` sensores · `z` 6/24/72 h · `b` anterior · `d` siguiente · `v` ahora.
+
+En la gráfica, `t` elige hasta 31 días, `c` consulta cobertura física, `a` analiza desviaciones y `y` abre el diagnóstico. Los instantes se introducen en UTC o en formato ISO con zona; los días civiles son de Madrid. `Enter` abre el resumen original de cinco minutos. Las estadísticas recuperadas de Home Assistant no acreditan cobertura física. El análisis distingue tiempo fuera de rango medido y supuesto.
 
 Las tarjetas con atajo se activan con clic o con `F5`–`F8`. `Tab` alterna entre paneles o abre el detalle a pantalla completa en terminales estrechas. En la búsqueda, `↑↓` recorre las coincidencias de la vista y `Enter` acepta la selección o el texto introducido.
 

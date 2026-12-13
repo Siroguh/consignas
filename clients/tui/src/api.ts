@@ -4,8 +4,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Changes, Incidents } from './commands';
 import type { Draft } from './plans';
+import type { Page } from './views';
 
-type Query = Record<string, string | number | boolean | undefined>;
+export type Query = Record<string, string | number | boolean | undefined>;
 export type Scope = 'production' | 'plans' | 'catalogue';
 type Operator = {
     actor_id: number;
@@ -45,11 +46,14 @@ export type State = {
 export type Method = 'POST' | 'PATCH' | 'DELETE';
 export type Command = { path: string; body: string; summary: string; method: Method };
 export type Receipt =
+    | { navigate: Page }
     | { operation_id: number; lot_id: number }
     | { incident_id: number }
     | {
           saved: true;
+          deletedIncident?: number;
           registration?: number;
+          mapping?: number;
           plan?: number;
           publication?: { plan: number; chamber?: number };
           sensor?: { id: number; name: string };
@@ -114,7 +118,7 @@ export class Api {
         for (const [k, v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k, String(v));
         const response = await fetch(url, {
             method,
-            body,
+            ...(body !== undefined && { body }),
             redirect: 'error',
             headers: {
                 Accept: 'application/json',
@@ -306,8 +310,9 @@ export class Api {
             const lot = result.operation_id && result.lot_id;
             if (!incident && !lot && !(result.id || result.chamber_id || result.registration_id))
                 throw Error('Falta el comprobante.');
-            if (result.plan_id) this.savePlanDraft(command.path);
+            if (result.plan_id && !JSON.parse(command.body).source_plan_id) this.savePlanDraft(command.path);
             clear();
+            if (incident && command.method === 'DELETE') return { saved: true, deletedIncident: incident };
             if (incident) return { incident_id: incident };
             if (lot) return { operation_id: result.operation_id!, lot_id: lot };
             const sensor =
@@ -321,6 +326,7 @@ export class Api {
             return {
                 saved: true,
                 registration: result.registration_id,
+                mapping: Number(command.path.match(/^\/sensors\/(\d+)\/mappings$/)?.[1]) || undefined,
                 plan: command.path === '/plans' ? result.id : undefined,
                 sensor,
                 publication,

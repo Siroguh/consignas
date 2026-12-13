@@ -181,10 +181,10 @@ async fn archive_and_restore_enforce_permissions_validation_and_terminal_protect
 }
 
 #[laravel::test]
-async fn chamber_creation_and_rename_replay_original_receipts_and_keep_attributed_history(
+async fn chamber_creation_and_rename_replay_original_receipts_and_keep_anonymous_history(
     app: Application,
 ) -> laravel::Result<()> {
-    let (actor, token) = operator(true).await?;
+    let (_, token) = operator(true).await?;
     let input = registration("new-chamber", "chamber");
     let response = app.post("/api/chambers").token(&token).json(input.clone()).await;
     response.assert_ok().assert_json_path("catalogue_revision", 1);
@@ -242,7 +242,7 @@ async fn chamber_creation_and_rename_replay_original_receipts_and_keep_attribute
         .await
         .assert_ok()
         .assert_json_count_at("data", 1)
-        .assert_json_path("data.0.actor_id", actor)
+        .assert_json_missing_path("data.0.actor_id")
         .assert_json_path("data.0.operation", "renamed")
         .assert_json_path("data.0.before.name", "New location")
         .assert_json_path("data.0.after.name", "North location")
@@ -260,9 +260,7 @@ async fn chamber_creation_and_rename_replay_original_receipts_and_keep_attribute
 }
 
 #[laravel::test]
-async fn chamber_commands_cannot_be_reused_for_another_actor_location_or_operation(
-    app: Application,
-) -> laravel::Result<()> {
+async fn chamber_commands_cannot_be_reused_for_another_location_or_operation(app: Application) -> laravel::Result<()> {
     let (_, token) = operator(true).await?;
     let (_, other_token) = operator(true).await?;
     let input = registration("storage-north", "storage");
@@ -273,7 +271,8 @@ async fn chamber_commands_cannot_be_reused_for_another_actor_location_or_operati
         .token(&other_token)
         .json(input.clone())
         .await
-        .assert_status(409);
+        .assert_ok()
+        .assert_exact_json(response.json());
     let mut change = rename(1);
     change["command_id"] = input["command_id"].clone();
     app.patch(format!("/api/chambers/{id}"))
@@ -679,7 +678,8 @@ async fn chamber_actions_reject_invalid_direct_calls_and_rollback_when_audit_can
     };
     assert!(chambers::register(actor, &input).await.is_err());
     input.kind = "chamber".into();
-    assert!(chambers::register(-1, &input).await.is_err());
+    let missing_actor = i64::MAX;
+    assert!(chambers::register(missing_actor, &input).await.is_err());
     app.assert_database_missing("chambers", json!({"code":"rolled-back"}))
         .await;
     let room = chambers::register(actor, &input).await?;
@@ -687,7 +687,7 @@ async fn chamber_actions_reject_invalid_direct_calls_and_rollback_when_audit_can
     assert!(
         chambers::rename(
             id,
-            -1,
+            missing_actor,
             &chambers::Rename {
                 command_id: str::uuid(),
                 expected_revision: 1,

@@ -67,11 +67,11 @@ pub async fn route_revision(lot: i64) -> laravel::Result<i64> {
 }
 
 pub async fn prepare(lot: i64, movement: i64, correction: &Correction) -> laravel::Result<Replay> {
-    prepare_route(lot, movement, correction, false, None).await
+    prepare_route(lot, movement, correction, false, None, None).await
 }
 
 pub(crate) async fn prepare_managed(lot: i64, movement: i64, correction: &Correction) -> laravel::Result<Replay> {
-    prepare_route(lot, movement, correction, true, None).await
+    prepare_route(lot, movement, correction, true, None, None).await
 }
 
 pub(crate) async fn prepare_intake(
@@ -80,7 +80,16 @@ pub(crate) async fn prepare_intake(
     correction: &Correction,
     origin: Date,
 ) -> laravel::Result<Replay> {
-    prepare_route(lot, movement, correction, true, Some(origin)).await
+    prepare_route(lot, movement, correction, true, Some(origin), None).await
+}
+
+pub(crate) async fn prepare_quantity(
+    lot: i64,
+    movement: i64,
+    correction: &Correction,
+    quantity: &Decimal,
+) -> laravel::Result<Replay> {
+    prepare_route(lot, movement, correction, true, None, Some(quantity)).await
 }
 
 pub fn changes(plan: &Replay) -> Value {
@@ -100,6 +109,7 @@ async fn prepare_route(
     correction: &Correction,
     automatic: bool,
     origin: Option<Date>,
+    resized: Option<&Decimal>,
 ) -> laravel::Result<Replay> {
     let route = db::query!("SELECT movement_id,input_portion_id,command_id,revision_id,revision,status,
         destination_id,quantity::text AS quantity,occurred_on FROM effective_movements WHERE lot_id = {lot} ORDER BY movement_id LIMIT 1001")
@@ -188,6 +198,9 @@ async fn prepare_route(
             if let Some(origin) = origin {
                 input.starts_on = origin;
             }
+            if let Some(quantity) = resized {
+                input.quantity.clone_from(quantity);
+            }
             Input::Existing(input)
         } else if let Some(reference) = overrides.get(&node.movement_id).and_then(|entry| entry.input.as_ref()) {
             if !affected.contains(&reference.movement_id) || reference.movement_id == node.movement_id {
@@ -239,6 +252,15 @@ async fn prepare_route(
             invalid!(descendants => "A movement cannot precede its input or consume a finalized portion.");
         }
         let on = step.definition.occurred_on;
+        // Full transfers follow their input; a partial transfer keeps its declared count unless explicitly edited.
+        if resized.is_some()
+            && !overrides.contains_key(&step.previous.movement_id)
+            && let Some(value) = &step.previous.quantity
+            && super::production_commands::decimal(value, "quantity")?
+                == by_portion[&step.previous.input_portion_id].quantity
+        {
+            step.definition.quantity = Some(available.to_string());
+        }
         if let (Some(destination), Some(value)) = (step.definition.destination_id, &step.definition.quantity) {
             let quantity = super::production_commands::decimal(value, "quantity")?;
             if destination == source || quantity > available {

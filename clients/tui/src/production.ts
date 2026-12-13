@@ -62,13 +62,30 @@ type Incident = {
     description: string;
     occurred_on: string;
     status: string;
-    responsible_actor_id: number | null;
     origin: string;
 };
 export function incidentKeys(item: Incident) {
     const path = `/incidents/${item.id}` as const,
         expected_revision = item.revision;
     const keys = [
+        key(
+            'x',
+            'Eliminar incidencia',
+            edit('production', (api) =>
+                change(
+                    api,
+                    `Eliminar incidencia #${item.id}`,
+                    path,
+                    [],
+                    () => ({ expected_revision }),
+                    [
+                        { label: 'Incidencia', text: item.title },
+                        { text: 'Se retira de la gestión. Se conserva la evidencia histórica.', tone: 'danger' },
+                    ],
+                    'DELETE',
+                ),
+            ),
+        ),
         key(
             't',
             'Gestión',
@@ -78,20 +95,9 @@ export function incidentKeys(item: Incident) {
                     { open: 'Abierta', following: 'Seguimiento', closed: 'Cerrada' },
                     item.status,
                 );
-                const person = select(
-                    'Responsable',
-                    {
-                        keep: item.responsible_actor_id
-                            ? `Conservar · #${item.responsible_actor_id}`
-                            : 'Mantener sin asignar',
-                        me: `Asignarme · #${api.operator!.actor_id}`,
-                        clear: 'Quitar responsable',
-                    },
-                    'keep',
-                );
                 return {
                     title: `Gestión · #${item.id}`,
-                    fields: [status, person],
+                    fields: [status],
                     context: [{ label: 'Incidencia', text: item.title }],
                     submit: (summary) =>
                         api.send(
@@ -99,12 +105,6 @@ export function incidentKeys(item: Incident) {
                             {
                                 expected_revision,
                                 status: status.value,
-                                responsible_actor_id:
-                                    person.value === 'keep'
-                                        ? undefined
-                                        : person.value === 'me'
-                                          ? api.operator!.actor_id
-                                          : null,
                             },
                             summary,
                             'PATCH',
@@ -144,17 +144,14 @@ export function incidentKeys(item: Incident) {
     return keys;
 }
 
-export function editAction(
-    id: number,
-    a: { action_id: string; revision: number; description: string; actor_name: string },
-) {
+export function editAction(id: number, a: { action_id: string; revision: number; description: string }) {
     return edit('production', (api) => {
         const description = text('Descripción', a.description, 10000);
         return {
             title: `Corregir actuación · #${id}`,
             fields: [description],
             context: [
-                { label: 'Autor', text: a.actor_name },
+                { label: 'Revisión', text: String(a.revision) },
                 { label: 'Anterior', text: a.description },
             ],
             submit: (summary) =>
@@ -168,7 +165,7 @@ export function editAction(
     });
 }
 
-export function editLot(id: number, intake = false) {
+export function editLot(id: number, intake: boolean | 'quantity' = false) {
     return edit('production', async (api) => {
         const path = `/lots/${id}` as const;
         const {
@@ -186,6 +183,8 @@ export function editLot(id: number, intake = false) {
                 destination_id: number;
                 chamber_id: number;
                 movement_id: number | null;
+                status: string;
+                due_on: string;
             } | null;
         }>(path);
         const context = [
@@ -205,6 +204,54 @@ export function editLot(id: number, intake = false) {
             );
         }
         if (!entry) throw Error('Sin recepción registrada.');
+        if (intake === 'quantity') {
+            const original = String(data.initial_quantity);
+            const quantity = positive('Piezas iniciales', pieces(original).toString());
+            const route = entry.movement_id
+                ? await corrections(api, {
+                      lot: id,
+                      id: entry.movement_id,
+                      revision: route_revision,
+                      source: entry.chamber_id,
+                      quantity: original,
+                      intake: true,
+                      resize: quantity,
+                      definition: () =>
+                          entry.status === 'pending'
+                              ? { status: 'cancelled', occurred_on: entry.received_on }
+                              : {
+                                    status: 'corrected',
+                                    destination_id: entry.destination_id,
+                                    occurred_on: entry.due_on,
+                                    quantity: quantity.value,
+                                },
+                  })
+                : null;
+            const spec = change(
+                api,
+                'Corregir cantidad inicial',
+                `${path}/quantity`,
+                [quantity],
+                () => {
+                    if (pieces(quantity.value) === pieces(original)) throw Error('La cantidad inicial no ha cambiado.');
+                    return {
+                        expected_revision: data.revision,
+                        expected_route_revision: route_revision,
+                        initial_quantity: quantity.value,
+                        descendants: route?.descendants(),
+                    };
+                },
+                [
+                    ...context,
+                    { label: 'Inicial', text: `${original} ud` },
+                    {
+                        text: 'Los traslados completos siguen el total. Los parciales conservan sus piezas salvo ajuste.',
+                    },
+                ],
+                'PATCH',
+            );
+            return route ? route.guide(spec) : spec;
+        }
         const rooms = intakeRooms(api);
         const previous = api.chambers.find((c) => c.id === entry.destination_id);
         if (previous?.archived_at && entry.movement_id) rooms.push(previous);
@@ -245,8 +292,11 @@ export function editLot(id: number, intake = false) {
             () => ({
                 expected_revision: entry.revision,
                 expected_route_revision: route_revision,
-                received_on: on.value,
-                destination_id: Number(dest.value),
+                received_on: on.value !== entry.received_on ? on.value : undefined,
+                destination_id:
+                    on.value !== entry.received_on && Number(dest.value) === entry.destination_id
+                        ? undefined
+                        : Number(dest.value),
                 descendants: route?.descendants(),
             }),
             [
@@ -261,8 +311,10 @@ export function editLot(id: number, intake = false) {
     });
 }
 
-export function editMovement(id: number, cancel = false) {
+export function editMovement(id: number, mode: 'correct' | 'cancel' | 'redate' | 'direct' = 'correct') {
     return edit('production', async (api) => {
+        const cancel = mode === 'cancel' || mode === 'redate',
+            direct = mode === 'direct';
         const path = `/movements/${id}` as const;
         const { data: m, route_revision } = await api.get<{
             data: {
@@ -271,6 +323,7 @@ export function editMovement(id: number, cancel = false) {
                 lot_created_on: string;
                 revision: number;
                 managed_intake: boolean;
+                status: string;
                 destination_id: number | null;
                 source_chamber_id: number;
                 quantity: string | null;
@@ -280,6 +333,8 @@ export function editMovement(id: number, cancel = false) {
             route_revision: number;
         }>(path);
         if (m.managed_intake) throw Error('El traslado automático se corrige desde la recepción.');
+        if (cancel && (mode === 'redate') !== (m.status === 'cancelled'))
+            throw Error('El estado del movimiento ha cambiado. Actualiza el recorrido.');
         const dest = choice('Destino', destinations(api, m.source_chamber_id), m.destination_id ?? ''),
             qty = positive('Piezas', m.quantity?.replace(/\.0+$/, '') ?? ''),
             on = date('Fecha', m.occurred_on);
@@ -295,12 +350,12 @@ export function editMovement(id: number, cancel = false) {
                 label: 'Movimiento',
                 text: m.destination_id
                     ? `${m.occurred_on} · ${api.chamber(m.destination_id)} · ${m.quantity} ud`
-                    : 'Anulado',
+                    : `${m.occurred_on} · Anulado`,
             },
         ];
         const definition = (): Definition =>
-            cancel
-                ? { status: 'cancelled', occurred_on: m.occurred_on }
+            cancel || (direct && !m.destination_id)
+                ? { status: 'cancelled', occurred_on: on.value }
                 : {
                       status: 'corrected',
                       destination_id: Number(dest.value),
@@ -314,21 +369,45 @@ export function editMovement(id: number, cancel = false) {
             source: m.source_chamber_id,
             quantity: m.input_quantity,
             createdOn: m.lot_created_on,
+            direct,
             definition,
         });
+        function patch() {
+            if (direct) return {};
+            if (mode === 'redate') return on.value === m.occurred_on ? {} : { occurred_on: on.value };
+            const next = definition();
+            if (next.status === 'cancelled' || !m.destination_id) return next;
+            return {
+                ...(next.destination_id !== m.destination_id ? { destination_id: next.destination_id } : {}),
+                ...(pieces(next.quantity) !== pieces(m.quantity!) ? { quantity: next.quantity } : {}),
+                ...(next.occurred_on !== m.occurred_on ? { occurred_on: next.occurred_on } : {}),
+            };
+        }
+        const title = {
+            direct: 'Corregir descendiente del',
+            cancel: 'Anular',
+            redate: 'Corregir fecha de anulación del',
+            correct: m.status === 'cancelled' ? 'Reactivar' : 'Corregir',
+        }[mode];
         return route.guide(
             change(
                 api,
-                `${cancel ? 'Anular' : 'Corregir'} movimiento #${id}`,
+                `${title} movimiento #${id}`,
                 path,
-                cancel ? [] : [dest, qty, on],
-                () => ({
-                    expected_revision: m.revision,
-                    expected_route_revision: route_revision,
-                    ...definition(),
-                    descendants: route.descendants(),
-                    reference_choices: route.references(),
-                }),
+                direct ? [] : cancel ? [on] : [dest, qty, on],
+                () => {
+                    const fields = patch(),
+                        descendants = route.descendants();
+                    if (!Object.keys(fields).length && !descendants?.length)
+                        throw Error('No hay cambios en el movimiento.');
+                    return {
+                        expected_revision: m.revision,
+                        expected_route_revision: route_revision,
+                        ...fields,
+                        descendants,
+                        reference_choices: route.references(),
+                    };
+                },
                 context,
                 'PATCH',
             ),

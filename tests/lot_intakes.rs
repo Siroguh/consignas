@@ -163,7 +163,7 @@ async fn interleaved_backdated_intakes_and_transfers_keep_effective_dates_and_re
 }
 
 #[laravel::test]
-async fn automatic_reference_ties_do_not_block_transfers_and_choices_are_attributed(
+async fn automatic_reference_ties_keep_the_selection_policy_without_authorship(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app, "2026-11-06T11:00:00Z").await?;
@@ -179,7 +179,7 @@ async fn automatic_reference_ties_do_not_block_transfers_and_choices_are_attribu
     let evidence = db::query!("SELECT payload FROM production_commands c JOIN lot_intake_transfers t ON t.command_id=c.id WHERE t.lot_id={first}")
         .scalar::<Value>().await?.unwrap();
     assert_eq!(evidence["reference_policy"], "retain-oldest-otherwise-lowest-lot-id");
-    assert_eq!(evidence["actor_id"], chamber_control::system_actor().await?);
+    assert!(evidence.get("actor_id").is_none());
     app.travel_to("2026-11-20T11:00:00Z".parse::<Timestamp>()?);
     assert_eq!(lot_intakes::sync_due().await?, 2);
     assert_eq!(lot_intakes::sync_due().await?, 0);

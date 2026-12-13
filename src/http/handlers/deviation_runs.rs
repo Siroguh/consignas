@@ -21,7 +21,7 @@ pub async fn index(
     token.authorize(ProductionPolicy::read, ()).await?;
     let take = i64::from(filters.limit) + 1;
     let mut runs = db::query!("SELECT jsonb_build_object('id',id,'chamber_id',chamber_id,'previous_id',previous_id,'generation',generation,
-        'evaluated_through',evaluated_through,'recorded_at',recorded_at,'actor_id',actor_id,'policy_version',policy_version,
+        'evaluated_through',evaluated_through,'recorded_at',recorded_at,'policy_version',policy_version,
         'content_sha256',content_sha256,'reference_count',reference_count,'result_count',result_count,'sealed_at',sealed_at)
         FROM deviation_runs WHERE chamber_id = {chamber.id}
         AND sealed_at IS NOT NULL AND ({filters.before}::bigint IS NULL OR id < {filters.before}) ORDER BY id DESC LIMIT {take}").select_as::<Value>().await?;

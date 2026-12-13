@@ -21,13 +21,13 @@ pub struct StoreMovement {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     Params(portion): Params<i64>,
     Valid(input): Valid<StoreMovement>,
 ) -> laravel::Result<Json<Value>> {
     production::move_portion(
         portion,
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Movement {
             command_id: input.command_id,
             quantity: input.quantity,
@@ -38,5 +38,5 @@ pub async fn store(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }

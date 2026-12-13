@@ -50,6 +50,33 @@ pub struct Filters {
     pub limit: u32,
 }
 
+#[laravel::input]
+#[validate(authorize(ProductionPolicy::write))]
+#[serde(deny_unknown_fields)]
+pub struct DeleteIncident {
+    command_id: laravel::str::Uuid,
+    #[validate(min_value(1))]
+    expected_revision: i32,
+    #[validate(required, max_length(4096))]
+    reason: String,
+}
+
+pub async fn destroy(
+    _: Authenticated<ApiToken>,
+    Params(id): Params<i64>,
+    Valid(input): Valid<DeleteIncident>,
+) -> laravel::Result<Json<Value>> {
+    incidents::delete(
+        id,
+        super::UNATTRIBUTED,
+        input.command_id,
+        input.expected_revision,
+        &input.reason,
+    )
+    .await
+    .map(super::record)
+}
+
 pub async fn index(
     Authenticated(token): Authenticated<ApiToken>,
     Query(filters): Query<Filters>,
@@ -73,13 +100,10 @@ pub async fn show(
     incidents::show(id).await.map(Json)
 }
 
-pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
-    Valid(input): Valid<StoreIncident>,
-) -> laravel::Result<Json<Value>> {
+pub async fn store(_: Authenticated<ApiToken>, Valid(input): Valid<StoreIncident>) -> laravel::Result<Json<Value>> {
     incidents::create(
         input.lot_id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         input.command_id,
         &Note {
             title: input.title,
@@ -88,17 +112,17 @@ pub async fn store(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     Params(id): Params<i64>,
     Valid(input): Valid<EditIncident>,
 ) -> laravel::Result<Json<Value>> {
     incidents::edit(
         id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         input.command_id,
         input.expected_revision,
         &Note {
@@ -108,5 +132,5 @@ pub async fn update(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }

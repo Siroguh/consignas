@@ -18,13 +18,13 @@ pub struct StoreManual {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     chamber: Chamber,
     Valid(input): Valid<StoreManual>,
 ) -> laravel::Result<Json<Value>> {
     manual_setpoints::apply(
         chamber.id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Apply {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
@@ -33,7 +33,7 @@ pub async fn store(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }
 
 #[laravel::query]
@@ -54,7 +54,7 @@ pub async fn index(
     crate::actions::chamber_control::current(chamber.id).await?;
     let take = i64::from(filters.limit) + 1;
     let mut data = db::query!(
-        "SELECT to_jsonb(m) || jsonb_build_object('actor_id', c.actor_id, 'reason', c.reason,
+        "SELECT to_jsonb(m) || jsonb_build_object('reason', c.reason,
          'recorded_at', c.recorded_at, 'ending', to_jsonb(e), 'calendar_history_id',h.id,
          'effective_next_stage_on',CASE WHEN h.id IS NULL THEN m.next_stage_on ELSE (h.snapshot->>'next_stage_on')::date END) FROM manual_setpoints m
          JOIN production_commands c ON c.id = m.command_id LEFT JOIN manual_setpoint_endings e ON e.manual_id = m.id
@@ -68,5 +68,5 @@ pub async fn index(
     let more = data.len() > filters.limit as usize;
     data.truncate(filters.limit as usize);
     let next = more.then(|| data.last().and_then(|row| row["id"].as_i64())).flatten();
-    Ok(Json(json!({"data": data, "next_before": next})))
+    Ok(super::record(json!({"data": data, "next_before": next})))
 }

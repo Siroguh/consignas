@@ -33,7 +33,7 @@ pub enum Change {
 }
 
 pub async fn register(actor: i64, input: &Registration) -> laravel::Result<Value> {
-    let payload = json!({"actor_id": actor, "operation": "created", "input": input});
+    let payload = json!({"operation": "created", "input": input});
     db::transaction(async |_| {
         let archived = lock_source(input.source_id).await?;
         if let Some(result) = replay(input.source_id, input.command_id, &payload).await? {
@@ -73,7 +73,7 @@ pub async fn register(actor: i64, input: &Registration) -> laravel::Result<Value
 
 pub async fn change(sensor: i64, actor: i64, command: &Command, change: Change) -> laravel::Result<Value> {
     let source = Sensor::find_or_fail(sensor).await?.source_id;
-    let payload = json!({"sensor_id": sensor, "actor_id": actor, "command": command, "change": change});
+    let payload = json!({"sensor_id": sensor, "command": command, "change": change});
     db::transaction(async |_| {
         let source_archived = lock_source(source).await?;
         if let Some(result) = replay(source, command.command_id, &payload).await? {
@@ -150,7 +150,7 @@ async fn replay(source: i64, command: Uuid, payload: &Value) -> laravel::Result<
     .select_one_as::<StoredCommand>()
     .await?;
     match stored {
-        Some(stored) if stored.command_payload == *payload => Ok(Some(stored.after_state)),
+        Some(stored) if super::same_command(&stored.command_payload, payload) => Ok(Some(stored.after_state)),
         Some(_) => Err(laravel::abort(409)),
         None => Ok(None),
     }

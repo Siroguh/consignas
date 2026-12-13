@@ -220,7 +220,7 @@ async fn reconcile(
             status:previous.as_ref().map_or_else(|| "open".into(),|p| p.snapshot.status.clone()),
             fact_status:if episode.active { "active" } else { "ended" }.into(),
             ended_on:if episode.active { None } else { Some(episode.ends_at.in_tz(plan_stages::TIMEZONE)?.date()) },
-            responsible_actor_id:previous.and_then(|p| p.snapshot.responsible_actor_id),setpoint_history_id:None,
+            setpoint_history_id:None,
             deviation_run_id:Some(run),deviation_result_position:Some(position_i32),lot_ids:vec![episode.lot_id],findings:vec![],
             recalculation_run_id:Some(run),
         };
@@ -300,7 +300,7 @@ pub async fn run(limit: u32) -> laravel::Result<u32> {
 }
 
 pub async fn show(run: i64) -> laravel::Result<Value> {
-    db::query!("SELECT to_jsonb(r) FROM deviation_runs r WHERE id = {run} AND sealed_at IS NOT NULL")
+    db::query!("SELECT to_jsonb(r)-'actor_id' FROM deviation_runs r WHERE id = {run} AND sealed_at IS NOT NULL")
         .scalar::<Value>()
         .await?
         .or_abort(404)

@@ -34,7 +34,7 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, lot: Lot) -> la
     let remaining = db::query!("SELECT COALESCE(sum(p.quantity), 0)::text FROM lot_portions p JOIN chambers c ON c.id = p.chamber_id
         WHERE p.lot_id = {lot.id} AND c.kind <> 'terminal' AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id = p.id)")
         .scalar::<String>().await?.or_abort(500)?;
-    Ok(Json(
+    Ok(super::record(
         json!({"data": lot, "unfinished_quantity": remaining, "finished": remaining == "0",
             "route_revision": movement_replay::route_revision(lot.id).await?,
             "intake": lot_intakes::snapshot(lot.id).await?,"history_knowledge":crate::actions::lot_history::show(lot.id).await?}),
@@ -56,12 +56,9 @@ pub struct StoreLot {
     reason: String,
 }
 
-pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
-    Valid(input): Valid<StoreLot>,
-) -> laravel::Result<Json<Value>> {
+pub async fn store(_: Authenticated<ApiToken>, Valid(input): Valid<StoreLot>) -> laravel::Result<Json<Value>> {
     lot_intakes::receive(
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Reception {
             command_id: input.command_id,
             code: input.code,
@@ -72,7 +69,7 @@ pub async fn store(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }
 
 #[laravel::input]
@@ -91,13 +88,13 @@ pub struct UpdateLot {
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     lot: Lot,
     Valid(input): Valid<UpdateLot>,
 ) -> laravel::Result<Json<Value>> {
     lot_revisions::rename(
         lot.id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         lot_revisions::Rename {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
@@ -107,5 +104,5 @@ pub async fn update(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }

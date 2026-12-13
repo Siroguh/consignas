@@ -18,6 +18,7 @@ pub mod lot_history;
 pub mod lot_intake_revisions;
 pub mod lot_intakes;
 pub mod lot_portions;
+pub mod lot_quantities;
 pub mod lot_registration_publications;
 pub mod lot_registration_revisions;
 pub mod lot_registrations;
@@ -47,3 +48,27 @@ pub mod sensors;
 pub mod source_processing;
 pub mod sources;
 pub mod terminal_sessions;
+
+// Existing foreign keys require a value. Never associate an operation with the credential used to authorize it.
+const UNATTRIBUTED: i64 = -1;
+
+// Sealed receipts and their nested snapshots can predate anonymous operations.
+fn record(mut data: serde_json::Value) -> laravel::http::Json<serde_json::Value> {
+    fn redact(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.retain(|key, _| {
+                    !matches!(
+                        key.as_str(),
+                        "actor_id" | "actor_name" | "updated_by" | "responsible_actor_id" | "change_responsible"
+                    )
+                });
+                fields.values_mut().for_each(redact);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(redact),
+            _ => {}
+        }
+    }
+    redact(&mut data);
+    laravel::http::Json(data)
+}

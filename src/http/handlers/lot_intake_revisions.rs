@@ -28,13 +28,13 @@ pub struct UpdateIntake {
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     lot: Lot,
     Valid(input): Valid<UpdateIntake>,
 ) -> laravel::Result<Json<Value>> {
     lot_intake_revisions::patch(
         lot.id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         Patch {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
@@ -47,7 +47,7 @@ pub async fn update(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }
 
 #[laravel::query]
@@ -67,7 +67,7 @@ pub async fn index(
     token.authorize(ProductionPolicy::read, ()).await?;
     lot_intake_revisions::history(lot.id, filters.before.map(i64::from), filters.limit)
         .await
-        .map(Json)
+        .map(super::record)
 }
 
 pub async fn show(
@@ -75,5 +75,5 @@ pub async fn show(
     Params((lot, revision)): Params<(i64, i32)>,
 ) -> laravel::Result<Json<Value>> {
     token.authorize(ProductionPolicy::read, ()).await?;
-    lot_intake_revisions::snapshot(lot, revision).await.map(Json)
+    lot_intake_revisions::snapshot(lot, revision).await.map(super::record)
 }

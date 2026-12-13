@@ -27,7 +27,7 @@
 - Cada cámara tiene su propio plan independiente. Copiar otro plan copia sus valores una sola vez; los cambios posteriores no se propagan entre cámaras.
 - Publicar una versión de un plan de cámara la aplica automáticamente desde ese instante, también a los lotes que ya estaban dentro. La antigüedad del lote selecciona el paso y nunca se reinicia al cambiar de versión o cámara.
 - Los registros anteriores conservan la versión aplicada entonces. Los cambios de versión dividen las evaluaciones en el instante exacto de publicación, incluso dentro de un mismo día.
-- Toda versión publicada conserva su contenido, aunque todavía no existan lotes registrados. «Modificar y aplicar plan» crea y aplica una nueva versión desde el instante exacto de publicación, sin alterar condiciones anteriores que puedan necesitar las altas tardías. Cada cambio registra autor, motivo y contenido anterior, y comprueba la revisión esperada.
+- Toda versión publicada conserva su contenido, aunque todavía no existan lotes registrados. «Modificar y aplicar plan» crea y aplica una nueva versión desde el instante exacto de publicación, sin alterar condiciones anteriores que puedan necesitar las altas tardías. Cada cambio registra motivo y contenido anterior, y comprueba la revisión esperada.
 
 ## Piezas, división y movimientos
 
@@ -43,7 +43,7 @@
 - Los movimientos se declaran por día. Se conserva el recorrido declarado cuando hay varios movimientos en el mismo día, sin atribuirles horas físicas inventadas.
 - Solo se registran traslados realizados; un movimiento futuro no se da por hecho.
 - Para relacionar los días con las mediciones se usa la frontera de medianoche de Europe/Madrid. Una porción creada y consumida el mismo día no aporta horas de estancia entre esas operaciones.
-- La hora de registro y su autor son datos de auditoría, no la hora física del traslado.
+- La hora de registro es un dato de auditoría, no la hora física del traslado. Las operaciones de negocio no se atribuyen a personas.
 - La corrección de un movimiento conserva sus originales y reconstruye coherentemente los movimientos posteriores, sin perder cantidades ni procedencias. No se infieren uniones de ramas ni se usa FIFO para inventar procedencias.
 - Cuando una corrección cambia hechos de movimientos posteriores, se muestran los cambios propuestos y se exige su revisión y confirmación expresa antes de publicarlos. La confirmación corresponde al recorrido y a las revisiones examinadas; si cambian, se debe revisar de nuevo. La coherencia matemática no sustituye la confirmación de los hechos.
 - Corregir el código publica otra ficha atribuida, conservando la recepción. La fecha de origen se corrige mediante la admisión para mantener las fechas vinculadas.
@@ -56,12 +56,12 @@
 - Se distinguen el primer destino, la última ubicación conocida, la ocupación actual confirmada y la completitud del recorrido. La ausencia de movimientos aportados no confirma por sí sola la permanencia continua en la última cámara conocida.
 - Una ubicación actual confirmada puede coexistir con lagunas históricas. El control actual se basa en ocupación confirmada; un dato pendiente no se convierte en una ocupación supuesta. La distribución puede incluir varias cámaras y piezas finalizadas.
 - Una laguna de recorrido no es una cantidad cero, una finalización ni una estancia en una cámara inventada. No se atribuyen lecturas ni desviaciones de una cámara a un tramo cuya presencia allí no se conoce. La ausencia de lecturas durante una estancia conocida mantiene su tratamiento específico.
-- Al completar información o corregirla se conservan la declaración anterior, su autor y la fecha real de registro, además de las fechas efectivas de los hechos. Completar la historia no autoriza a inventar consignas registradas ni actuaciones físicas pasadas.
+- Al completar información o corregirla se conservan la declaración anterior y la fecha real de registro, además de las fechas efectivas de los hechos. Completar la historia no autoriza a inventar consignas registradas ni actuaciones físicas pasadas.
 
 ## Consignas manuales
 
 - Consigna aplicada y lectura medida son evidencias diferentes. Una consigna que se aparta de la natural del lote genera su propia incidencia, sin esperar una lectura fuera de rango.
-- Una excepción manual conserva condiciones previstas y aplicadas, autor, motivo e inicio.
+- Una excepción manual conserva condiciones previstas y aplicadas, motivo e inicio.
 - Termina en el siguiente cambio de etapa, al entrar en vigor otro plan, al cambiar la referencia, al vaciarse la cámara o al retirarla/sustituirla expresamente.
 - En la etapa final no hay un vencimiento de etapa ficticio; siguen aplicándose las otras causas de terminación.
 - Una corrección de origen actualiza el control al registrarse. Si cambia la referencia o su etapa, termina la excepción activa. Si conserva ambas, mantiene sus límites hasta la nueva frontera de calendario.
@@ -81,7 +81,7 @@
 - Una división dentro de una estancia continua no reinicia el contador. Una nueva regla/etapa o una estancia discontinua inicia su propio cómputo. Las porciones simultáneas no multiplican el tiempo transcurrido.
 - El sensor fijo pertenece a su cámara durante todo el histórico, independientemente de cuándo se registró. Se atribuyen al lote solo las ventanas de sus estancias conocidas. Si hay un traslado físico documentado del sensor se respetan los tramos de cada cámara.
 - El estado del hecho y la gestión humana son independientes. Recuperar las condiciones no cierra automáticamente el expediente humano.
-- Un recálculo puede retirar, dividir o unir hechos detectados. Conserva los cálculos anteriores y los enlaces entre resultados; no traslada automáticamente actuaciones ni responsables entre expedientes.
+- Un recálculo puede retirar, dividir o unir hechos detectados. Conserva los cálculos anteriores y los enlaces entre resultados; no traslada automáticamente actuaciones entre expedientes.
 - Los cálculos conservan las versiones exactas de planes, movimientos, fichas, resúmenes y decisiones utilizadas. Un trabajo obsoleto no sustituye resultados más recientes.
 
 ## Mediciones y recuperación

@@ -213,7 +213,7 @@ async fn temperature_incident(s: &Setup) -> laravel::Result<Value> {
 }
 
 #[laravel::test]
-async fn missing_readings_create_an_attributed_incident_and_sealed_evidence_after_eight_hours(
+async fn missing_readings_create_an_incident_and_sealed_evidence_after_eight_hours(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app, None).await?;
@@ -295,7 +295,7 @@ async fn recovery_keeps_the_same_incident_and_preserves_closed_management_and_ac
     process().await?;
     let first = temperature_incident(&s).await?;
     let id = first["id"].as_i64().unwrap();
-    incidents::manage(id, s.actor, str::uuid(), 1, "closed", Some(Some(s.actor))).await?;
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
     incidents::action(id, s.actor, str::uuid(), None, "Se revisó el lote.").await?;
     app.travel_to("2026-12-08T11:30:00Z".parse::<Timestamp>()?);
     receive(
@@ -311,7 +311,7 @@ async fn recovery_keeps_the_same_incident_and_preserves_closed_management_and_ac
     assert_eq!(incident["id"], id);
     assert_eq!(incident["status"], "closed");
     assert_eq!(incident["fact_status"], "ended");
-    assert_eq!(incident["responsible_actor_id"], s.actor);
+    assert!(incident.get("responsible_actor_id").is_none());
     assert_eq!(
         incidents::actions(id, None, 50).await?["data"][0]["description"],
         "Se revisó el lote."
@@ -648,7 +648,7 @@ async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_w
     assert_eq!(portion["created_on"], "2026-11-10");
     assert_eq!(portion["lot_code"], "LOT-CONDITIONS");
     assert_eq!(portion["lot_revision_id"], revision_id);
-    incidents::manage(id, s.actor, str::uuid(), 1, "closed", Some(Some(s.actor))).await?;
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
     incidents::action(id, s.actor, str::uuid(), None, "Se revisó la documentación de origen.").await?;
     app.patch(format!("/api/lots/{}/intake", s.lot))
         .token(&s.token)
@@ -943,7 +943,7 @@ async fn retrospective_reappearances_link_previous_evidence_and_closed_incidents
     process().await?;
     let original = temperature_incident(&s).await?;
     let id = original["id"].as_i64().unwrap();
-    incidents::manage(id, s.actor, str::uuid(), 1, "closed", None).await?;
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
     assert_eq!(incidents::show(id).await?["data"]["new_evidence_since_closure"], false);
     app.travel_to("2026-12-08T12:00:00Z".parse::<Timestamp>()?);
     process().await?;

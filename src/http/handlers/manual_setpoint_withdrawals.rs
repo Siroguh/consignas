@@ -18,13 +18,13 @@ pub struct StoreWithdrawal {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     chamber: Chamber,
     Valid(input): Valid<StoreWithdrawal>,
 ) -> laravel::Result<Json<Value>> {
     manual_setpoints::withdraw(
         chamber.id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Withdrawal {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
@@ -33,5 +33,5 @@ pub async fn store(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }

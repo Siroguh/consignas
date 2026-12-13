@@ -1,4 +1,5 @@
 import type { Api } from './api';
+import { history, chamberHistory } from './history';
 import type { Rule, Step } from './commands';
 import { change, climate, decimal, edit, positive, select, text, type Field, type Spec } from './operations';
 import {
@@ -17,7 +18,7 @@ import {
     type Sheet,
 } from './views';
 
-type Plan = { id: number; code: string; name: string; chamber_id: number | null };
+type Plan = { id: number; code: string; name: string; chamber_id: number | null; archived_at?: string | null };
 export type Version = { plan_id: number; title: string; revision: number; steps: (Step & { id: number })[] };
 export type Draft = {
     plan?: number;
@@ -31,8 +32,8 @@ export type Draft = {
 export const draftTarget = (page: { plan?: number; chamber?: number }) =>
     page.plan ? (`/plans/${page.plan}/versions` as const) : (`/chambers/${page.chamber!}/plan` as const);
 
-export async function plans(api: Api, copyTo?: number): Promise<Sheet> {
-    const data = await api.pages<Plan>('/plans');
+export async function plans(api: Api, copyTo?: number, archived = false): Promise<Sheet> {
+    const data = await api.pages<Plan>('/plans', { include_archived: archived });
     const create = edit('plans', (api) => {
         const code = text('Código', '', 100),
             name = text('Nombre', '', 255);
@@ -41,7 +42,12 @@ export async function plans(api: Api, copyTo?: number): Promise<Sheet> {
     return {
         title: copyTo ? `▤ Copiar plan a ${api.chamber(copyTo)}` : '▤ Planes',
         columns: [col('Plan'), col('Cámara', 18), col('Código', 22, true)],
-        keys: copyTo ? [] : [key('a', 'Nuevo plan', create)],
+        keys: copyTo
+            ? []
+            : [
+                  key('a', 'Nuevo plan', create),
+                  key('x', archived ? 'Solo activos' : 'Incluir archivados', { kind: 'plans', archived: !archived }),
+              ],
         rows: data.map((p) =>
             table(
                 {
@@ -56,9 +62,30 @@ export async function plans(api: Api, copyTo?: number): Promise<Sheet> {
                             { label: 'Cámara', text: p.chamber_id ? api.chamber(p.chamber_id) : 'Plantilla' },
                         ],
                     ),
-                    keys: copyTo ? [] : planKeys(api, p.chamber_id ?? undefined, p.id).filter((k) => k.key !== 'b'),
+                    keys: copyTo
+                        ? [
+                              key(
+                                  'c',
+                                  'Copiar versión vigente directamente',
+                                  edit('plans', (api) => {
+                                      if (api.planDraft(`/chambers/${copyTo}/plan`))
+                                          throw Error('Ya hay un borrador para esta cámara.');
+                                      return change(
+                                          api,
+                                          `Copiar a ${api.chamber(copyTo)}`,
+                                          `/chambers/${copyTo}/plan`,
+                                          [],
+                                          () => ({ source_plan_id: p.id }),
+                                          [{ label: 'Origen', text: `${p.name} · versión vigente al confirmar` }],
+                                      );
+                                  }),
+                              ),
+                          ]
+                        : planKeys(api, p.chamber_id ?? undefined, p.id).filter(
+                              (k) => k.key !== 'b' && (!p.archived_at || !['e', 't'].includes(k.key)),
+                          ),
                 },
-                cell(p.name, 'accent'),
+                cell(p.archived_at ? `${p.name} · Archivado` : p.name, 'accent'),
                 cell(p.chamber_id ? api.chamber(p.chamber_id) : 'Plantilla', 'humidity'),
                 cell(p.code, 'lilac'),
             ),
@@ -75,6 +102,34 @@ export const planKeys = (
 ) => {
     const keys = [key('b', 'Planes', { kind: 'plans' })];
     if (plan) keys.push(key('h', 'Versiones', { kind: 'versions', id: plan }));
+    if (plan) keys.push(key('v', 'Registro de ediciones', history('Ediciones del plan', `/plans/${plan}/edits`)));
+    if (plan && !chamber)
+        keys.push(
+            key(
+                't',
+                'Renombrar plantilla',
+                edit('plans', async (api) => {
+                    const path = `/plans/${plan}` as const;
+                    const { data } = await api.get<{ data: Plan & { name_revision: number } }>(path);
+                    if (data.chamber_id || data.archived_at)
+                        throw Error('Solo se pueden renombrar plantillas activas.');
+                    const name = text('Nombre', data.name, 255);
+                    return change(
+                        api,
+                        'Renombrar plantilla',
+                        path,
+                        [name],
+                        () => ({ name: name.value, expected_revision: data.name_revision }),
+                        [
+                            { label: 'Anterior', text: data.name },
+                            { label: 'Código', text: data.code },
+                        ],
+                        'PATCH',
+                    );
+                }),
+            ),
+        );
+    if (chamber) keys.push(key('y', 'Plan histórico y evaluaciones', chamberHistory(chamber)));
     if (
         api.can('plans') &&
         (!chamber || api.chambers.some((c) => c.id === chamber && c.kind === 'chamber' && !c.archived_at))
@@ -114,7 +169,7 @@ type DraftPage = {
 };
 export type PlanPage =
     | DraftPage
-    | { kind: 'plans'; copyTo?: number }
+    | { kind: 'plans'; copyTo?: number; archived?: boolean }
     | { kind: 'definition' | 'versions'; id: number }
     | { kind: 'version'; id: number; revision: number };
 export async function versions(api: Api, id: number): Promise<Sheet> {
@@ -122,7 +177,6 @@ export async function versions(api: Api, id: number): Promise<Sheet> {
         revision: number;
         published_at: string;
         title: string;
-        actor_id: number;
         reason: string;
         step_count: number;
     };
@@ -137,7 +191,6 @@ export async function versions(api: Api, id: number): Promise<Sheet> {
                 section(`Versión ${v.revision}`),
                 { label: 'Título', text: v.title },
                 { label: 'Fecha', text: stamp(v.published_at) },
-                { label: 'Operador', text: `#${v.actor_id}` },
                 { label: 'Motivo', text: v.reason },
             ];
             return table(

@@ -17,13 +17,10 @@ pub struct Store {
     document: Document,
 }
 
-pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
-    Valid(input): Valid<Store>,
-) -> laravel::Result<Json<Value>> {
+pub async fn store(_: Authenticated<ApiToken>, Valid(input): Valid<Store>) -> laravel::Result<Json<Value>> {
     lot_registrations::save(
         None,
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Save {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
@@ -32,17 +29,17 @@ pub async fn store(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     Params(id): Params<i64>,
     Valid(input): Valid<Store>,
 ) -> laravel::Result<Json<Value>> {
     lot_registrations::save(
         Some(id),
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Save {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
@@ -51,7 +48,7 @@ pub async fn update(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }
 
 #[laravel::query]
@@ -87,5 +84,5 @@ pub async fn show(
     Params(id): Params<i64>,
 ) -> laravel::Result<Json<Value>> {
     token.authorize(ProductionPolicy::read, ()).await?;
-    lot_registrations::show(id).await.map(Json)
+    lot_registrations::show(id).await.map(super::record)
 }

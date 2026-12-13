@@ -17,17 +17,17 @@ pub struct Store {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     Params(id): Params<i64>,
     Valid(input): Valid<Store>,
 ) -> laravel::Result<Json<Value>> {
     lot_registrations::publish(
         id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         input.command_id,
         input.expected_revision,
         &input.reason,
     )
     .await
-    .map(Json)
+    .map(super::record)
 }

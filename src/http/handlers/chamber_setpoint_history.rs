@@ -30,5 +30,5 @@ pub async fn index(
     let next = more
         .then(|| data.last().and_then(|row| row["revision"].as_i64()))
         .flatten();
-    Ok(Json(json!({"data": data, "next_before": next})))
+    Ok(super::record(json!({"data": data, "next_before": next})))
 }

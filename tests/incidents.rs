@@ -1,6 +1,6 @@
 #[path = "support/stock.rs"]
 mod stock;
-use app::actions::api_tokens;
+use app::actions::{api_tokens, production_commands};
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -52,6 +52,49 @@ async fn create(app: &Application, s: &Setup) -> Value {
 }
 
 #[laravel::test]
+async fn deleting_an_incident_removes_it_from_management_and_preserves_evidence(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let incident = create(&app, &s).await;
+    let path = format!("/api/incidents/{}", incident["id"]);
+    let (_, reader) = api_tokens::issue(s.actor, "reader", false, false, false, 1).await?;
+    let mut body = json!({"command_id":str::uuid(),"expected_revision":2,"reason":"Duplicada"});
+    app.delete(&path)
+        .token(&reader)
+        .json(body.clone())
+        .await
+        .assert_status(403);
+    app.delete(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(409);
+    body["expected_revision"] = json!(1);
+    let deleted = app.delete(&path).token(&s.token).json(body.clone()).await;
+    deleted.assert_ok().assert_json_path("deleted", true);
+    app.delete(&path)
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_exact_json(deleted.json());
+    app.get(&path).token(&s.token).await.assert_status(404);
+    app.get(format!("/api/incidents?lot_id={}", s.lot))
+        .token(&s.token)
+        .await
+        .assert_json_count_at("data", 0);
+    app.post(format!("{path}/actions"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"description":"Late"}))
+        .await
+        .assert_status(404);
+    app.assert_database_count("incident_revisions", 1).await;
+    app.assert_database_count("incident_deletions", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_manual_incident_needs_only_title_and_description_and_defaults_to_madrid_today(
     app: Application,
 ) -> laravel::Result<()> {
@@ -60,7 +103,8 @@ async fn a_manual_incident_needs_only_title_and_description_and_defaults_to_madr
     assert_eq!(incident["occurred_on"], "2026-12-09");
     assert_eq!(incident["category"], "observation");
     assert_eq!(incident["origin"], "manual");
-    assert_eq!(incident["actor_id"], s.actor);
+    assert!(incident.get("actor_id").is_none());
+    assert!(incident.get("updated_by").is_none());
     assert_eq!(incident["status"], "open");
     assert_eq!(incident["fact_status"], "recorded");
     assert_eq!(incident["lots"][0]["id"], s.lot);
@@ -95,7 +139,49 @@ async fn command_ids_replay_original_receipts_even_across_midnight(app: Applicat
 }
 
 #[laravel::test]
-async fn edits_keep_previous_text_dates_and_actor_and_can_detect_stale_forms(app: Application) -> laravel::Result<()> {
+async fn replay_redacts_old_receipts_without_rewriting_history(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let incident = create(&app, &s).await;
+    let id = incident["id"].as_i64().unwrap();
+    let key = str::uuid();
+    let payload = json!({"actor_id":s.actor,"operation":"incident_status","incident_id":id,"status":"open",
+        "expected_revision":1,"change_responsible":false,"responsible_actor_id":null});
+    let command = production_commands::begin(
+        key,
+        s.actor,
+        "incident",
+        production_commands::today()?,
+        "Apertura",
+        &payload,
+    )
+    .await?;
+    let receipt = json!({"data":{"id":id,"actor_id":s.actor,"updated_by":s.actor,"responsible_actor_id":null,
+        "status":"open","details":[{"actor_name":"Operador","reason":"Apertura"}]}});
+    production_commands::seal(command, receipt.clone()).await?;
+
+    let path = format!("/api/incidents/{id}/management");
+    app.patch(&path)
+        .token(&s.token)
+        .json(json!({"command_id":key,"expected_revision":1,"status":"open"}))
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({"data":{"id":id,"status":"open","details":[{"reason":"Apertura"}]}}));
+    app.patch(&path)
+        .token(&s.token)
+        .json(json!({"command_id":key,"expected_revision":1,"status":"closed"}))
+        .await
+        .assert_status(409);
+    assert_eq!(
+        db::query!("SELECT receipt FROM production_commands WHERE id={command}")
+            .scalar::<Value>()
+            .await?,
+        Some(receipt)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn edits_keep_previous_text_and_dates_and_can_detect_stale_forms(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     let incident = create(&app, &s).await;
     let path = format!("/api/incidents/{}", incident["id"]);
@@ -124,7 +210,7 @@ async fn edits_keep_previous_text_dates_and_actor_and_can_detect_stale_forms(app
         .assert_ok()
         .assert_json_path("data.0.title", "Revisión del lote")
         .assert_json_path("data.0.occurred_on", "2026-12-09")
-        .assert_json_path("data.0.actor_id", s.actor);
+        .assert_json_missing_path("data.0.actor_id");
     let immutable: laravel::Result<()> = db::transaction(async |_| {
         db::query!("UPDATE incident_revisions SET description = 'rewrite'")
             .update()
@@ -157,6 +243,11 @@ async fn followup_actions_and_management_preserve_the_incident_and_their_own_his
         .json(
             json!({"command_id":str::uuid(),"expected_revision":1,"status":"following","responsible_actor_id":s.actor}),
         )
+        .await
+        .assert_unprocessable();
+    app.patch(format!("{path}/management"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"status":"following"}))
         .await
         .assert_ok()
         .assert_json_path("data.status", "following")
@@ -191,14 +282,13 @@ async fn followup_actions_and_management_preserve_the_incident_and_their_own_his
         .json(json!({"command_id":str::uuid(),"expected_revision":2,"status":"closed"}))
         .await
         .assert_ok()
-        .assert_json_path("data.status", "closed")
-        .assert_json_path("data.responsible_actor_id", s.actor);
-    app.patch(format!("{path}/management"))
-        .token(&s.token)
-        .json(json!({"command_id":str::uuid(),"expected_revision":3,"status":"closed","responsible_actor_id":null}))
-        .await
+        .assert_json_path("data.status", "closed");
+    let revisions = app.get(format!("{path}/revisions")).token(&s.token).await;
+    revisions
         .assert_ok()
-        .assert_json_path("data.responsible_actor_id", Value::Null);
+        .assert_json_missing_path("data.0.actor_id")
+        .assert_json_missing_path("data.0.actor_name");
+    assert!(revisions.json()["data"][0].get("responsible_actor_id").is_none());
     app.assert_database_count("incidents", 2).await;
     Ok(())
 }
@@ -335,7 +425,7 @@ async fn current_actions_paginate_latest_revisions_without_resurrecting_old_text
         .assert_json_count_at("data", 2)
         .assert_json_path("data.0.description", "Primera corregida")
         .assert_json_path("data.1.description", "Primera original")
-        .assert_json_path("data.1.actor_id", s.actor)
+        .assert_json_missing_path("data.1.actor_id")
         .assert_json_path("next_before", Value::Null);
     assert_eq!(history.json()["data"][0]["previous_id"], older.json()["data"][0]["id"]);
     assert_ne!(
@@ -409,7 +499,7 @@ async fn action_views_enforce_read_access_and_scope_history_to_its_incident(app:
 }
 
 #[laravel::test]
-async fn action_corrections_replay_receipts_detect_stale_edits_and_record_the_correcting_actor(
+async fn action_corrections_replay_receipts_and_detect_stale_edits_without_personal_attribution(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
@@ -456,22 +546,31 @@ async fn action_corrections_replay_receipts_detect_stale_edits_and_record_the_co
         .token(&s.token)
         .json(corrected)
         .await
-        .assert_status(409);
+        .assert_ok()
+        .assert_exact_json(edit.json());
     app.get(format!("{path}?view=current"))
         .token(&s.token)
         .await
         .assert_ok()
         .assert_json_count_at("data", 1)
-        .assert_json_path("data.0.actor_id", actor)
+        .assert_json_missing_path("data.0.actor_id")
+        .assert_json_missing_path("data.0.actor_name")
         .assert_json_path("data.0.revision", 2);
     app.get(format!("{path}?action_id={action_id}"))
         .token(&s.token)
         .await
         .assert_ok()
         .assert_json_count_at("data", 2)
-        .assert_json_path("data.1.actor_id", s.actor)
+        .assert_json_missing_path("data.1.actor_id")
         .assert_json_path("data.1.description", "Primera comprobación");
     app.assert_database_count("incident_action_revisions", 2).await;
+    let attributed = db::query!(
+        "SELECT EXISTS(SELECT 1 FROM incident_action_revisions r JOIN production_commands c ON r.command_id=c.id
+        WHERE r.actor_id IN ({actor},{s.actor}) OR c.actor_id IN ({actor},{s.actor}) OR jsonb_exists(c.payload,'actor_id'))"
+    )
+    .scalar::<bool>()
+    .await?;
+    assert_eq!(attributed, Some(false));
     db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
     Ok(())
 }

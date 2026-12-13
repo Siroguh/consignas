@@ -6,12 +6,14 @@ use serde_json::Value;
 
 use super::ApiToken;
 
-#[model]
+#[model(table = "effective_plans")]
 pub struct Plan {
     pub id: i64,
     pub code: String,
     pub name: String,
+    pub name_revision: i32,
     pub created_at: Timestamp,
+    #[serde(skip)]
     pub actor_id: i64,
     pub reason: String,
     pub command_id: Uuid,

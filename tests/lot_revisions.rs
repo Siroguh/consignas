@@ -57,7 +57,7 @@ async fn changing_a_lot_code_keeps_its_receipt_and_route_and_rejects_stale_edits
         .token(&token)
         .await
         .assert_ok()
-        .assert_json_path("actor_id", actor);
+        .assert_json_missing_path("actor_id");
     app.get(format!("{path}/route"))
         .token(&token)
         .await

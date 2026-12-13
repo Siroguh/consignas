@@ -42,11 +42,56 @@ async fn create(app: &Application, token: &str) -> i64 {
 }
 
 #[laravel::test]
-async fn plan_creation_is_attributed_repeatable_and_unique(app: Application) -> laravel::Result<()> {
-    let (actor, token) = credential(false, true).await?;
+async fn rename_template_preserves_code_and_published_versions(app: Application) -> laravel::Result<()> {
+    let (_, token) = credential(false, true).await?;
+    let (_, reader) = credential(true, false).await?;
+    let id = create(&app, &token).await;
+    let path = format!("/api/plans/{id}");
+    let published = app
+        .post(format!("{path}/versions"))
+        .token(&token)
+        .json(publication(0))
+        .await;
+    published.assert_ok();
+    let mut body =
+        json!({"command_id":str::uuid(),"name":"Jamón reserva","expected_revision":0,"reason":"Clarificar plantilla"});
+    app.patch(&path)
+        .token(&reader)
+        .json(body.clone())
+        .await
+        .assert_status(403);
+    let saved = app.patch(&path).token(&token).json(body.clone()).await;
+    saved.assert_ok().assert_json_path("name_revision", 1);
+    app.patch(&path)
+        .token(&token)
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(saved.json());
+    body["command_id"] = json!(str::uuid());
+    app.patch(&path).token(&token).json(body).await.assert_status(409);
+    app.get(&path)
+        .token(&reader)
+        .await
+        .assert_ok()
+        .assert_json_path("data.name", "Jamón reserva")
+        .assert_json_path("data.code", "curacion")
+        .assert_json_path("current_revision", 1)
+        .assert_json_path("current_version", published.json());
+    app.get(format!("{path}/edits"))
+        .token(&reader)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.before_content.name", "Curación de jamón");
+    Ok(())
+}
+
+#[laravel::test]
+async fn plan_creation_is_anonymous_repeatable_and_unique(app: Application) -> laravel::Result<()> {
+    let (_, token) = credential(false, true).await?;
     let input = registration();
     let response = app.post("/api/plans").token(&token).json(input.clone()).await;
-    response.assert_ok().assert_json_path("actor_id", actor);
+    response.assert_ok().assert_json_missing_path("actor_id");
     let original = response.json();
     let id = original["id"].as_i64().unwrap();
     assert!(original.get("command_payload").is_none());
@@ -92,13 +137,13 @@ async fn plan_creation_is_attributed_repeatable_and_unique(app: Application) -> 
 async fn published_plans_preserve_exact_limits_all_rules_and_final_lot_condition(
     app: Application,
 ) -> laravel::Result<()> {
-    let (actor, token) = credential(false, true).await?;
+    let (_, token) = credential(false, true).await?;
     let id = create(&app, &token).await;
     let path = format!("/api/plans/{id}/versions");
     let response = app.post(&path).token(&token).json(publication(0)).await;
     response
         .assert_ok()
-        .assert_json_path("actor_id", actor)
+        .assert_json_missing_path("actor_id")
         .assert_json_path("revision", 1)
         .assert_json_path("temperature_unit", "°C")
         .assert_json_path("humidity_unit", "%")

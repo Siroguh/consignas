@@ -85,6 +85,122 @@ async fn assert_constraints() -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn resizing_an_intake_replays_whole_and_partial_branches_only_after_review(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let received = receive(&app, &s, "2026-11-10").await;
+    let lot = received["lot_id"].as_i64().unwrap();
+    let initial = received["portion_id"].as_i64().unwrap();
+    let split=app.post(format!("/api/lot-portions/{initial}/movements")).token(&s.token).json(json!({
+        "command_id":str::uuid(),"destination_id":s.terminal,"quantity":"4","occurred_on":"2026-12-09","reason":"Finish part"
+    })).await;
+    split.assert_ok();
+    let remainder = split.json()["remainder_portion_id"].as_i64().unwrap();
+    app.post(format!("/api/lot-portions/{remainder}/movements")).token(&s.token).json(json!({
+        "command_id":str::uuid(),"destination_id":s.other,"quantity":"6","occurred_on":"2026-12-09","reason":"Move all remaining"
+    })).await.assert_ok();
+    let path = format!("/api/lots/{lot}/quantity");
+    let before = route(&app, &s, lot).await;
+    let mut body = correction(&app, &s, lot).await;
+    body["initial_quantity"] = json!("3");
+    app.patch(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(422);
+    body["initial_quantity"] = json!("8");
+    let preview = app.patch(&path).token(&s.token).json(body.clone()).await;
+    preview
+        .assert_ok()
+        .assert_json_path("review_required", true)
+        .assert_json_path("changes.movements.0.after.quantity", "8")
+        .assert_json_path("changes.movements.1.after.quantity", "4")
+        .assert_json_path("changes.movements.2.after.quantity", "4");
+    body["reviewed_changes"] = json!({});
+    app.patch(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(409);
+    assert_eq!(route(&app, &s, lot).await, before);
+    body["reviewed_changes"] = preview.json()["changes"].clone();
+    let saved = app.patch(&path).token(&s.token).json(body.clone()).await;
+    saved.assert_ok().assert_json_path("revision", 1);
+    app.patch(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(saved.json());
+    body["command_id"] = json!(str::uuid());
+    app.patch(&path).token(&s.token).json(body).await.assert_status(409);
+    app.get(format!("/api/lots/{lot}"))
+        .token(&s.token)
+        .await
+        .assert_json_path("unfinished_quantity", "4");
+    let after = route(&app, &s, lot).await;
+    let mut adjusted = json!({"command_id":str::uuid(),"expected_revision":1,"expected_route_revision":after["route_revision"],
+        "initial_quantity":"3","reason":"Recount partial", "descendants":[{"movement_id":split.json()["operation_id"],"expected_revision":1,
+        "definition":{"status":"corrected","quantity":"2","occurred_on":"2026-12-09","destination_id":s.terminal}}]});
+    let preview = app.patch(&path).token(&s.token).json(adjusted.clone()).await;
+    preview
+        .assert_ok()
+        .assert_json_path("changes.movements.2.after.quantity", "1");
+    adjusted["reviewed_changes"] = preview.json()["changes"].clone();
+    app.patch(&path).token(&s.token).json(adjusted).await.assert_ok();
+    app.get(format!("/api/lots/{lot}/revisions"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.initial_quantity", "3")
+        .assert_json_path("data.1.initial_quantity", "8")
+        .assert_json_path("data.2.initial_quantity", "10")
+        .assert_json_path("data.2.receipt", received);
+    app.get(format!("/api/lots/{lot}"))
+        .token(&s.token)
+        .await
+        .assert_json_path("unfinished_quantity", "1");
+    assert_constraints().await
+}
+
+#[laravel::test]
+async fn pending_quantity_correction_survives_later_intake_transfer(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let received = receive(&app, &s, "2026-12-08").await;
+    let lot = received["lot_id"].as_i64().unwrap();
+    let path = format!("/api/lots/{lot}/quantity");
+    let mut body = correction(&app, &s, lot).await;
+    for invalid in ["0", "1.5", "-1", "10"] {
+        body["initial_quantity"] = json!(invalid);
+        app.patch(&path)
+            .token(&s.token)
+            .json(body.clone())
+            .await
+            .assert_status(422);
+    }
+    body["initial_quantity"] = json!("14");
+    let preview = app.patch(&path).token(&s.token).json(body.clone()).await;
+    preview.assert_ok().assert_json_count_at("changes.movements", 0);
+    body["reviewed_changes"] = preview.json()["changes"].clone();
+    app.patch(&path).token(&s.token).json(body).await.assert_ok();
+    let mut date = correction(&app, &s, lot).await;
+    date["received_on"] = json!("2026-11-10");
+    app.patch(format!("/api/lots/{lot}/intake"))
+        .token(&s.token)
+        .json(date)
+        .await
+        .assert_ok();
+    assert_eq!(route(&app, &s, lot).await["movements"][0]["quantity"], "14");
+    app.get(format!("/api/lots/{lot}/revisions/2"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("initial_quantity", "14");
+    assert_constraints().await
+}
+
+#[laravel::test]
 async fn pending_intake_correction_versions_date_and_destination_with_exact_retries(
     app: Application,
 ) -> laravel::Result<()> {
@@ -126,7 +242,7 @@ async fn pending_intake_correction_versions_date_and_destination_with_exact_retr
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("data.0.actor_id", s.actor)
+        .assert_json_missing_path("data.0.actor_id")
         .assert_json_path("next_before", 1);
     app.get(format!("{history}?limit=1&before=1"))
         .token(&s.token)
