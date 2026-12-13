@@ -463,7 +463,9 @@ export class App {
         for (const s of this.stacks) {
             // A report or a detail opened as text holds the old rows, not a reloadable resource.
             for (let i = s.length - 1; i > 0; i--) {
-                const kind = s[i]!.page.kind;
+                const page = s[i]!.page;
+                const kind = page.kind;
+                if ('saved' in receipt && kind === 'incident' && page.id === receipt.deletedIncident) s.splice(i);
                 if (kind === 'report' || kind === 'text' || kind === 'snapshot') s.splice(i, 1);
             }
             for (const entry of s) {
@@ -473,7 +475,9 @@ export class App {
             }
         }
         if ('saved' in receipt) {
-            this.notice = 'Cambios guardados';
+            this.notice = receipt.deletedIncident
+                ? `Incidencia #${receipt.deletedIncident} eliminada`
+                : 'Cambios guardados';
             const page = this.here.page;
             if (page.kind === 'mapping' && page.id === receipt.mapping) this.stack.pop();
             if (page.kind === 'registrationBatch' && page.id === receipt.registration) this.stack.pop();

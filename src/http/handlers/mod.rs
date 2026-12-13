@@ -18,6 +18,7 @@ pub mod lot_history;
 pub mod lot_intake_revisions;
 pub mod lot_intakes;
 pub mod lot_portions;
+pub mod lot_quantities;
 pub mod lot_registration_publications;
 pub mod lot_registration_revisions;
 pub mod lot_registrations;

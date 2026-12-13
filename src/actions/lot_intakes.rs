@@ -196,7 +196,7 @@ async fn transfer(lot: i64, sync_before: bool) -> laravel::Result<bool> {
                 for chamber in &chambers {control::sync(*chamber,commands::today()?,actor,"synchronized",None).await?;}
             }
             validate_destination(intake.destination_id, false).await?;
-            let quantity = db::query!("SELECT initial_quantity::text FROM lots WHERE id={lot}")
+            let quantity = db::query!("SELECT initial_quantity::text FROM effective_lots WHERE id={lot}")
                 .scalar::<String>().await?.or_abort(404)?;
             super::movement_revisions::replay_managed(movement, actor, &super::movement_revisions::Correction {
                 command_id: str::uuid(),

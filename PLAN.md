@@ -2,7 +2,7 @@
 
 ## Objetivo
 
-Cubrir desde OpenTUI las operaciones de negocio que admite la API. Mantener independientes el cliente de terminal y la integración de Home Assistant. Queda fuera el apartado 8 de la auditoría: operaciones para las que no existe soporte en la API. El historial de evaluaciones automáticas sí forma parte del alcance.
+Cubrir desde OpenTUI las operaciones de negocio que admite la API. Mantener independientes el cliente de terminal y la integración de Home Assistant. Del apartado 8 de la auditoría se incluyen solo la eliminación de incidencias, la corrección de cantidades y el cambio de nombre de plantillas.
 
 ## Orden de trabajo y criterios de aceptación
 
@@ -11,7 +11,8 @@ Cubrir desde OpenTUI las operaciones de negocio que admite la API. Mantener inde
 3. **Cámaras, planes y evaluaciones.** Consultar el plan por día o instante, los sensores por instante, las consignas manuales y sus finalizaciones, las ediciones de planes y los cambios de catálogo y asignaciones. Abrir cualquier evaluación automática, incluso sin incidencia, con contexto, reglas, evidencia, episodios, estado de procesamiento y errores.
 4. **Mediciones y diagnóstico.** Permitir periodos pasados de hasta 31 días. Mostrar los resúmenes originales de cinco minutos, su procedencia y la cobertura física. Analizar desviaciones con límites y duración configurables, distinguiendo tiempo medido y supuesto. Consultar fuentes, sensores por fuente y procesamiento, también de elementos archivados. No interpolar ni convertir estadísticas recuperadas en muestras físicas.
 5. **Filtros y edición avanzada.** Combinar filtros de incidencias. Editar altas incompletas, insertar, quitar y reordenar movimientos preservando sus ramas. Corregir campos o descendientes con revisión de efectos. Copiar directamente un plan vigente sin perder borradores. Mantener la asignación fija como opción habitual y ofrecer por separado periodos, incertidumbre, huecos y desvinculación completa.
-6. **Verificación local.** Probar lecturas con permisos de consulta, navegación, paginación, cambios de ramas, validación de intervalos, confirmaciones, revisiones concurrentes y reintentos. Comprobar tipos, formato, pruebas y análisis estático del cliente y del servidor con datos internos.
+6. **Correcciones de negocio.** Eliminar incidencias de la gestión conservando su evidencia. Corregir la cantidad inicial con revisión previa de traslados completos, parciales y restos. Renombrar una plantilla sin cambiar el código ni sus versiones publicadas.
+7. **Verificación y entrega.** Probar lecturas con permisos de consulta, navegación, paginación, cambios de ramas, validación de intervalos, confirmaciones, revisiones concurrentes y reintentos. Comprobar tipos, formato, pruebas y análisis estático del cliente y del servidor con datos internos. Fusionar tras superar la CI y desplegar las imágenes publicadas en Dokploy.
 
 ## Límites
 

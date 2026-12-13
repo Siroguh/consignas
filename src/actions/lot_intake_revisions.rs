@@ -119,7 +119,7 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
         let lot_correction = lot_revisions::Correction {
             command_id: str::uuid(), expected_revision: current.revision,
             expected_route_revision: movement_replay::route_revision(lot).await?,
-            code: current.code.clone(), created_on: received_on, reason: input.reason.clone(),
+            code: current.code.clone(), created_on: received_on, initial_quantity:None, reason: input.reason.clone(),
         };
         let lot_payload = json!({"operation":"correct_lot","lot_id":lot,"intake_command_id":command,"input":lot_correction});
         // Make reference selection observe the final origin before any route replay changes occupancy...

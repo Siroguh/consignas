@@ -51,6 +51,7 @@ export type Receipt =
     | { incident_id: number }
     | {
           saved: true;
+          deletedIncident?: number;
           registration?: number;
           mapping?: number;
           plan?: number;
@@ -311,6 +312,7 @@ export class Api {
                 throw Error('Falta el comprobante.');
             if (result.plan_id && !JSON.parse(command.body).source_plan_id) this.savePlanDraft(command.path);
             clear();
+            if (incident && command.method === 'DELETE') return { saved: true, deletedIncident: incident };
             if (incident) return { incident_id: incident };
             if (lot) return { operation_id: result.operation_id!, lot_id: lot };
             const sensor =

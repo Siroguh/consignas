@@ -15,6 +15,8 @@ pub struct Correction {
     pub expected_route_revision: i64,
     pub code: String,
     pub created_on: Date,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_quantity: Option<laravel::numeric::Decimal>,
     pub reason: String,
 }
 
@@ -44,6 +46,7 @@ pub async fn rename(lot: i64, actor: i64, input: Rename) -> laravel::Result<Valu
             expected_route_revision: input.expected_route_revision,
             code: input.code,
             created_on: before.created_on,
+            initial_quantity: None,
             reason: input.reason,
         };
         let chambers =
@@ -64,7 +67,7 @@ pub async fn rename(lot: i64, actor: i64, input: Rename) -> laravel::Result<Valu
 }
 
 pub(crate) struct Staged {
-    command: i64,
+    pub(super) command: i64,
     id: i64,
     before: Lot,
 }
@@ -81,8 +84,8 @@ pub(crate) async fn stage(actor: i64, input: &Correction, payload: &Value, befor
     let command = commands::begin(input.command_id, actor, "correct_lot", today, &input.reason, payload).await?;
     let revision = before.revision + 1;
     let id = db::query!(
-        "INSERT INTO lot_revisions(lot_id,revision,previous_id,command_id,code,created_on)
-            VALUES ({lot},{revision},{before.revision_id},{command},{input.code},{input.created_on}) RETURNING id"
+        "INSERT INTO lot_revisions(lot_id,revision,previous_id,command_id,code,created_on,initial_quantity)
+            VALUES ({lot},{revision},{before.revision_id},{command},{input.code},{input.created_on},{input.initial_quantity}) RETURNING id"
     )
     .insert_returning_id()
     .await?
@@ -136,7 +139,8 @@ pub async fn history(lot: i64, before: Option<i64>, limit: u32) -> laravel::Resu
         FROM lots l WHERE l.id = {lot}
         UNION ALL SELECT id,lot_id,revision,previous_id,command_id,code,created_on FROM lot_revisions WHERE lot_id = {lot}
     ) SELECT to_jsonb(v) || jsonb_build_object('recorded_at',c.recorded_at,'reason',c.reason,
-        'unit',l.unit,'initial_quantity',l.initial_quantity::text,'receipt',c.receipt)
+        'unit',l.unit,'initial_quantity',COALESCE((SELECT initial_quantity FROM lot_revisions q WHERE q.lot_id=v.lot_id
+            AND q.revision<=v.revision AND q.initial_quantity IS NOT NULL ORDER BY q.revision DESC LIMIT 1),l.initial_quantity)::text,'receipt',c.receipt)
         FROM versions v JOIN production_commands c ON c.id = v.command_id JOIN lots l ON l.id = v.lot_id
         WHERE c.sealed_at IS NOT NULL AND ({before}::bigint IS NULL OR v.revision < {before}) ORDER BY v.revision DESC LIMIT {take}")
         .select_as::<Value>().await?;

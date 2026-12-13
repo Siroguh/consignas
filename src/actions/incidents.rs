@@ -103,7 +103,7 @@ pub async fn edit(id: i64, actor: i64, key: Uuid, expected: i32, note: &Note) ->
         if let Some(receipt) = commands::replay(key, &payload).await? {
             return Ok(receipt);
         }
-        let origin = lock(id).await?;
+        let origin = lock_visible(id).await?;
         if origin != "manual" {
             return Err(laravel::abort(409));
         }
@@ -139,7 +139,7 @@ pub async fn manage(id: i64, actor: i64, key: Uuid, expected: i32, status: &str)
         if let Some(receipt) = commands::replay(key, &payload).await? {
             return Ok(receipt);
         }
-        lock(id).await?;
+        lock_visible(id).await?;
         let previous = latest(id).await?.or_abort(404)?;
         check_revision(&previous, expected)?;
         let mut snapshot = previous.snapshot;
@@ -174,7 +174,7 @@ pub async fn action(
         "description":description,"expected_revision":expected});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(key, &payload).await? { return Ok(receipt); }
-        lock(id).await?;
+        lock_visible(id).await?;
         let previous = if let Some(action) = action {
             Some(db::query!("SELECT id, revision FROM incident_action_revisions WHERE incident_id = {id} AND action_id = {action}
                 ORDER BY revision DESC LIMIT 1").select_one_as::<ActionRevision>().await?.or_abort(404)?)
@@ -189,6 +189,40 @@ pub async fn action(
             VALUES ({id},{action_id},{revision},{previous_id},{description},{actor},{now},{command})").insert().await?;
         commands::seal(command, json!({"incident_id":id,"action_id":action_id,"revision":revision,"description":description})).await
     }).await
+}
+
+pub async fn delete(id: i64, actor: i64, key: Uuid, expected: i32, reason: &str) -> laravel::Result<Value> {
+    let payload = json!({"operation":"incident_delete","incident_id":id,"expected_revision":expected,"reason":reason});
+    db::transaction(async |_| {
+        if let Some(receipt) = commands::replay(key, &payload).await? {
+            return Ok(receipt);
+        }
+        lock_visible(id).await?;
+        check_revision(&latest(id).await?.or_abort(404)?, expected)?;
+        let command = commands::begin(key, actor, "incident", commands::today()?, reason, &payload).await?;
+        db::query!("INSERT INTO incident_deletions(incident_id,command_id) VALUES({id},{command})")
+            .insert()
+            .await?;
+        commands::seal(
+            command,
+            json!({"incident_id":id,"deleted":true,"revision":expected,"operation_id":command}),
+        )
+        .await
+    })
+    .await
+}
+
+// Reconciliation still tracks deleted automatic episodes so the same evidence cannot recreate them.
+async fn lock_visible(id: i64) -> laravel::Result<String> {
+    let origin = lock(id).await?;
+    if db::query!("SELECT incident_id FROM incident_deletions WHERE incident_id={id}")
+        .scalar::<i64>()
+        .await?
+        .is_some()
+    {
+        return Err(laravel::abort(404));
+    }
+    Ok(origin)
 }
 
 pub async fn lock(id: i64) -> laravel::Result<String> {
@@ -249,7 +283,7 @@ pub async fn show(id: i64) -> laravel::Result<Value> {
             FROM incident_findings f JOIN lot_portions p ON p.id = f.portion_id JOIN lots l ON l.id = f.lot_id WHERE f.revision_id = r.id),'[]'::jsonb))
         FROM incidents i JOIN incident_categories c ON c.code = i.category
         JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
-        WHERE i.id = {id}").scalar::<Value>().await?.or_abort(404)?;
+        WHERE i.id = {id} AND NOT EXISTS(SELECT 1 FROM incident_deletions WHERE incident_id=i.id)").scalar::<Value>().await?.or_abort(404)?;
     Ok(json!({"data":data}))
 }
 
@@ -287,6 +321,7 @@ pub async fn list(criteria: impl Into<Criteria>, before: Option<i64>, limit: u32
             WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
             AND (managed.deviation_run_id IS DISTINCT FROM r.deviation_run_id OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)) AS new_evidence) e
         WHERE ({fact_status}::text IS NULL OR r.fact_status={fact_status})
+            AND NOT EXISTS(SELECT 1 FROM incident_deletions WHERE incident_id=i.id)
             AND ({chamber}::bigint IS NULL OR i.chamber_id={chamber})
             AND ({status}::text IS NULL OR r.status={status})
             AND ({new_evidence}::boolean IS NULL OR e.new_evidence={new_evidence})

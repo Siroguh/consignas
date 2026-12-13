@@ -75,3 +75,33 @@ pub async fn store(_: Authenticated<ApiToken>, Valid(input): Valid<StorePlan>) -
     .await
     .map(Json)
 }
+
+#[laravel::input]
+#[validate(authorize(PlanPolicy::write))]
+#[serde(deny_unknown_fields)]
+pub struct RenameTemplate {
+    command_id: Uuid,
+    #[validate(min_value(0), max_value(2147483646))]
+    expected_revision: i32,
+    #[validate(required, max_length(255))]
+    name: String,
+    #[validate(required, max_length(4096))]
+    reason: String,
+}
+
+pub async fn update(
+    _: Authenticated<ApiToken>,
+    plan: Plan,
+    Valid(input): Valid<RenameTemplate>,
+) -> laravel::Result<Json<Value>> {
+    plans::rename_template(
+        plan.id,
+        super::UNATTRIBUTED,
+        input.command_id,
+        input.expected_revision,
+        &input.name,
+        &input.reason,
+    )
+    .await
+    .map(super::record)
+}

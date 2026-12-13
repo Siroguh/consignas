@@ -77,6 +77,7 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
         ['v · b', 'En movimiento: revisiones · comprobante'],
         ['d', 'Corregir un movimiento posterior'],
         ['e · c', 'Editar lote · Corregir recepción'],
+        ['t', 'Corregir cantidad inicial y revisar los parciales'],
         ['a', 'Anotar incidencia en el lote'],
         ['a', 'Añadir laguna en el recorrido'],
         ['e · x', 'Corregir o anular un movimiento o una laguna'],
@@ -99,10 +100,12 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
         ['D · E · F', 'Evidencia nueva · Cerradas · Todas'],
         ['t', 'Cambiar estado de gestión'],
         ['e', 'Editar incidencia manual'],
+        ['x', 'Eliminar incidencia'],
         ['a · c', 'Añadir o corregir una actuación'],
     ]);
     group('Planes', [
         ['a · e', 'Crear o editar plan'],
+        ['t', 'Renombrar plantilla'],
         ['h', 'Historial de versiones'],
         ['v · x', 'Ediciones · Incluir u ocultar archivados'],
         ['c', 'Al copiar: aplicar la versión vigente del servidor'],

@@ -103,7 +103,7 @@ async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) 
         if let Some(id) = id {
             return Plan::find_or_fail(id).await;
         }
-        let plan = Plan::query()
+        let mut plan = Plan::query()
             .filter(Plan::command_id.eq(input.command_id))
             .first()
             .await?
@@ -111,7 +111,57 @@ async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) 
         if !super::same_command(&plan.command_payload, &payload) {
             return Err(laravel::abort(409));
         }
+        plan.name.clone_from(&input.name);
+        plan.name_revision = 0;
         Ok(plan)
+    })
+    .await
+}
+
+pub async fn rename_template(
+    plan: i64,
+    actor: i64,
+    key: Uuid,
+    expected: i32,
+    name: &str,
+    reason: &str,
+) -> laravel::Result<Value> {
+    let payload = json!({"operation":"rename_template","name":name,"expected_revision":expected,"reason":reason});
+    db::transaction(async |_| {
+        db::query!("SELECT id FROM plans WHERE id={plan} FOR UPDATE")
+            .scalar::<i64>()
+            .await?
+            .or_abort(404)?;
+        if let Some(stored) =
+            db::query!("SELECT command_payload,receipt FROM plan_edits WHERE plan_id={plan} AND command_id={key}")
+                .select_one_as::<EditReceipt>()
+                .await?
+        {
+            if stored.command_payload != payload {
+                return Err(laravel::abort(409));
+            }
+            return Ok(stored.receipt);
+        }
+        let current = Plan::find_or_fail(plan).await?;
+        if current.chamber_id.is_some() || current.archived_at.is_some() || current.name_revision != expected {
+            return Err(laravel::abort(409));
+        }
+        let name = name.trim();
+        if name.is_empty() || current.name == name || reason.trim().is_empty() {
+            return Err(laravel::abort(422));
+        }
+        let revision = expected + 1;
+        let before = json!({"name":current.name,"name_revision":expected});
+        let receipt = json!({"id":plan,"name":name,"name_revision":revision});
+        let now = laravel::now();
+        db::query!(
+            "INSERT INTO plan_edits(plan_id,command_id,command_payload,actor_id,recorded_at,reason,
+                before_content,receipt,template_name,name_revision)
+            VALUES({plan},{key},{payload},{actor},{now},{reason},{before},{receipt},{name},{revision})"
+        )
+        .insert()
+        .await?;
+        Ok(receipt)
     })
     .await
 }

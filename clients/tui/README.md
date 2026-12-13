@@ -64,6 +64,10 @@ En la lista de planes, `x` incluye archivados y `v` abre el registro de edicione
 
 **Incidencias.** `f` cambia de filtro, `/` busca por lote y `g` combina hecho, gestión, evidencia, cámara y lote. `a` registra una incidencia desde el lote o una actuación desde el expediente. `t` cambia el estado de gestión, `e` corrige una anotación manual y `c` corrige la actuación seleccionada. `h` abre revisiones, `b` todas las actuaciones y `v` el historial de la elegida. Cerrar la gestión no pone fin al hecho físico.
 
+En la ficha de incidencia, `x` elimina la incidencia de la gestión y conserva la evidencia. En `P`, `t` renombra una plantilla activa sin publicar una versión ni cambiar su código.
+
+En la ficha del lote, `t` corrige las piezas iniciales. «Mantener recorrido» ajusta los traslados completos y conserva el número de piezas de los parciales. Si faltan piezas, elige «Ajustar movimientos y ramas». Revisa las salidas y los restos calculados antes de confirmar con `s`.
+
 ## Seguimiento
 
 **Sensores:** `g` sensores · `z` 6/24/72 h · `b` anterior · `d` siguiente · `v` ahora.

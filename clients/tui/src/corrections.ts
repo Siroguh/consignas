@@ -23,6 +23,7 @@ type Root = {
     quantity: string;
     createdOn?: string;
     intake?: boolean;
+    resize?: Field;
     direct?: boolean;
     definition: () => Definition;
 };
@@ -53,7 +54,7 @@ function outputs(
     add('remainder', room, available - quantity);
 }
 
-function adjustment(api: Api, m: Movement, original: string) {
+function adjustment(api: Api, m: Movement, original: string, followTotal: boolean) {
     const prefix = `#${m.movement_id} · `;
     const input = choice(prefix + 'Origen', [], original);
     const status = select(prefix + 'Estado', { corrected: 'Traslado', cancelled: 'Anulado' }, m.status);
@@ -80,7 +81,7 @@ function adjustment(api: Api, m: Movement, original: string) {
                 : {
                       status: 'corrected',
                       destination_id: m.destination_id!,
-                      quantity: m.quantity!,
+                      quantity: followTotal ? source.quantity.toString() : m.quantity!,
                       occurred_on: m.occurred_on,
                   }
             : status.value === 'cancelled'
@@ -127,7 +128,8 @@ export async function corrections(api: Api, root: Root) {
                 continue;
             }
             affected.push(next);
-            edits.push(adjustment(api, next, `${parent.movement_id}:${o.branch}`));
+            const full = !!root.resize && next.quantity != null && pieces(next.quantity) === pieces(o.quantity);
+            edits.push(adjustment(api, next, `${parent.movement_id}:${o.branch}`, full));
         }
     const ties = new Map<number, Field>();
     for (const room of snapshot?.chambers ?? []) {
@@ -164,7 +166,7 @@ export async function corrections(api: Api, root: Root) {
         const stock = new Map<string, Portion>();
         const definition = root.definition();
         if (since && definition.occurred_on < since) throw Error(`La porción está disponible desde ${since}.`);
-        outputs(api, stock, root.id, root.source, pieces(root.quantity), definition);
+        outputs(api, stock, root.id, root.source, pieces(root.resize?.value ?? root.quantity), definition);
         const descendants = edits
             .slice(0, count)
             .map((e, i) => e.take(stock, root.direct ? i !== Number(mode.value) : mode.value === 'keep'));

@@ -69,6 +69,24 @@ export function incidentKeys(item: Incident) {
         expected_revision = item.revision;
     const keys = [
         key(
+            'x',
+            'Eliminar incidencia',
+            edit('production', (api) =>
+                change(
+                    api,
+                    `Eliminar incidencia #${item.id}`,
+                    path,
+                    [],
+                    () => ({ expected_revision }),
+                    [
+                        { label: 'Incidencia', text: item.title },
+                        { text: 'Se retira de la gestión. Se conserva la evidencia histórica.', tone: 'danger' },
+                    ],
+                    'DELETE',
+                ),
+            ),
+        ),
+        key(
             't',
             'Gestión',
             edit('production', (api) => {
@@ -147,7 +165,7 @@ export function editAction(id: number, a: { action_id: string; revision: number;
     });
 }
 
-export function editLot(id: number, intake = false) {
+export function editLot(id: number, intake: boolean | 'quantity' = false) {
     return edit('production', async (api) => {
         const path = `/lots/${id}` as const;
         const {
@@ -165,6 +183,8 @@ export function editLot(id: number, intake = false) {
                 destination_id: number;
                 chamber_id: number;
                 movement_id: number | null;
+                status: string;
+                due_on: string;
             } | null;
         }>(path);
         const context = [
@@ -184,6 +204,54 @@ export function editLot(id: number, intake = false) {
             );
         }
         if (!entry) throw Error('Sin recepción registrada.');
+        if (intake === 'quantity') {
+            const original = String(data.initial_quantity);
+            const quantity = positive('Piezas iniciales', pieces(original).toString());
+            const route = entry.movement_id
+                ? await corrections(api, {
+                      lot: id,
+                      id: entry.movement_id,
+                      revision: route_revision,
+                      source: entry.chamber_id,
+                      quantity: original,
+                      intake: true,
+                      resize: quantity,
+                      definition: () =>
+                          entry.status === 'pending'
+                              ? { status: 'cancelled', occurred_on: entry.received_on }
+                              : {
+                                    status: 'corrected',
+                                    destination_id: entry.destination_id,
+                                    occurred_on: entry.due_on,
+                                    quantity: quantity.value,
+                                },
+                  })
+                : null;
+            const spec = change(
+                api,
+                'Corregir cantidad inicial',
+                `${path}/quantity`,
+                [quantity],
+                () => {
+                    if (pieces(quantity.value) === pieces(original)) throw Error('La cantidad inicial no ha cambiado.');
+                    return {
+                        expected_revision: data.revision,
+                        expected_route_revision: route_revision,
+                        initial_quantity: quantity.value,
+                        descendants: route?.descendants(),
+                    };
+                },
+                [
+                    ...context,
+                    { label: 'Inicial', text: `${original} ud` },
+                    {
+                        text: 'Los traslados completos siguen el total. Los parciales conservan sus piezas salvo ajuste.',
+                    },
+                ],
+                'PATCH',
+            );
+            return route ? route.guide(spec) : spec;
+        }
         const rooms = intakeRooms(api);
         const previous = api.chambers.find((c) => c.id === entry.destination_id);
         if (previous?.archived_at && entry.movement_id) rooms.push(previous);

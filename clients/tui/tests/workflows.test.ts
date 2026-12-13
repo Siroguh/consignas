@@ -9,7 +9,7 @@ import { analysisKeys } from '../src/diagnostics';
 import { lotHistory, runs } from '../src/history';
 import { App } from '../src/index';
 import { Form, recovery } from '../src/operations';
-import { editMovement } from '../src/production';
+import { editMovement, incidentKeys } from '../src/production';
 import { Terminal } from '../src/terminal';
 import { load, series, type Page, type Shortcut, type Target } from '../src/views';
 
@@ -138,6 +138,125 @@ test('combined incident filters keep negative evidence, lot and chamber across p
         { ...criteria, before: 32 },
     ]);
     expect(writes).toHaveLength(0);
+});
+
+test('quantity corrections follow full transfers and can change a partial that would exceed stock', async () => {
+    const { api, writes } = client((path) => {
+        if (path === '/lots/5')
+            return {
+                data: { code: 'L-5', initial_quantity: '10', created_on: '2025-01-01', revision: 2 },
+                route_revision: 7,
+                history_knowledge: { gaps: [] },
+                unfinished_quantity: '10',
+                intake: {
+                    movement_id: 11,
+                    status: 'transferred',
+                    chamber_id: 1,
+                    destination_id: 2,
+                    due_on: '2025-01-16',
+                },
+            };
+        if (path === '/lots/5/route')
+            return {
+                route_revision: 7,
+                movements: [
+                    {
+                        movement_id: 11,
+                        input_portion_id: 1,
+                        outputs: [{ id: 2, branch: 'moved', quantity: '10', chamber_id: 2 }],
+                    },
+                    {
+                        movement_id: 12,
+                        input_portion_id: 2,
+                        status: 'corrected',
+                        quantity: '10',
+                        destination_id: 3,
+                        occurred_on: '2025-01-17',
+                        revision: 0,
+                        outputs: [{ id: 3, branch: 'moved', quantity: '10', chamber_id: 3 }],
+                    },
+                    {
+                        movement_id: 13,
+                        input_portion_id: 3,
+                        status: 'corrected',
+                        quantity: '5',
+                        destination_id: 2,
+                        occurred_on: '2025-01-18',
+                        revision: 1,
+                        outputs: [
+                            { id: 4, branch: 'moved', quantity: '5', chamber_id: 2 },
+                            { id: 5, branch: 'remainder', quantity: '5', chamber_id: 3 },
+                        ],
+                    },
+                ],
+            };
+        throw Error(path);
+    }, true);
+    Object.assign(api, { portions: async () => [] });
+    const target = shortcut(await load(api, { kind: 'lot', id: 5 }), 't');
+    await expect(submit(api, target, '4', 'keep', 'Recuento')).rejects.toThrow('Movimiento #13');
+    await submit(api, target, '7', 'keep', 'Recuento');
+    expect(writes).toEqual([
+        {
+            path: '/lots/5/quantity',
+            method: 'PATCH',
+            body: { initial_quantity: '7', expected_revision: 2, expected_route_revision: 7, reason: 'Recuento' },
+        },
+    ]);
+    await submit(
+        api,
+        target,
+        '4',
+        'edit',
+        undefined,
+        undefined,
+        undefined,
+        '4',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        '2',
+        undefined,
+        'Ajustar parcial',
+    );
+    expect(writes[1]?.body).toMatchObject({
+        initial_quantity: '4',
+        descendants: [
+            { movement_id: 12, definition: { quantity: '4' } },
+            { movement_id: 13, definition: { quantity: '2' } },
+        ],
+    });
+});
+
+test('deleting an incident and renaming an active template use the relevant revision', async () => {
+    const template = { id: 9, code: 'BASE', name: 'Base', chamber_id: null, name_revision: 3 };
+    const { api, writes } = client(() => ({ data: template, current_revision: 7 }), true);
+    Object.assign(api, {
+        pages: async () => [
+            template,
+            { ...template, id: 10, archived_at: '2025-01-01' },
+            { ...template, id: 11, chamber_id: 1 },
+        ],
+        planDraft: () => undefined,
+    });
+    const list = await load(api, { kind: 'plans', archived: true });
+    expect(list.rows.map((r) => r.keys?.some((k) => k.key === 't'))).toEqual([true, false, false]);
+    await submit(api, shortcut(list.rows[0]!, 't'), 'Reserva', 'Etiqueta');
+    const keys = incidentKeys({
+        id: 4,
+        title: 'Duplicada',
+        description: 'Doble',
+        revision: 2,
+        occurred_on: '2025-01-01',
+        status: 'open',
+        origin: 'automatic',
+    });
+    await submit(api, shortcut({ keys }, 'x'), 'Duplicada');
+    expect(writes).toEqual([
+        { path: '/plans/9', method: 'PATCH', body: { name: 'Reserva', expected_revision: 3, reason: 'Etiqueta' } },
+        { path: '/incidents/4', method: 'DELETE', body: { expected_revision: 2, reason: 'Duplicada' } },
+    ]);
 });
 
 test('direct plan copies respect drafts and submit only the source and reason', async () => {

@@ -52,6 +52,49 @@ async fn create(app: &Application, s: &Setup) -> Value {
 }
 
 #[laravel::test]
+async fn deleting_an_incident_removes_it_from_management_and_preserves_evidence(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let incident = create(&app, &s).await;
+    let path = format!("/api/incidents/{}", incident["id"]);
+    let (_, reader) = api_tokens::issue(s.actor, "reader", false, false, false, 1).await?;
+    let mut body = json!({"command_id":str::uuid(),"expected_revision":2,"reason":"Duplicada"});
+    app.delete(&path)
+        .token(&reader)
+        .json(body.clone())
+        .await
+        .assert_status(403);
+    app.delete(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(409);
+    body["expected_revision"] = json!(1);
+    let deleted = app.delete(&path).token(&s.token).json(body.clone()).await;
+    deleted.assert_ok().assert_json_path("deleted", true);
+    app.delete(&path)
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_exact_json(deleted.json());
+    app.get(&path).token(&s.token).await.assert_status(404);
+    app.get(format!("/api/incidents?lot_id={}", s.lot))
+        .token(&s.token)
+        .await
+        .assert_json_count_at("data", 0);
+    app.post(format!("{path}/actions"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"description":"Late"}))
+        .await
+        .assert_status(404);
+    app.assert_database_count("incident_revisions", 1).await;
+    app.assert_database_count("incident_deletions", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_manual_incident_needs_only_title_and_description_and_defaults_to_madrid_today(
     app: Application,
 ) -> laravel::Result<()> {

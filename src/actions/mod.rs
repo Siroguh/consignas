@@ -11,6 +11,7 @@ pub mod ingestion_sources;
 pub mod lot_history;
 pub mod lot_intake_revisions;
 pub mod lot_intakes;
+pub mod lot_quantities;
 pub mod lot_registrations;
 pub mod lot_revisions;
 pub mod manual_setpoints;

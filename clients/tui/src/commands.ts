@@ -54,6 +54,9 @@ export type Changes = {
     [path: `/lot-registrations/${number}`]: Revision & { document: RegistrationDocument };
     [path: `/lot-registrations/${number}/publication`]: Revision;
     [path: `/lots/${number}`]: RouteRevision & { code: string };
+    [path: `/lots/${number}/quantity`]: RouteRevision & { initial_quantity: string; descendants?: Descendant[] };
+    [path: `/incidents/${number}`]: Revision;
+    [path: `/plans/${number}`]: Revision & { name: string };
     [path: `/lots/${number}/intake`]: RouteRevision & {
         received_on?: string;
         destination_id?: number;

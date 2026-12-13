@@ -82,7 +82,7 @@ export async function plans(api: Api, copyTo?: number, archived = false): Promis
                               ),
                           ]
                         : planKeys(api, p.chamber_id ?? undefined, p.id).filter(
-                              (k) => k.key !== 'b' && (!p.archived_at || k.key !== 'e'),
+                              (k) => k.key !== 'b' && (!p.archived_at || !['e', 't'].includes(k.key)),
                           ),
                 },
                 cell(p.archived_at ? `${p.name} · Archivado` : p.name, 'accent'),
@@ -103,6 +103,32 @@ export const planKeys = (
     const keys = [key('b', 'Planes', { kind: 'plans' })];
     if (plan) keys.push(key('h', 'Versiones', { kind: 'versions', id: plan }));
     if (plan) keys.push(key('v', 'Registro de ediciones', history('Ediciones del plan', `/plans/${plan}/edits`)));
+    if (plan && !chamber)
+        keys.push(
+            key(
+                't',
+                'Renombrar plantilla',
+                edit('plans', async (api) => {
+                    const path = `/plans/${plan}` as const;
+                    const { data } = await api.get<{ data: Plan & { name_revision: number } }>(path);
+                    if (data.chamber_id || data.archived_at)
+                        throw Error('Solo se pueden renombrar plantillas activas.');
+                    const name = text('Nombre', data.name, 255);
+                    return change(
+                        api,
+                        'Renombrar plantilla',
+                        path,
+                        [name],
+                        () => ({ name: name.value, expected_revision: data.name_revision }),
+                        [
+                            { label: 'Anterior', text: data.name },
+                            { label: 'Código', text: data.code },
+                        ],
+                        'PATCH',
+                    );
+                }),
+            ),
+        );
     if (chamber) keys.push(key('y', 'Plan histórico y evaluaciones', chamberHistory(chamber)));
     if (
         api.can('plans') &&

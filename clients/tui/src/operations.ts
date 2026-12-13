@@ -333,6 +333,12 @@ export function recovery(command: Command, api: Api, review = false): Detail[] {
     const changes = body.reviewed_changes;
     const effects: Detail[] = [];
     if (changes) {
+        if (changes.initial_quantity)
+            effects.push(section('Cantidad inicial'), {
+                label: api.chamber(changes.chamber_id),
+                text: `${changes.before_quantity} → ${changes.initial_quantity} ud`,
+                tone: 'accent',
+            });
         if (changes.received_on)
             effects.push(section('Recepción corregida'), {
                 label: changes.received_on,

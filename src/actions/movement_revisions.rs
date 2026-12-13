@@ -263,13 +263,47 @@ async fn apply(
         payload,
     )
     .await?;
+    let receipts = write_steps(lot, actor, root, &input.reason, &plan).await?;
+    check_stock(lot, &archived_before).await?;
+    let mut setpoints = Vec::new();
+    for chamber in &plan.chambers {
+        if automatic {
+            production::reselect_automatic(*chamber, today, actor, root, "reference_replaced").await?;
+        } else {
+            production::reselect(
+                *chamber,
+                today,
+                actor,
+                root,
+                choices.get(chamber).copied(),
+                "reference_replaced",
+            )
+            .await?;
+        }
+        setpoints.push(control::sync(*chamber, today, actor, "movement_corrected", Some(root)).await?);
+        db::query!("UPDATE chamber_controls SET last_operation_on = GREATEST(last_operation_on, {today}) WHERE chamber_id = {chamber}").update().await?;
+    }
+    let mut receipt = receipts.first().cloned().or_abort(500)?;
+    receipt["setpoints"] = json!(setpoints);
+    receipt["replayed_movements"] = json!(receipts);
+    receipt["route_revision"] = json!(replay::route_revision(lot).await?);
+    commands::seal(root, receipt).await
+}
+
+pub(super) async fn write_steps(
+    lot: i64,
+    actor: i64,
+    root: i64,
+    reason: &str,
+    plan: &replay::Replay,
+) -> laravel::Result<Vec<Value>> {
     let mut rebuilt = BTreeMap::new();
     let mut receipts = Vec::new();
     for step in &plan.steps {
-        let command = if step.previous.movement_id == movement {
+        let command = if receipts.is_empty() {
             root
         } else {
-            commands::begin(str::uuid(), actor, "correct_movement", step.definition.occurred_on, &input.reason,
+            commands::begin(str::uuid(), actor, "correct_movement", step.definition.occurred_on, reason,
                     &json!({"operation":"replay_movement","root_command_id":root,"movement_id":step.previous.movement_id,"definition":step.definition})).await?
         };
         let source = match &step.input {
@@ -311,6 +345,13 @@ async fn apply(
         }
         receipts.push(receipt);
     }
+    Ok(receipts)
+}
+
+pub(super) async fn check_stock(
+    lot: i64,
+    archived_before: &BTreeMap<i64, laravel::numeric::Decimal>,
+) -> laravel::Result<()> {
     db::query!("SELECT validate_lot_route({lot})").statement().await?;
     if archived_stock(lot)
         .await?
@@ -319,32 +360,10 @@ async fn apply(
     {
         invalid!(destination_id => "Restore the archived chamber before restoring current stock into it.");
     }
-    let mut setpoints = Vec::new();
-    for chamber in &plan.chambers {
-        if automatic {
-            production::reselect_automatic(*chamber, today, actor, root, "reference_replaced").await?;
-        } else {
-            production::reselect(
-                *chamber,
-                today,
-                actor,
-                root,
-                choices.get(chamber).copied(),
-                "reference_replaced",
-            )
-            .await?;
-        }
-        setpoints.push(control::sync(*chamber, today, actor, "movement_corrected", Some(root)).await?);
-        db::query!("UPDATE chamber_controls SET last_operation_on = GREATEST(last_operation_on, {today}) WHERE chamber_id = {chamber}").update().await?;
-    }
-    let mut receipt = receipts.first().cloned().or_abort(500)?;
-    receipt["setpoints"] = json!(setpoints);
-    receipt["replayed_movements"] = json!(receipts);
-    receipt["route_revision"] = json!(replay::route_revision(lot).await?);
-    commands::seal(root, receipt).await
+    Ok(())
 }
 
-async fn archived_stock(lot: i64) -> laravel::Result<BTreeMap<i64, laravel::numeric::Decimal>> {
+pub(super) async fn archived_stock(lot: i64) -> laravel::Result<BTreeMap<i64, laravel::numeric::Decimal>> {
     let rows=db::query!("SELECT p.chamber_id,sum(p.quantity) AS quantity FROM lot_portions p JOIN chambers c ON c.id=p.chamber_id
         WHERE p.lot_id={lot} AND c.archived_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id=p.id)
         GROUP BY p.chamber_id").select_as::<(i64,laravel::numeric::Decimal)>().await?;
