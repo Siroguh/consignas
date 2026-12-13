@@ -3,6 +3,16 @@ use std::net::{AddrParseError, IpAddr};
 use std::str::FromStr;
 
 #[derive(Clone, Section)]
+pub struct TerminalAccess {
+    #[env("CF_ACCESS_TEAM")]
+    pub team: Option<String>,
+    #[env("CF_ACCESS_AUD")]
+    pub audience: Option<String>,
+    #[env("TERMINAL_DEV_KEY")]
+    pub dev_key: Option<String>,
+}
+
+#[derive(Clone, Section)]
 pub struct ReverseProxy {
     #[env("TRUSTED_PROXIES")]
     pub trusted_proxies: Option<TrustedProxies>,

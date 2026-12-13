@@ -55,6 +55,20 @@ jobs:
             - name: Test
               run: cargo test
 
+    terminal:
+        name: OpenTUI
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: clients/tui
+        steps:
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - run: bun install --frozen-lockfile
+            - run: bun run check
+
     cards:
         name: Home Assistant cards
         runs-on: ubuntu-latest

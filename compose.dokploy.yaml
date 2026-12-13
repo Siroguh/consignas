@@ -9,7 +9,9 @@ services:
             APP_DEBUG: 'false'
             APP_NAME: Consignas
             APP_URL: ${APP_URL:-https://consignas.villarroya.org}
-            TRUSTED_PROXIES: ${TRUSTED_PROXIES:-192.168.1.2}
+            TRUSTED_PROXIES: 127.0.0.1,${TRUSTED_PROXIES:-192.168.1.2}
+            CF_ACCESS_TEAM: ${CF_ACCESS_TEAM:-villarroya}
+            CF_ACCESS_AUD: ${CF_ACCESS_AUD:-39cf286dc32aca2fcdb4b3b939eb844da81df3dfb25ceeb4d4400a511e5b07c5}
             APP_KEY: ${APP_KEY:?Set APP_KEY}
             DATABASE_URL: postgres://registros_camaras2:${DEV_DB_PASSWORD}@database:5432/registros_camaras2
             DB_CONNECTION: postgres
@@ -23,8 +25,7 @@ services:
         depends_on:
             database:
                 condition: service_healthy
-        ports:
-            - '${APP_BIND:-192.168.1.4:18080}:8000'
+        network_mode: service:bridge
         volumes:
             - storage:/app/storage
         stop_grace_period: 30s
@@ -37,6 +38,31 @@ services:
             interval: 30s
             timeout: 5s
             retries: 3
+    bridge:
+        image: nginx:stable-alpine
+        restart: unless-stopped
+        ports:
+            - '${APP_BIND:-192.168.1.4:18080}:8080'
+        networks:
+            default:
+                aliases: [api.consignas.villarroya.org]
+        environment:
+            TERMINAL_LISTEN: '8080'
+            TERMINAL_API: http://api.consignas.villarroya.org:8000/api
+        volumes:
+            - ./clients/tui/terminal.conf.template:/etc/nginx/templates/default.conf.template:ro
+            - ./clients/tui/api.nginx.conf:/etc/nginx/conf.d/public-api.inc:ro
+            - ./clients/tui/viewport.js:/usr/share/nginx/html/viewport.js:ro
+    terminal:
+        image: ghcr.io/siroguh/consignas:terminal-latest
+        pull_policy: always
+        restart: unless-stopped
+        init: true
+        network_mode: service:bridge
+        environment:
+            CONSIGNAS_API_URL: http://api.consignas.villarroya.org:8000/api
+        volumes:
+            - terminal-state:/state
     database:
         image: postgres:18-alpine
         command: ['postgres', '-c', 'max_locks_per_transaction=256']
@@ -56,3 +82,4 @@ services:
 volumes:
     database:
     storage:
+    terminal-state:

@@ -1,5 +1,5 @@
 use laravel::auth::Authenticate;
-use laravel::http::middleware::LimitBody;
+use laravel::http::middleware::{LimitBody, Throttle};
 use laravel::prelude::*;
 
 use crate::http::{
@@ -8,6 +8,11 @@ use crate::http::{
 };
 
 pub fn routes(route: &mut Router) {
+    route
+        .post("/terminal-sessions", terminal_sessions::store)
+        .middleware(Throttle::per_minute(120).bucket("terminal-sessions"))
+        .middleware(LimitBody::megabytes(1));
+
     route
         .post("/ingestion/statistics", ingestion_statistics::store)
         .middleware(Authenticate::via::<HomeAssistantToken>())
@@ -31,6 +36,7 @@ pub fn routes(route: &mut Router) {
 }
 
 fn resources(route: &mut Router) {
+    route.delete("/terminal-sessions/current", terminal_sessions::destroy);
     route.get("/operator", operator::show);
     route.get("/occupancy", occupancy::show);
     route.get("/sensors/{sensor}/reading-windows", sensor_reading_windows::index);

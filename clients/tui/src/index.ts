@@ -971,22 +971,45 @@ class App {
 }
 
 const [action, code] = Bun.argv.slice(2);
+const browser = process.env.CONSIGNAS_BROWSER === '1';
+const handle = process.env.TTYD_USER;
+const token = browser ? (handle?.length === 28 ? `tty.${handle}` : undefined) : process.env.CONSIGNAS_TOKEN;
 if (action === '--help' || action === '-h') {
     console.log('bun start [lote CÓDIGO] · CONSIGNAS_API_URL y CONSIGNAS_TOKEN · ? Ayuda');
 } else if (action && (action !== 'lote' || !code)) {
     console.error('Uso: bun start [lote CÓDIGO]');
     process.exitCode = 1;
-} else if (!process.env.CONSIGNAS_TOKEN) {
-    console.error('Define CONSIGNAS_TOKEN en el entorno o en clients/tui/.env.');
+} else if (!token) {
+    console.error(
+        browser ? 'Sesión no válida. Vuelve a entrar.' : 'Define CONSIGNAS_TOKEN en el entorno o en clients/tui/.env.',
+    );
     process.exitCode = 1;
 } else {
-    const api = new Api(process.env.CONSIGNAS_API_URL || 'http://127.0.0.1:8000/api', process.env.CONSIGNAS_TOKEN);
+    const api = new Api(process.env.CONSIGNAS_API_URL || 'http://127.0.0.1:8000/api', token);
     const renderer = await createCliRenderer({ exitOnCtrlC: true, useMouse: true, enableMouseMovement: true });
+    let disconnect = '';
+    const heartbeat = browser
+        ? setInterval(async () => {
+              try {
+                  await api.get('/operator');
+              } catch (error) {
+                  if (renderer.isDestroyed) return;
+                  disconnect =
+                      error instanceof Rejection && [401, 403].includes(error.status)
+                          ? 'Sesión caducada o acceso revocado. Recarga la página para volver a entrar.'
+                          : 'Se perdió la conexión con la API. Recarga la página para reintentar.';
+                  renderer.destroy();
+              }
+          }, 30_000)
+        : undefined;
     try {
         const app = new App(api, new Terminal(renderer));
         await app.start(code);
         await renderer.closed;
     } finally {
+        clearInterval(heartbeat);
         if (!renderer.isDestroyed) renderer.destroy();
+        if (disconnect) console.log(disconnect);
+        if (browser) await api.endTerminalSession();
     }
 }

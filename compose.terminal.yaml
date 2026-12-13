@@ -1,0 +1,34 @@
+name: consignas-terminal-dev
+
+services:
+    terminal:
+        build: ./clients/tui
+        image: consignas-tui:local
+        network_mode: host
+        init: true
+        environment:
+            CONSIGNAS_API_URL: http://127.0.0.1:8011/api
+        volumes:
+            - terminal-state:/state
+    bridge:
+        image: nginx:stable-alpine
+        network_mode: host
+        depends_on: [terminal]
+        environment:
+            TERMINAL_LISTEN: 127.0.0.1:7682
+            TERMINAL_API: http://127.0.0.1:8011/api
+        configs:
+            - source: dev-identity
+              target: /etc/nginx/conf.d/terminal-local.inc
+        volumes:
+            - ./clients/tui/terminal.conf.template:/etc/nginx/templates/default.conf.template:ro
+            - ./clients/tui/viewport.js:/usr/share/nginx/html/viewport.js:ro
+
+configs:
+    dev-identity:
+        content: |
+            proxy_set_header Tailscale-User-Login $$http_tailscale_user_login;
+            proxy_set_header Authorization "Bearer ${TERMINAL_DEV_KEY:?Start with clients/tui/dev.sh}";
+
+volumes:
+    terminal-state:

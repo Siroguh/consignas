@@ -46,3 +46,4 @@ pub mod sensor_reading_windows;
 pub mod sensors;
 pub mod source_processing;
 pub mod sources;
+pub mod terminal_sessions;

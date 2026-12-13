@@ -99,6 +99,16 @@ export class Api {
         this.db.close();
     }
 
+    async endTerminalSession() {
+        // The renderer has already cancelled normal requests. An unreachable API expires the session by TTL.
+        await fetch(`${this.url}/terminal-sessions/current`, {
+            method: 'DELETE',
+            redirect: 'error',
+            headers: { Authorization: `Bearer ${this.token}` },
+            signal: AbortSignal.timeout(2000),
+        }).catch(() => {});
+    }
+
     private async request<T>(path: string, query: Query, body?: string, method: Method | 'GET' = 'GET'): Promise<T> {
         const url = new URL(this.url + path);
         for (const [k, v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k, String(v));
