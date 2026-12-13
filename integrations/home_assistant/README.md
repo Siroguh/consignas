@@ -20,6 +20,12 @@ Las tarjetas `custom:consignas-lot-card`, `custom:consignas-movement-card` y `cu
 
 La integración agrupa las muestras por sensor en intervalos UTC de cinco minutos. La cola SQLite guarda resúmenes completos hasta verificar el recibo y su SHA-256. Recorder aporta intervalos ausentes sin sumar sus muestras a las de captura directa. Una vez guardado el catálogo, la captura puede arrancar sin conexión al servidor. **Estado de captura** indica entregas pendientes, bloqueos y huecos.
 
+### Estadísticas históricas
+
+La integración lee `statistics_short_term` de Recorder desde la primera estadística de cada sensor, en bloques de hasta siete días. Solo envía medias aritméticas de cinco minutos en la unidad del catálogo. Mantiene un bloque pendiente por sensor hasta verificar el recibo y vuelve a consultar la última hora para recoger estadísticas tardías. `native_statistics` en **Estado de captura** indica los sensores al día, el cursor más antiguo y los errores.
+
+En `reading-windows`, `lane=ha_statistics` identifica una media ponderada por tiempo. Los recuentos e instantes de muestra son nulos. Solo aparece cuando falta el resumen de muestras: incluso un resumen inválido tiene prioridad. Las estadísticas no acreditan observaciones físicas en `coverage`, ocupación ni desviaciones. Sin resumen ni estadística se mantiene el hueco.
+
 ## Desarrollo
 
 Desde la raíz, `npm ci` y `npm run cards:build` compilan las tarjetas. Desde este directorio, `uv sync --frozen --group dev` instala el entorno, `uv run pytest -q` ejecuta las pruebas y `uv run python package.py` prepara el ZIP de HACS con el módulo compilado.

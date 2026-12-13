@@ -29,6 +29,7 @@ from .const import (
     MAX_MEMORY_ITEMS,
     SEND_INTERVAL,
 )
+from .native_statistics import NativeStatistics
 from .protocol import Binding
 from .recovery import WindowRecovery
 from .spool import CapacityError, Spool
@@ -70,6 +71,7 @@ class Runtime:
         self.recovery_errors = {}
         self.last_heartbeat = 0
         self.recovery = WindowRecovery(self)
+        self.statistics = NativeStatistics(self)
 
     async def disk(self, function, *args):
         future = self.hass.async_add_executor_job(function, *args)
@@ -118,6 +120,11 @@ class Runtime:
         self.tasks.append(
             self.entry.async_create_background_task(
                 self.hass, self.recovery_loop(), f"{DOMAIN} Recorder"
+            )
+        )
+        self.tasks.append(
+            self.entry.async_create_background_task(
+                self.hass, self.statistics.run(), f"{DOMAIN} Recorder statistics"
             )
         )
         self.tasks.extend(
@@ -298,6 +305,7 @@ class Runtime:
                 "last_event_seen": dict(self.last_event_seen),
                 "dropped_this_session": self.total_lost,
                 "recovery_errors": dict(self.recovery_errors),
+                "native_statistics": self.statistics.status(),
             }
         )
         return self.status

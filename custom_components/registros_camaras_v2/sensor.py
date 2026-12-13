@@ -35,14 +35,19 @@ class CaptureStatus(SensorEntity):
 
     async def async_update(self):
         status = await self.runtime.refresh_status()
+        statistics = status["native_statistics"]
         if status["storage_error"]:
             state = "storage_error"
         elif status["delivery_errors"]:
             state = "delivery_error"
+        elif statistics["errors"]:
+            state = "needs_attention"
         elif status["gap_events"] or status["blocked_deliveries"] or status["recovery_errors"]:
             state = "needs_attention"
         elif status["memory_reports"] or status["pending_deliveries"]:
             state = "pending"
+        elif statistics["caught_up"] < statistics["sensors"]:
+            state = "recovering_statistics"
         else:
             state = "up_to_date"
         self._attr_native_value = state
