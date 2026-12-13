@@ -233,6 +233,40 @@ test('Cámara: muestra medias, ocupación y límites y recarga al aplicar la con
     assert.equal(writes[1].path, '/plans/5/versions');
     assert.equal((writes[1].data as Data).expected_revision, 3);
 });
+test('La cámara existente conserva las sondas en vivo y distingue la media tras un fallo de lectura', async () => {
+    const card = document.createElement('consignas-camera-card') as HTMLElement & {
+        hass: Hass;
+        setConfig(config: Data): void;
+    };
+    card.setConfig({
+        type: 'custom:consignas-camera-card',
+        entry_id: 'connection',
+        title: 'Secadero · Sonda 1',
+        chamber_code: 'c408',
+        temperature_entity: 'sensor.temp',
+        humidity_entity: 'sensor.hum',
+    });
+    let attempts = 0;
+    const hass: Hass = {
+        states: { 'sensor.temp': { state: '4.8', attributes: {} } },
+        async callWS<T>(message: Record<string, unknown>) {
+            const { path, method } = message.service_data as Data;
+            assert.equal(method, 'GET');
+            if (path === '/chambers' && ++attempts === 1)
+                throw Object.assign(Error(), { code: 'home_assistant_error' });
+            return { response: { ok: true, status: 200, result: paths[String(path)] } } as T;
+        },
+    };
+    card.hass = hass;
+    document.body.append(card);
+    await setImmediate();
+    const header = card.shadowRoot!.querySelector('header')!;
+    assert.match(header.textContent!, /Secadero · Sonda 1.*4,8 °C.*Sin lectura/);
+    assert.match(card.shadowRoot!.querySelector('.body')!.textContent!, /Media de 5 min.*5,25 °C/);
+    card.hass = { ...hass, states: { 'sensor.hum': { state: '72', attributes: {} } } };
+    assert.match(header.textContent!, /Sin lectura.*72 %/);
+    assert.equal(attempts, 2);
+});
 test('Una media de hace dos intervalos no se presenta como lectura actual', async () => {
     const path = '/sensors/4/reading-windows';
     const { root } = await mount('camera', undefined, { [path]: { ...paths[path], to: '2026-10-30T12:15:00Z' } });

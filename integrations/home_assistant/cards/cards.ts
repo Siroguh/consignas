@@ -2,7 +2,14 @@ import { Client, errorMessage, type Data, type Command, type Hass } from './clie
 import { calendarDate, decimal, readingFormat } from './presentation.ts';
 import { style } from './style.ts';
 
-type Config = { type: string; entry_id: string; chamber_code?: string };
+type Config = {
+    type: string;
+    entry_id: string;
+    title?: string;
+    chamber_code?: string;
+    temperature_entity?: string;
+    humidity_entity?: string;
+};
 type Room = { id: number; name: string; code: string; kind: string };
 type Lot = { id: number; code: string; initial_quantity: string; created_on: string; revision: number };
 type Portion = { id: number; chamber_id: number; quantity: string; occurred_on: string; finished: boolean };
@@ -154,6 +161,8 @@ abstract class Card extends HTMLElement {
     private page = 0;
     private current = () => this.home();
     private pending?: Command;
+    private header = element('header');
+    private live = new Map<string, HTMLElement>();
     private nav = element('div', undefined, 'nav');
     private notice = element('div', '', 'status');
     body = element('div', undefined, 'body');
@@ -162,7 +171,7 @@ abstract class Card extends HTMLElement {
         const card = element('div');
         const shell = document.createElement('ha-card');
         this.notice.setAttribute('role', 'status');
-        shell.append(this.nav, this.notice, this.body);
+        shell.append(this.header, this.nav, this.notice, this.body);
         card.append(shell);
         this.attachShadow({ mode: 'open' }).append(element('style', style), card);
     }
@@ -171,6 +180,9 @@ abstract class Card extends HTMLElement {
         this.start();
     }
     set hass(h: Hass) {
+        for (const [id, field] of this.live) {
+            if (h.states[id] !== this.ha?.states[id]) this.updateReading(field, h.states[id]);
+        }
         this.ha = h;
         if (this.client) this.client.hass = h;
         else this.start();
@@ -182,8 +194,35 @@ abstract class Card extends HTMLElement {
         clearInterval(this.timer);
         this.page++;
     }
+    private updateReading(field: HTMLElement, state?: Hass['states'][string]) {
+        field.textContent =
+            state?.state.trim() && Number.isFinite(Number(state.state))
+                ? `${readingFormat.format(Number(state.state))} ${state.attributes.unit_of_measurement || field.dataset.unit}`
+                : 'Sin lectura';
+    }
+    private renderHeader(hass: Hass) {
+        this.header.replaceChildren();
+        this.live.clear();
+        if (this.config.title) this.header.append(element('h2', this.config.title));
+        const metrics = element('div', undefined, 'metrics');
+        for (const [id, label, unit] of [
+            [this.config.temperature_entity, 'Temperatura real', '°C'],
+            [this.config.humidity_entity, 'Humedad real', '%'],
+        ] as const) {
+            if (!id) continue;
+            const metric = element('div', undefined, 'metric');
+            const field = element('strong');
+            field.dataset.unit = unit;
+            this.live.set(id, field);
+            this.updateReading(field, hass.states[id]);
+            metric.append(element('small', label), field);
+            metrics.append(metric);
+        }
+        if (this.live.size) this.header.append(metrics);
+    }
     private start() {
         if (!this.isConnected || !this.config || !this.ha) return;
+        this.renderHeader(this.ha);
         clearInterval(this.timer);
         this.page++;
         this.body.replaceChildren();
@@ -230,7 +269,7 @@ abstract class Card extends HTMLElement {
                 this.notice.textContent = message;
             })
             .catch((err) => {
-                if (page === this.page) this.notice.textContent = String(err);
+                if (page === this.page) this.notice.textContent = err?.message || String(err);
             });
     }
     private retry() {
@@ -714,7 +753,7 @@ abstract class Card extends HTMLElement {
             const stale = last && Date.parse(to) - Date.parse(last.ends_at) >= 300000;
             const item = element('div', undefined, 'metric');
             item.append(
-                element('small', sensor.name),
+                element('small', `${sensor.name} · Media de 5 min`),
                 element('strong', this.reading(stale ? undefined : last)),
                 element(
                     'small',
@@ -1181,8 +1220,11 @@ class CardEditor extends HTMLElement {
             root.append(field);
             return input;
         };
+        text('title', 'Título');
         if (this.config.type.endsWith('camera-card')) {
             const chamber = text('chamber_code', 'Cámara');
+            text('temperature_entity', 'Entidad de temperatura');
+            text('humidity_entity', 'Entidad de humedad');
             const choices = element('datalist');
             choices.id = 'chambers';
             chamber.setAttribute('list', choices.id);

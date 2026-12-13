@@ -39,7 +39,11 @@ export class Client {
         return response;
     }
     async get<T = Data>(path: string, query?: Data): Promise<T> {
-        const response = await this.request('GET', path, undefined, query);
+        const read = () => this.request('GET', path, undefined, query);
+        const response = await read().catch((error) => {
+            if (error?.code !== 'home_assistant_error') throw error;
+            return read();
+        });
         if (!response.ok) throw new Error(errorMessage(response));
         return response.result as T;
     }

@@ -23,9 +23,12 @@ var e = class {
 		return i;
 	}
 	async get(e, n) {
-		let r = await this.request("GET", e, void 0, n);
-		if (!r.ok) throw Error(t(r));
-		return r.result;
+		let r = () => this.request("GET", e, void 0, n), i = await r().catch((e) => {
+			if (e?.code !== "home_assistant_error") throw e;
+			return r();
+		});
+		if (!i.ok) throw Error(t(i));
+		return i.result;
 	}
 	async list(e) {
 		let t = [];
@@ -182,18 +185,21 @@ var S = "<label class=\"field\">Motivo<input name=\"reason\" required maxlength=
 	page = 0;
 	current = () => this.home();
 	pending;
+	header = c("header");
+	live = /* @__PURE__ */ new Map();
 	nav = c("div", void 0, "nav");
 	notice = c("div", "", "status");
 	body = c("div", void 0, "body");
 	constructor() {
 		super();
 		let e = c("div"), t = document.createElement("ha-card");
-		this.notice.setAttribute("role", "status"), t.append(this.nav, this.notice, this.body), e.append(t), this.attachShadow({ mode: "open" }).append(c("style", a), e);
+		this.notice.setAttribute("role", "status"), t.append(this.header, this.nav, this.notice, this.body), e.append(t), this.attachShadow({ mode: "open" }).append(c("style", a), e);
 	}
 	setConfig(e) {
 		this.config = e, this.start();
 	}
 	set hass(e) {
+		for (let [t, n] of this.live) e.states[t] !== this.ha?.states[t] && this.updateReading(n, e.states[t]);
 		this.ha = e, this.client ? this.client.hass = e : this.start();
 	}
 	connectedCallback() {
@@ -202,9 +208,30 @@ var S = "<label class=\"field\">Motivo<input name=\"reason\" required maxlength=
 	disconnectedCallback() {
 		clearInterval(this.timer), this.page++;
 	}
+	updateReading(e, t) {
+		e.textContent = t?.state.trim() && Number.isFinite(Number(t.state)) ? `${i.format(Number(t.state))} ${t.attributes.unit_of_measurement || e.dataset.unit}` : "Sin lectura";
+	}
+	renderHeader(e) {
+		this.header.replaceChildren(), this.live.clear(), this.config.title && this.header.append(c("h2", this.config.title));
+		let t = c("div", void 0, "metrics");
+		for (let [n, r, i] of [[
+			this.config.temperature_entity,
+			"Temperatura real",
+			"°C"
+		], [
+			this.config.humidity_entity,
+			"Humedad real",
+			"%"
+		]]) {
+			if (!n) continue;
+			let a = c("div", void 0, "metric"), o = c("strong");
+			o.dataset.unit = i, this.live.set(n, o), this.updateReading(o, e.states[n]), a.append(c("small", r), o), t.append(a);
+		}
+		this.live.size && this.header.append(t);
+	}
 	start() {
 		if (!this.isConnected || !this.config || !this.ha) return;
-		if (clearInterval(this.timer), this.page++, this.body.replaceChildren(), this.nav.replaceChildren(), this.notice.replaceChildren(), !this.config.entry_id) {
+		if (this.renderHeader(this.ha), clearInterval(this.timer), this.page++, this.body.replaceChildren(), this.nav.replaceChildren(), this.notice.replaceChildren(), !this.config.entry_id) {
 			this.notice.textContent = "Selecciona la conexión de Consignas en el editor.";
 			return;
 		}
@@ -224,7 +251,7 @@ var S = "<label class=\"field\">Motivo<input name=\"reason\" required maxlength=
 		this.current = e, this.notice.textContent = "Cargando…", this.body.replaceChildren(), e().then((e) => {
 			n === this.page && (this.body.replaceChildren(e), this.body.scrollTop = 0, this.notice.textContent = t);
 		}).catch((e) => {
-			n === this.page && (this.notice.textContent = String(e));
+			n === this.page && (this.notice.textContent = e?.message || String(e));
 		});
 	}
 	retry() {
@@ -509,7 +536,7 @@ var S = "<label class=\"field\">Motivo<input name=\"reason\" required maxlength=
 		let d = await Promise.all(o.data.map((e) => this.client.get(`/sensors/${e.id}/reading-windows`)));
 		for (let [e, t] of o.data.entries()) {
 			let { data: n, to: r } = d[e], i = n.at(-1), a = i && Date.parse(r) - Date.parse(i.ends_at) >= 3e5, o = c("div", void 0, "metric");
-			o.append(c("small", t.name), c("strong", this.reading(a ? void 0 : i)), c("small", i ? `${a ? "Último intervalo: " : ""}${this.time(i.starts_at)}` : "Últimas 24 h"), l("Historial", () => this.open(() => this.climate(t)), "link")), u.append(o);
+			o.append(c("small", `${t.name} · Media de 5 min`), c("strong", this.reading(a ? void 0 : i)), c("small", i ? `${a ? "Último intervalo: " : ""}${this.time(i.starts_at)}` : "Últimas 24 h"), l("Historial", () => this.open(() => this.climate(t)), "link")), u.append(o);
 		}
 		o.data.length || t.append(c("p", "Sin sensores asignados.")), s.applied && t.append(c("p", `Consigna: ${n(s.applied.temperature_min)}–${n(s.applied.temperature_max)} °C · ${n(s.applied.humidity_min)}–${n(s.applied.humidity_max)} %`)), s.next_stage_on && t.append(c("p", `Siguiente etapa: ${r(s.next_stage_on)}`));
 		let f = s.participants.reduce((e, t) => e + BigInt(t.quantity.split(".")[0]), 0n);
@@ -793,8 +820,10 @@ var S = "<label class=\"field\">Motivo<input name=\"reason\" required maxlength=
 			let i = c("input");
 			return i.value = String(this.config[e] || ""), i.addEventListener("change", () => this.change(e, i.value)), r.append(i), t.append(r), i;
 		};
-		if (this.config.type.endsWith("camera-card")) {
-			let n = i("chamber_code", "Cámara"), r = c("datalist");
+		if (i("title", "Título"), this.config.type.endsWith("camera-card")) {
+			let n = i("chamber_code", "Cámara");
+			i("temperature_entity", "Entidad de temperatura"), i("humidity_entity", "Entidad de humedad");
+			let r = c("datalist");
 			r.id = "chambers", n.setAttribute("list", r.id), t.append(r), this.state && this.config.entry_id && new e(this.state, this.config.entry_id).list("/chambers").then((e) => {
 				for (let t of e) r.append(_(t.name, t.code));
 			}).catch(() => {
