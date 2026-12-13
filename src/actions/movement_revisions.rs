@@ -133,7 +133,7 @@ pub async fn patch(movement: i64, actor: i64, input: Patch) -> laravel::Result<V
     if let Some(occurred_on) = input.occurred_on.present() {
         fields["occurred_on"] = json!(occurred_on);
     }
-    let payload = json!({"actor_id":actor,"operation":"patch_movement","movement_id":movement,"input":fields});
+    let payload = json!({"operation":"patch_movement","movement_id":movement,"input":fields});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
@@ -184,7 +184,7 @@ async fn lock(movement: i64) -> laravel::Result<i64> {
 }
 
 pub(crate) async fn replay_managed(movement: i64, actor: i64, input: &Correction) -> laravel::Result<Value> {
-    let payload = json!({"actor_id":actor,"operation":"correct_intake_movement","movement_id":movement,"input":input,
+    let payload = json!({"operation":"correct_intake_movement","movement_id":movement,"input":input,
         "reference_policy":"retain-oldest-otherwise-lowest-lot-id"});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {

@@ -14,12 +14,21 @@ import {
     transferOn,
     transferPreview,
     type Field,
+    type Spec,
 } from './operations';
 import { checkGaps, gapFields } from './production';
+import { history } from './history';
 import type { RegistrationDocument as Document } from './commands';
 import { cell, col, key, line, section, stat, table, today, type Detail, type Row, type Sheet } from './views';
 
-type Registration = { registration_id: number; revision: number; lot_id: number | null; content: Document };
+type Registration = {
+    registration_id: number;
+    revision: number;
+    lot_id: number | null;
+    content: Document;
+    staged?: boolean;
+};
+export type BatchPage = { kind: 'registrationBatch'; id: number; draft?: Registration };
 const path = '/lot-registrations';
 
 function save(
@@ -29,7 +38,19 @@ function save(
     document: () => Document,
     r?: Registration,
     context: Detail[] = [],
-) {
+): Spec {
+    if (r?.staged)
+        return {
+            title,
+            context,
+            local: 'save',
+            fields: fields.length ? fields : [select('Retirar del borrador', { yes: 'Quitar' }, 'yes')],
+            check: () => document(),
+            submit: async () => {
+                r.content = document();
+                return { local: true };
+            },
+        };
     return change(
         api,
         title,
@@ -210,6 +231,109 @@ function movement(r: Registration, index: number) {
         return spec;
     });
 }
+// Branches refer to positions in the document, not database IDs.
+function reorder(d: Document, order: number[]): Document {
+    const positions = new Map(order.map((old, index) => [old, index + 1]));
+    const movements = order.map((old, index) => {
+        const m = d.movements[old]!;
+        if (!m.input || m.input === 'intake') return m;
+        const [parent, output] = m.input.split(':');
+        const position = positions.get(Number(parent) - 1);
+        if (position && position >= index + 1)
+            throw Error(`El movimiento #${old + 1} debe ir después de su origen #${parent}.`);
+        return { ...m, input: position ? `${position}:${output}` : null };
+    });
+    return { ...d, movements, current_confirmed: false };
+}
+function sequence(r: Registration, index: number, remove = false) {
+    return edit('production', (api) => {
+        const d = r.content;
+        const order = d.movements.map((_, i) => i).filter((i) => i !== index);
+        const at = positive('Posición final', String(index + 1), false, d.movements.length);
+        const spec = save(
+            api,
+            `${remove ? 'Quitar' : 'Reordenar'} movimiento #${index + 1}`,
+            remove ? [] : [at],
+            () => {
+                const next = order.slice();
+                if (!remove) next.splice(Number(at.value) - 1, 0, index);
+                return reorder(d, next);
+            },
+            r,
+            [
+                { label: 'Alta', text: `#${r.registration_id} · ${d.code ?? 'Sin código'}` },
+                ...d.movements.flatMap((m, i) =>
+                    m.input?.startsWith(`${index + 1}:`)
+                        ? [
+                              {
+                                  label: `Movimiento #${i + 1}`,
+                                  text: remove ? 'Quedará sin origen' : `Conservará ${branch(m.input)}`,
+                              },
+                          ]
+                        : [],
+                ),
+            ],
+        );
+        return spec;
+    });
+}
+function partial(r: Registration, index: number, insert = false) {
+    return edit('production', (api) => {
+        const d = r.content,
+            m = insert ? undefined : d.movements[index];
+        const options = [
+            { id: 'none', name: 'Sin determinar' },
+            { id: 'intake', name: 'Recepción' },
+        ];
+        for (let i = 1; i <= index; i++)
+            for (const type of ['moved', 'remainder']) {
+                const id = `${i}:${type}`;
+                options.push({ id, name: branch(id) });
+            }
+        const input = choice('Origen', options, m?.input ?? 'none');
+        const kind = select(
+            'Hecho',
+            { move: 'Movimiento declarado', position: 'Posición confirmada' },
+            m?.position_confirmation ? 'position' : 'move',
+        );
+        const dest = choice(
+            'Destino',
+            [{ id: 0, name: 'Sin determinar' }, ...destinations(api)],
+            m?.destination_id ?? 0,
+        );
+        const qty = positive('Piezas · opcional', m?.quantity ?? '', true),
+            on = date('Fecha · opcional', m?.occurred_on ?? '', true);
+        return save(
+            api,
+            `${insert ? 'Insertar' : 'Editar'} movimiento #${index + 1} · borrador`,
+            [input, kind, dest, qty, on],
+            () => {
+                const next = {
+                    input: input.value === 'none' ? null : input.value,
+                    position_confirmation: kind.value === 'position',
+                    quantity: qty.value || null,
+                    destination_id: Number(dest.value) || null,
+                    occurred_on: on.value || null,
+                };
+                if (!insert) {
+                    const movements = d.movements.slice();
+                    movements[index] = next;
+                    return { ...d, movements, current_confirmed: false };
+                }
+                const order = d.movements.map((_, i) => i);
+                order.splice(index, 0, order.length);
+                return reorder({ ...d, movements: [...d.movements, next] }, order);
+            },
+            r,
+            [
+                {
+                    label: 'Recorrido',
+                    text: 'Admite datos pendientes. Revisa las ramas antes de confirmar la distribución.',
+                },
+            ],
+        );
+    });
+}
 function gap(r: Registration, index: number) {
     return edit('production', (api) => {
         const entry = gapFields(r.content.gaps[index]);
@@ -220,28 +344,33 @@ function gap(r: Registration, index: number) {
             () => {
                 const gaps = r.content.gaps.slice();
                 gaps[index] = entry.value();
-                checkGaps(gaps, r.content.received_on ? transferOn(r.content.received_on) : undefined);
+                if (!r.staged) checkGaps(gaps, r.content.received_on ? transferOn(r.content.received_on) : undefined);
                 return { ...r.content, gaps, current_confirmed: false };
             },
             r,
         );
     });
 }
-function remove(r: Registration, list: 'movements' | 'gaps', index: number, label: string) {
+function removeGap(r: Registration, index: number, label: string) {
     return edit('production', (api) =>
         save(
             api,
             `Quitar del alta #${r.registration_id}`,
             [],
-            () => ({ ...r.content, [list]: r.content[list].filter((_, i) => i !== index), current_confirmed: false }),
+            () => ({ ...r.content, gaps: r.content.gaps.filter((_, i) => i !== index), current_confirmed: false }),
             r,
             [{ label: 'Quitar', text: label }],
         ),
     );
 }
-export async function registration(api: Api, id: number): Promise<Sheet> {
-    const r = await api.get<Registration>(`${path}/${id}`),
-        d = r.content;
+export async function registration(api: Api, id: number, batch?: BatchPage): Promise<Sheet> {
+    const r = batch?.draft ?? (await api.get<Registration>(`${path}/${id}`));
+    if (batch) {
+        if (r.lot_id || !api.can('production')) throw Error('Esta alta no admite edición.');
+        r.staged = true;
+        batch.draft = r;
+    }
+    const d = r.content;
     const canEdit = !r.lot_id && api.can('production');
     const context: Detail[] = [
         { label: 'Lote', text: d.code ?? '—' },
@@ -258,16 +387,23 @@ export async function registration(api: Api, id: number): Promise<Sheet> {
         const info = { label: m.position_confirmation ? 'Posición' : 'Traslado', text: label };
         context.push(info);
         rows.push({
-            ...line(`move:${i}`, label, canEdit ? movement(r, i) : undefined),
+            ...line(`move:${i}`, label, canEdit ? (batch ? partial(r, i) : movement(r, i)) : undefined),
             label: info.label,
-            keys:
-                canEdit && i === d.movements.length - 1
-                    ? [key('x', 'Quitar último', remove(r, 'movements', i, label))]
-                    : [],
+            keys: canEdit
+                ? [
+                      ...(batch ? [] : [key('d', 'Editar datos parciales y origen', partial(r, i))]),
+                      ...(d.movements.length < 999 ? [key('i', 'Insertar antes', partial(r, i, true))] : []),
+                      key('o', 'Cambiar posición', sequence(r, i)),
+                      key('x', 'Quitar movimiento', sequence(r, i, true)),
+                  ]
+                : [],
         });
     }
     if (canEdit && d.movements.length < 999)
-        rows.push(line('add', '＋ Añadir movimiento', movement(r, d.movements.length)));
+        rows.push(
+            line('add', '＋ Añadir movimiento', movement(r, d.movements.length)),
+            line('partial', '＋ Añadir movimiento parcial', partial(r, d.movements.length, true)),
+        );
     rows.push(section('Lagunas'));
     for (const [i, g] of d.gaps.entries()) {
         const label = `${g.from} – ${g.to}`;
@@ -275,7 +411,7 @@ export async function registration(api: Api, id: number): Promise<Sheet> {
         rows.push({
             ...line(`gap:${i}`, label, canEdit ? gap(r, i) : undefined),
             tone: 'temperature',
-            keys: canEdit ? [key('x', 'Quitar laguna', remove(r, 'gaps', i, label))] : [],
+            keys: canEdit ? [key('x', 'Quitar laguna', removeGap(r, i, label))] : [],
         });
     }
     if (canEdit && d.gaps.length < 1000) rows.push(line('gap', '＋ Añadir laguna', gap(r, d.gaps.length)));
@@ -312,8 +448,18 @@ export async function registration(api: Api, id: number): Promise<Sheet> {
             review(api),
         ),
     );
+    const apply = edit('production', (api) =>
+        save(
+            api,
+            `Guardar revisión del alta #${id}`,
+            [],
+            () => ({ ...d, current_confirmed: false }),
+            { ...r, staged: false },
+            [...context, ...summary],
+        ),
+    );
     return {
-        title: `◆ Alta #${id} · r${r.revision}`,
+        title: `◆ Alta #${id} · r${r.revision}${batch ? ' · Edición local' : ''}`,
         rows,
         detail: [...context, ...summary],
         detailTitle: 'Datos de publicación',
@@ -322,17 +468,23 @@ export async function registration(api: Api, id: number): Promise<Sheet> {
             stat('Piezas', d.quantity ?? '—'),
             stat('Estado', r.lot_id ? 'Publicada' : d.current_confirmed ? 'Confirmada' : 'Borrador'),
         ],
-        keys: canEdit
-            ? [
-                  key('e', 'Editar alta', intake(r)),
-                  ...(ready
-                      ? [
-                            d.current_confirmed
-                                ? key('p', 'Publicar', publish)
-                                : key('c', 'Confirmar distribución', confirm),
-                        ]
-                      : []),
-              ]
-            : [],
+        keys: [
+            key('h', 'Revisiones del alta', history(`Alta #${id}`, `${path}/${id}/revisions`)),
+            ...(canEdit
+                ? [
+                      key('e', 'Editar alta', intake(r)),
+                      ...(batch
+                          ? [key('s', 'Guardar todos los cambios', apply)]
+                          : [key('b', 'Editar en conjunto', { kind: 'registrationBatch', id })]),
+                      ...(!batch && ready
+                          ? [
+                                d.current_confirmed
+                                    ? key('p', 'Publicar', publish)
+                                    : key('c', 'Confirmar distribución', confirm),
+                            ]
+                          : []),
+                  ]
+                : []),
+        ],
     };
 }

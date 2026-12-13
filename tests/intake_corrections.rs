@@ -126,7 +126,7 @@ async fn pending_intake_correction_versions_date_and_destination_with_exact_retr
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("data.0.actor_id", s.actor)
+        .assert_json_missing_path("data.0.actor_id")
         .assert_json_path("next_before", 1);
     app.get(format!("{history}?limit=1&before=1"))
         .token(&s.token)

@@ -19,14 +19,10 @@ pub struct Update {
     gaps: Vec<Gap>,
 }
 
-pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
-    lot: Lot,
-    Valid(input): Valid<Update>,
-) -> laravel::Result<Json<Value>> {
+pub async fn update(_: Authenticated<ApiToken>, lot: Lot, Valid(input): Valid<Update>) -> laravel::Result<Json<Value>> {
     lot_history::record(
         lot.id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         input.command_id,
         input.expected_revision,
         &input.gaps,

@@ -73,13 +73,10 @@ pub async fn show(
     incidents::show(id).await.map(Json)
 }
 
-pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
-    Valid(input): Valid<StoreIncident>,
-) -> laravel::Result<Json<Value>> {
+pub async fn store(_: Authenticated<ApiToken>, Valid(input): Valid<StoreIncident>) -> laravel::Result<Json<Value>> {
     incidents::create(
         input.lot_id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         input.command_id,
         &Note {
             title: input.title,
@@ -88,17 +85,17 @@ pub async fn store(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     Params(id): Params<i64>,
     Valid(input): Valid<EditIncident>,
 ) -> laravel::Result<Json<Value>> {
     incidents::edit(
         id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         input.command_id,
         input.expected_revision,
         &Note {
@@ -108,5 +105,5 @@ pub async fn update(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }

@@ -63,19 +63,23 @@ pub struct StorePlan {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     chamber: Chamber,
     Valid(input): Valid<StorePlan>,
 ) -> laravel::Result<Json<Value>> {
     match (input.source_plan_id, input.title, input.steps) {
-        (Some(source), None, None) => {
-            crate::actions::plans::copy_to_chamber(chamber.id, source, token.actor_id, input.command_id, &input.reason)
-                .await
-                .map(Json)
-        }
+        (Some(source), None, None) => crate::actions::plans::copy_to_chamber(
+            chamber.id,
+            source,
+            super::UNATTRIBUTED,
+            input.command_id,
+            &input.reason,
+        )
+        .await
+        .map(super::record),
         (None, Some(title), Some(steps)) => crate::actions::plans::create_for_chamber(
             chamber.id,
-            token.actor_id,
+            super::UNATTRIBUTED,
             &crate::actions::plans::Publication {
                 command_id: input.command_id,
                 expected_revision: 0,
@@ -85,7 +89,7 @@ pub async fn store(
             },
         )
         .await
-        .map(Json),
+        .map(super::record),
         _ => {
             laravel::validation::invalid!(source_plan_id => "Choose either a source plan or a complete new definition (title and steps).")
         }

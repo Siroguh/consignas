@@ -12,6 +12,7 @@ pub struct Plan {
     pub code: String,
     pub name: String,
     pub created_at: Timestamp,
+    #[serde(skip)]
     pub actor_id: i64,
     pub reason: String,
     pub command_id: Uuid,

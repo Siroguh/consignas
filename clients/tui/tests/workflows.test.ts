@@ -1,0 +1,562 @@
+import { expect, spyOn, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTestRenderer } from '@opentui/core/testing';
+import { Api, type Query } from '../src/api';
+import { assign } from '../src/catalogue';
+import { analysisKeys } from '../src/diagnostics';
+import { lotHistory, runs } from '../src/history';
+import { App } from '../src/index';
+import { Form, recovery } from '../src/operations';
+import { editMovement } from '../src/production';
+import { Terminal } from '../src/terminal';
+import { load, series, type Page, type Shortcut, type Target } from '../src/views';
+
+const sensor = { id: 7, name: 'Sonda', metric: 'temperature' };
+function client(read: (path: string, query: Query) => unknown, writable = false) {
+    const writes: { path: string; body: unknown; method: string }[] = [];
+    const api = {
+        chambers: [1, 2, 3].map((id) => ({ id, name: `Cámara ${id}`, kind: 'chamber' })),
+        chamber: (id: number) => `Cámara ${id}`,
+        can: () => writable,
+        operator: { can_write_production: writable },
+        get: async (path: string, query: Query = {}) => structuredClone(read(path, query)),
+        send: async (path: string, body: object, _: string, method = 'POST') => {
+            writes.push({ path, body: JSON.parse(JSON.stringify(body)), method });
+            return { saved: true };
+        },
+    } as unknown as Api;
+    return { api, writes };
+}
+const shortcut = (item: { keys?: Shortcut[] }, key: string) => item.keys!.find((k) => k.key === key)!.target;
+async function open(api: Api, target: Target) {
+    if (!('load' in target)) throw Error(`Expected a history page, got ${target.kind}`);
+    return target.load(api);
+}
+async function submit(api: Api, target: Target, ...values: (string | undefined)[]) {
+    if (target.kind !== 'edit' && target.kind !== 'query') throw Error('Expected a form');
+    const form = new Form(await target.prepare(api));
+    while (!form.reviewing) {
+        form.current.value = values[form.index] ?? form.current.value;
+        await form.advance();
+    }
+    return form.confirm();
+}
+
+test('a reader with a pending command can use keyboard, mouse and the command palette to inspect lot history', async () => {
+    const { api, writes } = client((path) => {
+        if (path === '/lots/5')
+            return {
+                data: { code: 'L-5', id: 5, created_on: '2025-01-01', initial_quantity: '10' },
+                unfinished_quantity: '10',
+                history_knowledge: { gaps: [] },
+            };
+        if (path === '/lots/5/revisions') return { data: [{ id: null, revision: 0, code: 'Original' }] };
+        if (path === '/lots/5/revisions/0') return { revision: 0, reason: 'Recepción inicial' };
+        throw Error(path);
+    });
+    Object.assign(api, {
+        connect: async () => {},
+        favorites: () => new Set(),
+        close: () => {},
+        pending: () => ({ path: '/lots' }),
+        lookup: async () => ({ id: 5 }),
+        portions: async () => [],
+    });
+    const ui = await createTestRenderer({ width: 140, height: 36, useMouse: true });
+    try {
+        const app = new App(api, new Terminal(ui.renderer));
+        await app.start('L-5');
+        await ui.waitForFrame((f) => f.includes('L-5'));
+        ui.mockInput.pressKey('p', { ctrl: true });
+        const commands = await ui.waitForFrame((f) => f.includes('Trazabilidad e historial'));
+        expect(commands).not.toContain('Editar lote');
+        await ui.mockInput.typeText('trazabilidad');
+        ui.mockInput.pressEnter();
+        const frame = await ui.waitForFrame((f) => f.includes('Revisiones del lote'));
+        const lines = frame.split('\n'),
+            y = lines.findIndex((l) => l.includes('Revisiones del lote'));
+        const x = lines[y]!.indexOf('Revisiones') + 4;
+        await ui.mockMouse.click(x, y);
+        await ui.flush();
+        await ui.mockMouse.click(x, y);
+        await ui.waitForFrame((f) => f.includes('Original'));
+        ui.mockInput.pressEnter();
+        await ui.waitForFrame((f) => f.includes('Recepción inicial'));
+        expect(writes).toHaveLength(0);
+    } finally {
+        await ui.dispose();
+    }
+});
+
+test('paginating operations does not restart exhausted setpoints', async () => {
+    const queries: Query[] = [];
+    const { api } = client((_, q) => {
+        queries.push(q);
+        return {
+            operations: [{ id: 7 }],
+            setpoints: [],
+            next_before_command: q.before_command ? null : 7,
+            next_before_setpoint: null,
+        };
+    });
+    const menu = await open(api, lotHistory(5, true));
+    const trace = await open(api, menu.rows[0]!.target!);
+    await open(api, trace.rows.find((r) => r.id === 'commands')!.target!);
+    expect(queries[1]).toEqual({ before_command: 7, before_setpoint: 1 });
+});
+
+test('combined incident filters keep negative evidence, lot and chamber across pages', async () => {
+    const queries: Query[] = [];
+    const { api, writes } = client((_, q) => {
+        if (!q.limit) queries.push(q);
+        return { data: [], next_before: q.before ? null : 32 };
+    });
+    Object.assign(api, {
+        lookup: async (code: string) => {
+            expect(code).toBe('L-5');
+            return { id: 5 };
+        },
+    });
+    const first = await load(api, { kind: 'incidents', filter: 'Todas' });
+    const result = await submit(api, shortcut(first, 'g'), 'ended', 'closed', 'no', '2', 'L-5');
+    if (!('navigate' in result) || result.navigate.kind !== 'incidents') throw Error('Expected incidents');
+    const filtered = await load(api, result.navigate);
+    const next = filtered.rows.find((r) => r.id === 'more')!.target!;
+    if (next.kind !== 'incidents') throw Error('Expected next page');
+    await load(api, next);
+    const criteria = {
+        lot_id: 5,
+        chamber_id: 2,
+        fact_status: 'ended',
+        status: 'closed',
+        new_evidence_since_closure: false,
+    };
+    expect(queries.slice(1)).toEqual([
+        { ...criteria, before: undefined },
+        { ...criteria, before: 32 },
+    ]);
+    expect(writes).toHaveLength(0);
+});
+
+test('direct plan copies respect drafts and submit only the source and reason', async () => {
+    const { api, writes } = client(() => {}, true);
+    let draft = true;
+    Object.assign(api, {
+        pages: async () => [{ id: 9, code: 'BASE', name: 'Base', chamber_id: null }],
+        planDraft: (path: string) => draft && path === '/chambers/2/plan',
+    });
+    const list = await load(api, { kind: 'plans', copyTo: 2 });
+    const copy = shortcut(list.rows[0]!, 'c');
+    await expect(submit(api, copy, 'Arranque')).rejects.toThrow('borrador');
+    draft = false;
+    await submit(api, copy, 'Arranque');
+    expect(writes).toEqual([
+        { path: '/chambers/2/plan', method: 'POST', body: { source_plan_id: 9, reason: 'Arranque' } },
+    ]);
+});
+
+test('a pending correction survives restart and needs explicit review before a stale revision is rejected', async () => {
+    const previous = process.env.XDG_STATE_HOME;
+    const dir = mkdtempSync(join(tmpdir(), 'consignas-test-'));
+    process.env.XDG_STATE_HOME = dir;
+    const request = spyOn(globalThis, 'fetch');
+    const connect = () => {
+        const api = new Api('http://localhost/api', 'test');
+        api.operator = { actor_id: 5, can_write_production: true };
+        return api;
+    };
+    let api = connect();
+    try {
+        const before = { occurred_on: '2025-01-03', destination_id: 2, quantity: '10', status: 'corrected' };
+        const changes = [
+            {
+                movement_id: 7,
+                expected_revision: 2,
+                input: { portion_id: 3, chamber_id: 1 },
+                before,
+                after: { ...before, quantity: '8' },
+                outputs: [],
+            },
+        ];
+        request
+            .mockRejectedValueOnce(Error('offline'))
+            .mockResolvedValueOnce(Response.json({ review_required: true, changes }))
+            .mockResolvedValueOnce(Response.json({}, { status: 409 }));
+        await expect(
+            api.send(
+                '/movements/7',
+                { expected_revision: 2, expected_route_revision: 4, quantity: '8', reason: 'Recuento' },
+                'Recuento',
+                'PATCH',
+            ),
+        ).rejects.toThrow('Sin confirmar');
+        const pending = api.pending()!;
+        api.close();
+        api = connect();
+        expect(api.pending()).toEqual(pending);
+        const result = await api.retry(api.pending()!);
+        expect(request.mock.calls[1]![1]).toMatchObject({ method: 'PATCH', body: pending.body });
+        if (!('review' in result)) throw Error('Expected review');
+        expect(api.pending()).toBeNull();
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(recovery(result.review, api, true).find((l) => l.label === 'Después')?.text).toContain('8 ud');
+        expect(JSON.parse(result.review.body)).toEqual({ ...JSON.parse(pending.body), reviewed_changes: changes });
+        await expect(api.submit(result.review)).rejects.toMatchObject({ status: 409 });
+        expect(api.pending()).toBeNull();
+    } finally {
+        api.close();
+        request.mockRestore();
+        if (previous === undefined) delete process.env.XDG_STATE_HOME;
+        else process.env.XDG_STATE_HOME = previous;
+        rmSync(dir, { recursive: true });
+    }
+});
+
+test('leaving a grouped edit discards its changes and publication requires a confirmed saved revision', async () => {
+    const content = {
+        code: 'L-5',
+        received_on: '2025-01-01',
+        quantity: '10',
+        destination_id: 2,
+        current_confirmed: true,
+        movements: [
+            {
+                input: 'intake',
+                quantity: '6',
+                destination_id: 3,
+                occurred_on: '2025-01-20',
+                position_confirmation: false,
+            },
+        ],
+        gaps: [],
+    };
+    const saved = { registration_id: 3, revision: 6, lot_id: null, content };
+    const { api, writes } = client((path) => {
+        if (path === '/lot-registrations/3') return saved;
+        if (path === '/lots/5')
+            return {
+                data: { code: 'L-5', id: 5, created_on: '2025-01-01', initial_quantity: '10' },
+                unfinished_quantity: '10',
+                history_knowledge: { gaps: [] },
+            };
+        throw Error(path);
+    }, true);
+    Object.assign(api, {
+        connect: async () => {},
+        favorites: () => new Set(),
+        close: () => {},
+        pending: () => null,
+        lookup: async () => ({ id: 5 }),
+        portions: async () => [],
+        cursor: async () => [{ ...saved, ...content }],
+    });
+    const ui = await createTestRenderer({ width: 140, height: 36, useMouse: true });
+    try {
+        const app = new App(api, new Terminal(ui.renderer));
+        await app.start('L-5');
+        ui.mockInput.pressKey('h', { shift: true });
+        await ui.waitForFrame((f) => f.includes('ALTAS TARDÍAS') && f.includes('Pendiente'));
+        ui.mockInput.pressEnter();
+        await ui.waitForFrame((f) => f.includes('ALTA #3') && f.includes('Confirmada'));
+        ui.mockInput.pressKey('b');
+        await ui.waitForFrame((f) => f.includes('EDICIÓN LOCAL'));
+        ui.mockInput.pressKey('x');
+        await ui.waitForFrame((f) => f.includes('QUITAR MOVIMIENTO'));
+        ui.mockInput.pressEnter();
+        await ui.waitForFrame((f) => f.includes('Guardar en borrador'));
+        ui.mockInput.pressKey('s');
+        const draft = await ui.waitForFrame((f) => f.includes('EDICIÓN LOCAL') && f.includes('Borrador'));
+        const lines = draft.split('\n');
+        const y = lines.findIndex((line) => line.includes('Esc Atrás'));
+        await ui.mockMouse.click(lines[y]!.indexOf('Atrás'), y);
+        await ui.waitForFrame((f) => f.includes('Confirmada') && !f.includes('EDICIÓN LOCAL'));
+        ui.mockInput.pressKey('b');
+        await ui.waitForFrame((f) => f.includes('EDICIÓN LOCAL') && f.includes('Confirmada'));
+        expect(app.selected?.id).toBe('move:0');
+        expect(writes).toHaveLength(0);
+    } finally {
+        await ui.dispose();
+    }
+    const batch = await load(api, { kind: 'registrationBatch', id: 3 });
+    expect(batch.keys?.map((k) => k.key)).not.toContain('p');
+    const stored = await load(api, { kind: 'registration', id: 3 });
+    await submit(api, shortcut(stored, 'p'), 'Verificado');
+    expect(writes[0]).toMatchObject({
+        path: '/lot-registrations/3/publication',
+        body: { expected_revision: 6, reason: 'Verificado' },
+    });
+    content.current_confirmed = false;
+    const unconfirmed = await load(api, { kind: 'registration', id: 3 });
+    expect(unconfirmed.keys?.map((k) => k.key)).not.toContain('p');
+});
+
+test('multiple changes to a partial registration preserve branches, clear orphan inputs and submit one revision', async () => {
+    const movements = ['intake', '1:moved', '1:remainder', '2:moved', '3:remainder'].map((input) => ({
+        input,
+        quantity: null,
+        destination_id: null,
+        occurred_on: null,
+        position_confirmation: false,
+    }));
+    const { api, writes } = client(
+        () => ({
+            registration_id: 3,
+            revision: 6,
+            lot_id: null,
+            content: { code: null, received_on: null, current_confirmed: true, movements, gaps: [] },
+        }),
+        true,
+    );
+    const page: Page = { kind: 'registrationBatch', id: 3 };
+    const move = async (index: number) => (await load(api, page)).rows.find((r) => r.id === `move:${index}`)!;
+    await expect(submit(api, shortcut(await move(0), 'o'), '3')).rejects.toThrow('origen');
+    await submit(api, shortcut(await move(1), 'o'), '3');
+    expect(page.draft!.content.movements.map((m) => m.input)).toEqual([
+        'intake',
+        '1:remainder',
+        '1:moved',
+        '3:moved',
+        '2:remainder',
+    ]);
+    await submit(api, shortcut(await move(1), 'x'));
+    await submit(api, shortcut(await move(1), 'i'), '1:remainder');
+    expect(writes).toHaveLength(0);
+    await submit(api, shortcut(await load(api, page), 's'), 'Reparto');
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+        path: '/lot-registrations/3',
+        method: 'PATCH',
+        body: {
+            expected_revision: 6,
+            document: {
+                current_confirmed: false,
+                movements: [
+                    { input: 'intake' },
+                    { input: '1:remainder' },
+                    { input: '1:moved' },
+                    { input: '3:moved' },
+                    { input: null },
+                ],
+            },
+        },
+    });
+});
+
+test('mapping publication checks overlaps at microsecond precision, strips database fields and permits explicit unlinking', async () => {
+    const end = '2025-01-01T10:00:00.000005Z';
+    const previous = {
+        chamber_id: 1,
+        position: 1,
+        starts_at: null,
+        ends_at: end,
+        certainty: 'confirmed',
+        evidence_note: 'Plano',
+    };
+    const { api, writes } = client(
+        (path) =>
+            path.endsWith('/7')
+                ? { data: sensor, current_mapping_revision: 4 }
+                : { intervals: [{ ...previous, id: 55, revision_id: 42 }] },
+        true,
+    );
+    const page: Page = { kind: 'mapping', id: 7 };
+    await expect(submit(api, assign(7))).rejects.toThrow('historial temporal');
+    const view = () => load(api, page);
+    await submit(api, shortcut(await view(), 'a'), '2', '1', '2025-01-01T10:00:00.000004Z', '', 'uncertain', 'Foto');
+    await expect(submit(api, shortcut(await view(), 'p'), 'Cambio')).rejects.toThrow('solapan');
+    expect(writes).toHaveLength(0);
+    await submit(api, (await view()).rows[1]!.target!, undefined, undefined, end);
+    await submit(api, shortcut(await view(), 'p'), 'Cambio');
+    expect(writes[0]!.body).toEqual({
+        expected_revision: 4,
+        reason: 'Cambio',
+        intervals: [
+            previous,
+            {
+                chamber_id: 2,
+                position: 1,
+                certainty: 'uncertain',
+                starts_at: end,
+                ends_at: null,
+                evidence_note: 'Foto',
+            },
+        ],
+    });
+    await submit(api, shortcut(await view(), 'd'), 'Retirada');
+    expect(writes[1]!.body).toEqual({ expected_revision: 4, reason: 'Retirada', intervals: [] });
+});
+
+test('a descendant-only correction leaves the root and unchanged input out of the patch', async () => {
+    const root = {
+        movement_id: 11,
+        revision: 2,
+        lot_id: 5,
+        quantity: '12',
+        input_quantity: '12',
+        source_chamber_id: 1,
+        destination_id: 2,
+        occurred_on: '2025-01-02',
+        input_portion_id: 8,
+        outputs: [{ id: 9, chamber_id: 2, branch: 'moved', quantity: '12' }],
+    };
+    const child = {
+        movement_id: 12,
+        revision: 1,
+        input_portion_id: 9,
+        destination_id: 3,
+        occurred_on: '2025-01-03',
+        quantity: '10',
+        status: 'corrected',
+        outputs: [],
+    };
+    const { api, writes } = client(
+        (path) =>
+            path === '/occupancy' ? { chambers: [] } : { route_revision: 9, data: root, movements: [root, child] },
+        true,
+    );
+    await submit(api, editMovement(11, 'direct'), '0', '11:moved', 'corrected', '3', '8', '2025-01-03', 'Recuento');
+    expect(writes[0]!.body).toEqual({
+        expected_revision: 2,
+        expected_route_revision: 9,
+        reason: 'Recuento',
+        reference_choices: [],
+        descendants: [
+            {
+                movement_id: 12,
+                expected_revision: 1,
+                definition: { status: 'corrected', destination_id: 3, quantity: '8', occurred_on: '2025-01-03' },
+            },
+        ],
+    });
+    await submit(api, editMovement(11), undefined, undefined, '2025-01-01', 'keep', 'Fecha');
+    expect(writes[1]!.body).toEqual({
+        expected_revision: 2,
+        expected_route_revision: 9,
+        reason: 'Fecha',
+        reference_choices: [],
+        occurred_on: '2025-01-01',
+    });
+});
+
+test('a cancelled movement can be redated without reactivating it or cancelling a later correction', async () => {
+    const movement = {
+        movement_id: 11,
+        lot_id: 5,
+        revision: 3,
+        status: 'cancelled',
+        occurred_on: '2025-01-03',
+        source_chamber_id: 1,
+        input_quantity: '12',
+        input_portion_id: 8,
+        destination_id: null,
+        quantity: null,
+        outputs: [{ id: 9, chamber_id: 1, branch: 'restored', quantity: '12' }],
+    };
+    const { api, writes } = client((path) => {
+        if (path === '/lots/5') return { data: { code: 'L-5' }, intake: null };
+        if (path === '/lots/5/route')
+            return { movements: [movement], route_revision: 10, history_knowledge: { gaps: [] } };
+        if (path === '/movements/11') return { data: movement, route_revision: 10 };
+        if (path === '/occupancy') return { chambers: [] };
+        throw Error(path);
+    }, true);
+    const route = await load(api, { kind: 'route', id: 5 });
+    const redate = shortcut(
+        route.rows.find((r) => r.id === '11')!,
+        'x',
+    );
+    await submit(api, redate, '2025-01-02', 'Fecha correcta');
+    expect(writes).toEqual([
+        {
+            path: '/movements/11',
+            method: 'PATCH',
+            body: {
+                expected_revision: 3,
+                expected_route_revision: 10,
+                occurred_on: '2025-01-02',
+                reason: 'Fecha correcta',
+                reference_choices: [],
+            },
+        },
+    ]);
+    movement.status = 'corrected';
+    await expect(submit(api, redate, '2025-01-01', 'Otra fecha')).rejects.toThrow('ha cambiado');
+    expect(writes).toHaveLength(1);
+});
+
+test('unaligned periods retain invalid summaries, gaps and native statistics without inventing samples', async () => {
+    const data = [
+        {
+            starts_at: '2025-01-01T00:00:00Z',
+            ends_at: '2025-01-01T00:05:00Z',
+            unit: '°C',
+            mean: null,
+            minimum: null,
+            maximum: null,
+            lane: 'history',
+            invalid_count: 1,
+            sample_count: 1,
+            numeric_count: 0,
+        },
+        {
+            starts_at: '2025-01-01T00:10:00Z',
+            ends_at: '2025-01-01T00:15:00Z',
+            unit: '°C',
+            mean: '11',
+            minimum: '10',
+            maximum: '12',
+            lane: 'ha_statistics',
+            sample_count: null,
+            numeric_count: null,
+        },
+    ] as const;
+    const { api } = client(() => ({ data }));
+    const chart = await series(api, sensor, Date.parse('2025-01-01T00:11:00Z'), 10 / 60);
+    expect(chart.points).toEqual([data[0], null, data[1]]);
+});
+
+test('custom deviations use read-only queries and separate measured and assumed time', async () => {
+    const { api, writes } = client((path, q) => {
+        expect(path).toBe('/sensors/7/deviations');
+        expect(q).toMatchObject({ minimum: '12.5', maximum: '15', duration_hours: '4' });
+        return {
+            intervals: [],
+            episodes: [],
+            coverage: { intervals: [] },
+            within_range_microseconds: 0,
+            measured_outside_microseconds: 3600000000,
+            assumed_outside_microseconds: 7200000000,
+        };
+    });
+    const target = analysisKeys(sensor, 0, 3600000).find((k) => k.key === 'a')!.target;
+    const result = await submit(api, target, '2025-01-01 10:00', '2025-01-01 13:00', '12,5', '15', '4');
+    if (!('navigate' in result)) throw Error('Expected report');
+    const report = await open(api, result.navigate);
+    expect(report.stats?.slice(1, 3).map((s) => s.value)).toEqual(['1 h', '2 h']);
+    expect(writes).toHaveLength(0);
+});
+
+test('automatic runs without incidents retain the original rules and evidence', async () => {
+    const stream = {
+        lot_id: 5,
+        rule: { minimum: '1', maximum: '5', duration_microseconds: 3600000000 },
+        metric: 'temperature',
+        intervals: [],
+    };
+    const { api } = client((path) =>
+        path === '/chambers/2/deviation-runs'
+            ? { data: [{ id: 4, result_count: 0 }], processing: { last_error: 'evaluation_failed' } }
+            : {
+                  chamber_id: 2,
+                  policy_version: 'p1',
+                  content: { context: { streams: { abc: stream }, references: [] }, episodes: [] },
+              },
+    );
+    const list = await open(api, runs(2));
+    expect(list.rows[0]!.warn).toBe(true);
+    const run = await open(api, list.rows[1]!.target!);
+    const evidence = await open(api, run.rows.find((r) => r.text.includes('Lote #5'))!.target!);
+    expect(evidence.rows.map((r) => r.id)).toContain('rule');
+});

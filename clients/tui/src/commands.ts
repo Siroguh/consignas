@@ -8,7 +8,7 @@ export type Branch = 'moved' | 'remainder' | 'restored';
 export type Descendant = Revision & {
     movement_id: number;
     definition: Definition;
-    input: { movement_id: number; branch: Branch };
+    input?: { movement_id: number; branch: Branch };
 };
 export type ReferenceChoice = { chamber_id: number; lot_id: number };
 type Note = { title: string; description: string; occurred_on: string };
@@ -55,17 +55,17 @@ export type Changes = {
     [path: `/lot-registrations/${number}/publication`]: Revision;
     [path: `/lots/${number}`]: RouteRevision & { code: string };
     [path: `/lots/${number}/intake`]: RouteRevision & {
-        received_on: string;
-        destination_id: number;
+        received_on?: string;
+        destination_id?: number;
         descendants?: Descendant[];
     };
     [path: `/lots/${number}/history-knowledge`]: Revision & { gaps: Gap[] };
     [path: `/lot-portions/${number}/movements`]: Movement & { next_reference_lot_id?: number };
     [path: `/movements/${number}`]: RouteRevision &
-        Definition & { descendants?: Descendant[]; reference_choices?: ReferenceChoice[] };
+        Partial<Definition> & { descendants?: Descendant[]; reference_choices?: ReferenceChoice[] };
     [path: `/chambers/${number}/manual-setpoints`]: Revision & { limits: Limits };
     [path: `/chambers/${number}/manual-setpoint-withdrawals`]: Revision & { manual_id: number };
-    [path: `/chambers/${number}/plan`]: Publication;
+    [path: `/chambers/${number}/plan`]: Publication | { source_plan_id: number };
     [path: `/plans/${number}/versions`]: Revision & Publication;
     [path: Entity]: Revision & { name: string };
     [path: Archive]: Revision;
@@ -75,15 +75,15 @@ export type Changes = {
             position: number;
             certainty: string;
             evidence_note: string;
-            starts_at: null;
-            ends_at: null;
+            starts_at: string | null;
+            ends_at: string | null;
         }[];
     };
 };
 export type Incidents = {
     '/incidents': Note & { lot_id: number };
     [path: `/incidents/${number}`]: Revision & Note;
-    [path: `/incidents/${number}/management`]: Revision & { status: string; responsible_actor_id?: number | null };
+    [path: `/incidents/${number}/management`]: Revision & { status: string };
     [path: `/incidents/${number}/actions`]: { description: string };
     [path: `/incidents/${number}/actions/${string}`]: Revision & { description: string };
 };

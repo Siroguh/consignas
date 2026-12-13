@@ -27,21 +27,21 @@ impl ArchiveSensor {
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     sensor: Sensor,
     Valid(input): Valid<ArchiveSensor>,
 ) -> laravel::Result<Json<Value>> {
-    sensors::change(sensor.id, token.actor_id, &input.command(), Change::Archive)
+    sensors::change(sensor.id, super::UNATTRIBUTED, &input.command(), Change::Archive)
         .await
         .map(Json)
 }
 
 pub async fn destroy(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     sensor: Sensor,
     Valid(input): Valid<ArchiveSensor>,
 ) -> laravel::Result<Json<Value>> {
-    sensors::change(sensor.id, token.actor_id, &input.command(), Change::Restore)
+    sensors::change(sensor.id, super::UNATTRIBUTED, &input.command(), Change::Restore)
         .await
         .map(Json)
 }

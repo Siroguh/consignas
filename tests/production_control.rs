@@ -836,7 +836,7 @@ async fn partial_movement_edits_keep_omitted_values_and_replay_before_resolving_
         .await
         .assert_ok()
         .assert_json_path("data.0.quantity", "6")
-        .assert_json_path("data.0.actor_id", s.actor)
+        .assert_json_missing_path("data.0.actor_id")
         .assert_json_path("data.0.receipt", moved);
     app.get(format!("/api/lots/{}", lot["lot_id"]))
         .token(&s.token)

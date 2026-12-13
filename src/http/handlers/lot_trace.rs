@@ -21,7 +21,7 @@ pub async fn show(
 ) -> laravel::Result<Json<Value>> {
     token.authorize(ProductionPolicy::read, ()).await?;
     let take = i64::from(filters.limit) + 1;
-    let mut operations = db::query!("SELECT jsonb_build_object('id',c.id,'command_id',c.command_id,'kind',CASE WHEN c.payload->>'operation'='position_confirmation' THEN 'position_confirmation' ELSE c.kind END,'actor_id',c.actor_id,
+    let mut operations = db::query!("SELECT jsonb_build_object('id',c.id,'command_id',c.command_id,'kind',CASE WHEN c.payload->>'operation'='position_confirmation' THEN 'position_confirmation' ELSE c.kind END,
         'occurred_on',c.occurred_on,'recorded_at',c.recorded_at,'reason',c.reason,'payload',c.payload,'receipt',c.receipt,
         'latest_movement_revision',(SELECT to_jsonb(r) || jsonb_build_object('quantity',r.quantity::text) FROM movement_revisions r
             WHERE r.movement_id = c.id ORDER BY revision DESC LIMIT 1))
@@ -40,7 +40,7 @@ pub async fn show(
         ORDER BY h.id DESC LIMIT {take}").select_as::<Value>().await?;
     let next_command = cursor(&mut operations, filters.limit);
     let next_setpoint = cursor(&mut setpoints, filters.limit);
-    Ok(Json(
+    Ok(super::record(
         json!({"lot":lot,"operations":operations,"setpoints":setpoints,"next_before_command":next_command,
         "next_before_setpoint":next_setpoint,"movement_time_precision":"day","setpoint_basis":"recorded_application"}),
     ))

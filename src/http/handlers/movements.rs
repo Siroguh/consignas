@@ -14,7 +14,7 @@ pub async fn show(
     token.authorize(ProductionPolicy::read, ()).await?;
     let data = db::query!("SELECT jsonb_build_object('data',to_jsonb(m) || jsonb_build_object(
         'quantity',m.quantity::text,'source_chamber_id',p.chamber_id,'input_quantity',p.quantity::text,
-        'lot_code',l.code,'lot_created_on',l.created_on,'actor_id',c.actor_id,'reason',c.reason,
+        'lot_code',l.code,'lot_created_on',l.created_on,'reason',c.reason,
         'recorded_at',c.recorded_at,'receipt',c.receipt,
         'fact_basis',(SELECT CASE WHEN payload->>'operation'='position_confirmation' THEN 'position_confirmation' ELSE 'declared_movement' END FROM production_commands WHERE id=m.movement_id),
         'managed_intake',EXISTS(SELECT 1 FROM lot_intake_transfers t WHERE t.command_id = m.movement_id),
@@ -27,7 +27,7 @@ pub async fn show(
         JOIN effective_lots l ON l.id = m.lot_id JOIN production_commands c ON c.id = m.command_id
         WHERE m.movement_id = {movement} AND c.sealed_at IS NOT NULL")
         .scalar::<Value>().await?.or_abort(404)?;
-    Ok(Json(data))
+    Ok(super::record(data))
 }
 
 #[laravel::input]
@@ -57,13 +57,13 @@ pub struct UpdateMovement {
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     Params(movement): Params<i64>,
     Valid(input): Valid<UpdateMovement>,
 ) -> laravel::Result<Json<Value>> {
     movement_revisions::patch(
         movement,
-        token.actor_id,
+        super::UNATTRIBUTED,
         Patch {
             command_id: input.command_id,
             expected_revision: input.expected_revision,
@@ -79,5 +79,5 @@ pub async fn update(
         },
     )
     .await
-    .map(Json)
+    .map(super::record)
 }

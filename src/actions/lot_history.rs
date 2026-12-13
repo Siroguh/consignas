@@ -10,7 +10,7 @@ pub async fn record(
     gaps: &[Gap],
     reason: &str,
 ) -> laravel::Result<Value> {
-    let payload = json!({"lot_id":lot,"actor_id":actor,"expected_revision":expected,"gaps":gaps,"reason":reason});
+    let payload = json!({"lot_id":lot,"expected_revision":expected,"gaps":gaps,"reason":reason});
     db::transaction(async |_| {
         if let Some(receipt)=commands::replay(key,&payload).await? {return Ok(receipt);}
         db::query!("SELECT id FROM lots WHERE id={lot} FOR NO KEY UPDATE").scalar::<i64>().await?.or_abort(404)?;
@@ -40,7 +40,7 @@ pub async fn show(lot: i64) -> laravel::Result<Value> {
         .scalar::<i64>()
         .await?
         .or_abort(404)?;
-    let data=db::query!("SELECT to_jsonb(h) || jsonb_build_object('actor_id',c.actor_id,'recorded_at',c.recorded_at,'reason',c.reason)
+    let data=db::query!("SELECT to_jsonb(h) || jsonb_build_object('recorded_at',c.recorded_at,'reason',c.reason)
         FROM lot_history_revisions h JOIN production_commands c ON c.id=h.command_id WHERE h.lot_id={lot} ORDER BY h.revision DESC")
         .select_as::<Value>().await?;
     Ok(

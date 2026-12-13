@@ -57,7 +57,7 @@ function filtered(rows: Row[], query: string) {
     );
 }
 
-class App {
+export class App {
     private stacks = roots.map((page) => [location(page)]);
     private tab = 0;
     private generation = 0;
@@ -185,6 +185,8 @@ class App {
         return this.api.can('production');
     }
     private allowed(target: Target) {
+        if (target.kind === 'mapping') return this.api.can('catalogue');
+        if (target.kind === 'registrationBatch') return this.writable;
         if (target.kind === 'edit') return this.api.can(target.scope);
         if (target.kind === 'draft' || (target.kind === 'plans' && target.copyTo)) return this.api.can('plans');
         return !['move', 'receive', 'action', 'note'].includes(target.kind) || this.writable;
@@ -278,7 +280,8 @@ class App {
     private async push(page: Page) {
         this.reset();
         if (page.kind === 'windows' && this.here.page.kind === 'windows') this.stack.pop();
-        this.stack.push(location(page));
+        // Keep local edits on this visit only, never on a reusable shortcut in the previous sheet.
+        this.stack.push(location({ ...page }));
         await this.refresh();
     }
     private async switchTab(index: number) {
@@ -375,13 +378,15 @@ class App {
     private async open(target: Target) {
         if (!this.allowed(target)) throw Error('Sin permiso para esta operación.');
         switch (target.kind) {
+            case 'query':
             case 'edit':
             case 'move':
             case 'receive':
             case 'action':
             case 'note': {
-                if (this.pending) return this.recover();
-                if (this.here.failure) throw Error('Actualiza los datos antes de registrar una operación.');
+                if (target.kind !== 'query' && this.pending) return this.recover();
+                if (target.kind !== 'query' && this.here.failure)
+                    throw Error('Actualiza los datos antes de registrar una operación.');
                 this.busy = true;
                 try {
                     if (
@@ -424,7 +429,7 @@ class App {
         try {
             receipt = await request();
         } catch (e) {
-            if (e instanceof Rejection && e.status === 422 && form) {
+            if (form && (form.local === 'query' || (e instanceof Rejection && e.status === 422))) {
                 this.dialog = { kind: 'form', form };
                 form.back();
                 this.focus(form);
@@ -435,6 +440,7 @@ class App {
             throw e;
         }
         this.close();
+        if ('navigate' in receipt) return this.push(receipt.navigate);
         if ('review' in receipt) {
             this.dialog = { kind: 'review', command: receipt.review, form };
             this.notice = '';
@@ -458,7 +464,7 @@ class App {
             // A report or a detail opened as text holds the old rows, not a reloadable resource.
             for (let i = s.length - 1; i > 0; i--) {
                 const kind = s[i]!.page.kind;
-                if (kind === 'report' || kind === 'text') s.splice(i, 1);
+                if (kind === 'report' || kind === 'text' || kind === 'snapshot') s.splice(i, 1);
             }
             for (const entry of s) {
                 entry.dirty = true;
@@ -469,6 +475,9 @@ class App {
         if ('saved' in receipt) {
             this.notice = 'Cambios guardados';
             const page = this.here.page;
+            if (page.kind === 'mapping' && page.id === receipt.mapping) this.stack.pop();
+            if (page.kind === 'registrationBatch' && page.id === receipt.registration) this.stack.pop();
+            if (page.kind === 'plans' && page.copyTo && receipt.publication?.chamber === page.copyTo) this.stack.pop();
             if (
                 page.kind === 'draft' &&
                 receipt.publication &&
@@ -739,6 +748,7 @@ class App {
                 if (!form.current.options) form.current.value = this.ui.input.value;
                 if (shift && k === 'tab') form.back();
                 else await form.advance();
+                if (form.reviewing && form.local === 'query') return this.send(() => form.confirm());
                 this.focus(form);
             }
             return;
@@ -907,7 +917,7 @@ class App {
                     ? `◆ ${form.title} · ${form.reviewing ? 'Revisión' : `${form.index + 1} / ${form.fields.length}`}`
                     : d.kind === 'review'
                       ? '◆ Revisar cambios derivados'
-                      : `! Operación sin confirmar · Operador #${this.api.operator!.actor_id}`;
+                      : '! Operación sin confirmar';
                 if (d.kind !== 'form' || d.form.reviewing) {
                     const lines = d.kind !== 'form' ? recovery(d.command, this.api, d.kind === 'review') : d.form.lines;
                     frame.items = expand(lines, width);
@@ -970,46 +980,50 @@ class App {
     }
 }
 
-const [action, code] = Bun.argv.slice(2);
-const browser = process.env.CONSIGNAS_BROWSER === '1';
-const handle = process.env.TTYD_USER;
-const token = browser ? (handle?.length === 28 ? `tty.${handle}` : undefined) : process.env.CONSIGNAS_TOKEN;
-if (action === '--help' || action === '-h') {
-    console.log('bun start [lote CÓDIGO] · CONSIGNAS_API_URL y CONSIGNAS_TOKEN · ? Ayuda');
-} else if (action && (action !== 'lote' || !code)) {
-    console.error('Uso: bun start [lote CÓDIGO]');
-    process.exitCode = 1;
-} else if (!token) {
-    console.error(
-        browser ? 'Sesión no válida. Vuelve a entrar.' : 'Define CONSIGNAS_TOKEN en el entorno o en clients/tui/.env.',
-    );
-    process.exitCode = 1;
-} else {
-    const api = new Api(process.env.CONSIGNAS_API_URL || 'http://127.0.0.1:8000/api', token);
-    const renderer = await createCliRenderer({ exitOnCtrlC: true, useMouse: true, enableMouseMovement: true });
-    let disconnect = '';
-    const heartbeat = browser
-        ? setInterval(async () => {
-              try {
-                  await api.get('/operator');
-              } catch (error) {
-                  if (renderer.isDestroyed) return;
-                  disconnect =
-                      error instanceof Rejection && [401, 403].includes(error.status)
-                          ? 'Sesión caducada o acceso revocado. Recarga la página para volver a entrar.'
-                          : 'Se perdió la conexión con la API. Recarga la página para reintentar.';
-                  renderer.destroy();
-              }
-          }, 30_000)
-        : undefined;
-    try {
-        const app = new App(api, new Terminal(renderer));
-        await app.start(code);
-        await renderer.closed;
-    } finally {
-        clearInterval(heartbeat);
-        if (!renderer.isDestroyed) renderer.destroy();
-        if (disconnect) console.log(disconnect);
-        if (browser) await api.endTerminalSession();
+if (import.meta.main) {
+    const [action, code] = Bun.argv.slice(2);
+    const browser = process.env.CONSIGNAS_BROWSER === '1';
+    const handle = process.env.TTYD_USER;
+    const token = browser ? (handle?.length === 28 ? `tty.${handle}` : undefined) : process.env.CONSIGNAS_TOKEN;
+    if (action === '--help' || action === '-h') {
+        console.log('bun start [lote CÓDIGO] · CONSIGNAS_API_URL y CONSIGNAS_TOKEN · ? Ayuda');
+    } else if (action && (action !== 'lote' || !code)) {
+        console.error('Uso: bun start [lote CÓDIGO]');
+        process.exitCode = 1;
+    } else if (!token) {
+        console.error(
+            browser
+                ? 'Sesión no válida. Vuelve a entrar.'
+                : 'Define CONSIGNAS_TOKEN en el entorno o en clients/tui/.env.',
+        );
+        process.exitCode = 1;
+    } else {
+        const api = new Api(process.env.CONSIGNAS_API_URL || 'http://127.0.0.1:8000/api', token);
+        const renderer = await createCliRenderer({ exitOnCtrlC: true, useMouse: true, enableMouseMovement: true });
+        let disconnect = '';
+        const heartbeat = browser
+            ? setInterval(async () => {
+                  try {
+                      await api.get('/operator');
+                  } catch (error) {
+                      if (renderer.isDestroyed) return;
+                      disconnect =
+                          error instanceof Rejection && [401, 403].includes(error.status)
+                              ? 'Sesión caducada o acceso revocado. Recarga la página para volver a entrar.'
+                              : 'Se perdió la conexión con la API. Recarga la página para reintentar.';
+                      renderer.destroy();
+                  }
+              }, 30_000)
+            : undefined;
+        try {
+            const app = new App(api, new Terminal(renderer));
+            await app.start(code);
+            await renderer.closed;
+        } finally {
+            clearInterval(heartbeat);
+            if (!renderer.isDestroyed) renderer.destroy();
+            if (disconnect) console.log(disconnect);
+            if (browser) await api.endTerminalSession();
+        }
     }
 }

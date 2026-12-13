@@ -42,11 +42,11 @@ async fn create(app: &Application, token: &str) -> i64 {
 }
 
 #[laravel::test]
-async fn plan_creation_is_attributed_repeatable_and_unique(app: Application) -> laravel::Result<()> {
-    let (actor, token) = credential(false, true).await?;
+async fn plan_creation_is_anonymous_repeatable_and_unique(app: Application) -> laravel::Result<()> {
+    let (_, token) = credential(false, true).await?;
     let input = registration();
     let response = app.post("/api/plans").token(&token).json(input.clone()).await;
-    response.assert_ok().assert_json_path("actor_id", actor);
+    response.assert_ok().assert_json_missing_path("actor_id");
     let original = response.json();
     let id = original["id"].as_i64().unwrap();
     assert!(original.get("command_payload").is_none());
@@ -92,13 +92,13 @@ async fn plan_creation_is_attributed_repeatable_and_unique(app: Application) -> 
 async fn published_plans_preserve_exact_limits_all_rules_and_final_lot_condition(
     app: Application,
 ) -> laravel::Result<()> {
-    let (actor, token) = credential(false, true).await?;
+    let (_, token) = credential(false, true).await?;
     let id = create(&app, &token).await;
     let path = format!("/api/plans/{id}/versions");
     let response = app.post(&path).token(&token).json(publication(0)).await;
     response
         .assert_ok()
-        .assert_json_path("actor_id", actor)
+        .assert_json_missing_path("actor_id")
         .assert_json_path("revision", 1)
         .assert_json_path("temperature_unit", "°C")
         .assert_json_path("humidity_unit", "%")

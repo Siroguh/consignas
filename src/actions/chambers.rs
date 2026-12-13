@@ -40,7 +40,7 @@ pub async fn register(actor: i64, input: &Registration) -> laravel::Result<Value
     if !matches!(input.kind.as_str(), "chamber" | "storage") {
         invalid!(kind => "Choose a chamber or storage location.");
     }
-    let payload = json!({"actor_id": actor, "operation": "created", "input": input});
+    let payload = json!({"operation": "created", "input": input});
     db::transaction(async |_| {
         if let Some(result) = replay(input.command_id, &payload).await? {
             return Ok(result);
@@ -77,7 +77,7 @@ pub async fn rename(chamber: i64, actor: i64, input: &Rename) -> laravel::Result
     if !(0..i32::MAX).contains(&input.expected_revision) {
         invalid!(expected_revision => "Use the current catalogue revision.");
     }
-    let payload = json!({"chamber_id": chamber, "actor_id": actor, "operation": "renamed", "input": input});
+    let payload = json!({"chamber_id": chamber, "operation": "renamed", "input": input});
     db::transaction(async |_| {
         if let Some(result) = replay(input.command_id, &payload).await? {
             return Ok(result);
@@ -125,7 +125,7 @@ async fn set_archived(chamber: i64, actor: i64, input: &Command, archived: bool)
         invalid!(expected_revision => "Use the current catalogue revision.");
     }
     let operation = if archived { "archived" } else { "restored" };
-    let payload = json!({"chamber_id": chamber, "actor_id": actor, "operation": operation, "input": input});
+    let payload = json!({"chamber_id": chamber, "operation": operation, "input": input});
     db::transaction(async |_| {
         if let Some(result) = replay(input.command_id, &payload).await? {
             return Ok(result);
@@ -203,7 +203,7 @@ async fn replay(command: Uuid, payload: &Value) -> laravel::Result<Option<Value>
         .select_one_as::<StoredCommand>()
         .await?;
     match stored {
-        Some(stored) if stored.command_payload == *payload => Ok(Some(stored.after_state)),
+        Some(stored) if super::same_command(&stored.command_payload, payload) => Ok(Some(stored.after_state)),
         Some(_) => Err(laravel::abort(409)),
         None => Ok(None),
     }

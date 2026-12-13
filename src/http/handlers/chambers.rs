@@ -47,12 +47,9 @@ pub struct StoreChamber {
     reason: String,
 }
 
-pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
-    Valid(input): Valid<StoreChamber>,
-) -> laravel::Result<Json<Value>> {
+pub async fn store(_: Authenticated<ApiToken>, Valid(input): Valid<StoreChamber>) -> laravel::Result<Json<Value>> {
     catalogue::register(
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Registration {
             command_id: input.command_id,
             code: input.code,
@@ -79,13 +76,13 @@ pub struct RenameChamber {
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     chamber: Chamber,
     Valid(input): Valid<RenameChamber>,
 ) -> laravel::Result<Json<Value>> {
     catalogue::rename(
         chamber.id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Rename {
             command_id: input.command_id,
             expected_revision: input.expected_revision,

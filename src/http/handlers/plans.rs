@@ -62,12 +62,9 @@ pub struct StorePlan {
     reason: String,
 }
 
-pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
-    Valid(input): Valid<StorePlan>,
-) -> laravel::Result<Json<Plan>> {
+pub async fn store(_: Authenticated<ApiToken>, Valid(input): Valid<StorePlan>) -> laravel::Result<Json<Plan>> {
     plans::register(
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Registration {
             command_id: input.command_id,
             code: input.code,

@@ -22,7 +22,7 @@ pub async fn index(
     let take = i64::from(filters.limit) + 1;
     let mut data = db::query!(
         "SELECT jsonb_build_object('id', id, 'sensor_id', sensor_id, 'revision', revision, 'command_id', command_id,
-            'actor_id', actor_id, 'recorded_at', recorded_at, 'reason', reason, 'operation', operation,
+            'recorded_at', recorded_at, 'reason', reason, 'operation', operation,
             'before', before_state, 'after', after_state)
          FROM sensor_changes WHERE sensor_id = {sensor.id} AND ({filters.before}::integer IS NULL OR revision < {filters.before})
          ORDER BY revision DESC LIMIT {take}"

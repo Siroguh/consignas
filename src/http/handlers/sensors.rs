@@ -63,12 +63,9 @@ pub struct StoreSensor {
     reason: String,
 }
 
-pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
-    Valid(input): Valid<StoreSensor>,
-) -> laravel::Result<Json<Value>> {
+pub async fn store(_: Authenticated<ApiToken>, Valid(input): Valid<StoreSensor>) -> laravel::Result<Json<Value>> {
     catalogue::register(
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Registration {
             command_id: input.command_id,
             source_id: input.source_id,
@@ -96,13 +93,13 @@ pub struct RenameSensor {
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     sensor: Sensor,
     Valid(input): Valid<RenameSensor>,
 ) -> laravel::Result<Json<Value>> {
     catalogue::change(
         sensor.id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         &Command {
             command_id: input.command_id,
             expected_revision: input.expected_revision,

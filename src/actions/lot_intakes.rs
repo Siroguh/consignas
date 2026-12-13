@@ -56,7 +56,7 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
         return Err(laravel::abort(422));
     }
     due_on(input.occurred_on)?;
-    let payload = json!({"actor_id":actor,"operation":"receive_intake","input":input});
+    let payload = json!({"operation":"receive_intake","input":input});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
@@ -129,7 +129,7 @@ pub async fn snapshot(lot: i64) -> laravel::Result<Option<Value>> {
         "SELECT to_jsonb(i) || jsonb_build_object(
         'timezone','Europe/Madrid','duration_days',15,'exit_on',i.due_on,'destination_entered_on',i.due_on,
         'status',CASE WHEN t.lot_id IS NULL OR m.status='cancelled' THEN 'pending' ELSE 'transferred' END,
-        'movement_id',t.command_id,'recorded_at',c.recorded_at,'actor_id',c.actor_id,'reason',c.reason)
+        'movement_id',t.command_id,'recorded_at',c.recorded_at,'reason',c.reason)
         FROM effective_lot_intakes i JOIN production_commands c ON c.id=i.latest_command_id
         LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
         LEFT JOIN effective_movements m ON m.movement_id=t.command_id WHERE i.lot_id={lot}"
@@ -230,7 +230,7 @@ async fn transfer(lot: i64, sync_before: bool) -> laravel::Result<bool> {
             }
         }
         let key = str::uuid();
-        let payload = json!({"actor_id":actor,"operation":"automatic_intake_transfer","lot_id":lot,
+        let payload = json!({"operation":"automatic_intake_transfer","lot_id":lot,
             "received_in":INITIAL_CHAMBER_CODE,"duration_days":15,"timezone":"Europe/Madrid",
             "due_on":intake.due_on,"destination_id":intake.destination_id,
             "input":{"quantity":portion.quantity.to_string(),"destination_id":intake.destination_id,"occurred_on":intake.due_on},

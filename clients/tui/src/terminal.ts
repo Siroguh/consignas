@@ -80,7 +80,7 @@ export type Frame = List & {
     cursor?: string;
 };
 function clean(s: string) {
-    return s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+    return s.replace(/\p{Cc}/gu, ' ');
 }
 function clip(s: string, n: number) {
     if (n <= 0) return '';

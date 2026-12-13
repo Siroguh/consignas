@@ -61,6 +61,11 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
         ['b · d', 'Intervalo anterior o siguiente'],
         ['z', 'Alternar entre 6, 24 y 72 horas'],
         ['v', 'Volver a ahora en el histórico'],
+        ['y', 'Historial de cámara o diagnóstico de sensor'],
+        ['t · c · a', 'En gráfica: periodo · cobertura · desviaciones'],
+        ['o', 'Fuentes y procesamiento desde sensores'],
+        ['i', 'En evaluaciones: abrir por ID'],
+        ['h', 'En consignas: intervenciones manuales'],
         ['v', 'Asignación fija en la lista de sensores'],
     ]);
     group('Lotes y recorrido', [
@@ -68,6 +73,9 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
         ['f', 'Alternar en curso y todos'],
         ['m', 'Mover o finalizar una porción'],
         ['h · i', 'Recorrido · Incidencias'],
+        ['y', 'Trazabilidad, revisiones y porciones'],
+        ['v · b', 'En movimiento: revisiones · comprobante'],
+        ['d', 'Corregir un movimiento posterior'],
         ['e · c', 'Editar lote · Corregir recepción'],
         ['a', 'Anotar incidencia en el lote'],
         ['a', 'Añadir laguna en el recorrido'],
@@ -76,20 +84,28 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
     ]);
     group('Altas tardías', [
         ['a · e', 'Crear o editar un alta'],
-        ['x', 'Retirar el último movimiento o una laguna'],
+        ['h', 'Revisiones del alta'],
+        ['b · s', 'Edición conjunta · Guardar una única revisión'],
+        ['d · i · o', 'Datos parciales · Insertar antes · Reordenar'],
+        ['x', 'Retirar un movimiento o una laguna'],
         ['c · p', 'Confirmar distribución · Publicar'],
     ]);
     group('Incidencias', [
         ['f', 'Siguiente filtro'],
+        ['g', 'Combinar hecho, gestión, evidencia, cámara y lote'],
+        ['h · b · v', 'Revisiones · Actuaciones · Actuación elegida'],
+        ['y · d', 'Ficha completa · Evaluación de la desviación'],
         ['A · B · C', 'Activos · Abiertas · Seguimiento'],
         ['D · E · F', 'Evidencia nueva · Cerradas · Todas'],
-        ['t', 'Gestionar estado y responsable'],
+        ['t', 'Cambiar estado de gestión'],
         ['e', 'Editar incidencia manual'],
         ['a · c', 'Añadir o corregir una actuación'],
     ]);
     group('Planes', [
         ['a · e', 'Crear o editar plan'],
         ['h', 'Historial de versiones'],
+        ['v · x', 'Ediciones · Incluir u ocultar archivados'],
+        ['c', 'Al copiar: aplicar la versión vigente del servidor'],
         ['b', 'Planes o versión vigente'],
         ['o', 'Copiar un plan a una cámara sin plan'],
         ['a · d', 'Añadir etapa o regla al borrador'],
@@ -101,6 +117,9 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
         ['a · e', 'Crear o renombrar'],
         ['x', 'Archivar o restaurar'],
         ['v', 'Editar asignación fija'],
+        ['y', 'Historial, también de elementos archivados'],
+        ['t', 'Asignación avanzada de un sensor'],
+        ['a · x · p · d', 'Añadir periodo · Quitar · Publicar · Desvincular'],
     ]);
     return lines;
 }

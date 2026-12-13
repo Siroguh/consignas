@@ -28,7 +28,7 @@ pub struct Rename {
 }
 
 pub async fn rename(lot: i64, actor: i64, input: Rename) -> laravel::Result<Value> {
-    let payload = json!({"actor_id":actor,"operation":"rename_lot","lot_id":lot,"input":input});
+    let payload = json!({"operation":"rename_lot","lot_id":lot,"input":input});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
@@ -135,7 +135,7 @@ pub async fn history(lot: i64, before: Option<i64>, limit: u32) -> laravel::Resu
         SELECT NULL::bigint AS id,l.id AS lot_id,0 AS revision,NULL::bigint AS previous_id,l.command_id,l.code,l.created_on
         FROM lots l WHERE l.id = {lot}
         UNION ALL SELECT id,lot_id,revision,previous_id,command_id,code,created_on FROM lot_revisions WHERE lot_id = {lot}
-    ) SELECT to_jsonb(v) || jsonb_build_object('actor_id',c.actor_id,'recorded_at',c.recorded_at,'reason',c.reason,
+    ) SELECT to_jsonb(v) || jsonb_build_object('recorded_at',c.recorded_at,'reason',c.reason,
         'unit',l.unit,'initial_quantity',l.initial_quantity::text,'receipt',c.receipt)
         FROM versions v JOIN production_commands c ON c.id = v.command_id JOIN lots l ON l.id = v.lot_id
         WHERE c.sealed_at IS NOT NULL AND ({before}::bigint IS NULL OR v.revision < {before}) ORDER BY v.revision DESC LIMIT {take}")

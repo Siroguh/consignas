@@ -90,7 +90,7 @@ async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) 
     {
         return Err(laravel::abort(422));
     }
-    let payload = json!({"actor_id": actor, "input": input, "chamber_id": chamber});
+    let payload = json!({"input": input, "chamber_id": chamber});
     let now = laravel::now();
     db::transaction(async |_| {
         let id = db::query!(
@@ -108,7 +108,7 @@ async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) 
             .first()
             .await?
             .or_abort(409)?;
-        if plan.command_payload != payload {
+        if !super::same_command(&plan.command_payload, &payload) {
             return Err(laravel::abort(409));
         }
         Ok(plan)
@@ -118,7 +118,7 @@ async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) 
 
 pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Result<i64> {
     validate(input)?;
-    let payload = json!({"actor_id":actor,"publication":input});
+    let payload = json!({"publication":input});
     db::transaction(async |_| {
         let chamber = lock_chamber(plan).await?;
         let archived = db::query!("SELECT archived_at IS NOT NULL FROM plans WHERE id = {plan} FOR UPDATE")
@@ -131,7 +131,7 @@ pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Res
         .select_one_as::<StoredCommand>()
         .await?
         {
-            if stored.command_payload != payload {
+            if !super::same_command(&stored.command_payload, &payload) {
                 return Err(laravel::abort(409));
             }
             return Ok(stored.id);
@@ -199,7 +199,7 @@ async fn insert_steps(id: i64, steps: &[Step]) -> laravel::Result<()> {
 pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
     db::query!(
         "SELECT jsonb_build_object('id', v.id, 'plan_id', v.plan_id, 'revision', v.revision,
-            'previous_id', v.previous_id, 'command_id', v.command_id, 'actor_id', v.actor_id,
+            'previous_id', v.previous_id, 'command_id', v.command_id,
             'recorded_at', v.recorded_at, 'published_at', v.published_at, 'reason', v.reason, 'title', v.title,
             'temperature_unit', v.temperature_unit, 'humidity_unit', v.humidity_unit,
             'used_at',v.used_at,
@@ -252,7 +252,7 @@ pub async fn copy_to_chamber(
     command: Uuid,
     reason: &str,
 ) -> laravel::Result<Value> {
-    let payload = json!({"actor_id":actor,"source_plan_id":source,"chamber_id":chamber,"reason":reason});
+    let payload = json!({"source_plan_id":source,"chamber_id":chamber,"reason":reason});
     create_owned(chamber, actor, command, reason, &payload, Some(source), None).await
 }
 
@@ -261,7 +261,7 @@ pub async fn create_for_chamber(chamber: i64, actor: i64, input: &Publication) -
     if input.expected_revision != 0 {
         return Err(laravel::abort(422));
     }
-    let payload = json!({"actor_id":actor,"chamber_id":chamber,"publication":input});
+    let payload = json!({"chamber_id":chamber,"publication":input});
     create_owned(
         chamber,
         actor,
@@ -286,7 +286,7 @@ async fn create_owned(
     db::transaction(async |_| {
         super::chamber_control::lock(chamber).await?;
         if let Some(stored)=db::query!("SELECT e.command_payload,e.receipt FROM plan_edits e JOIN plans p ON p.id=e.plan_id WHERE p.chamber_id={chamber} AND e.command_id={command}").select_one_as::<EditReceipt>().await? {
-            if &stored.command_payload!=payload { return Err(laravel::abort(409)); }
+            if !super::same_command(&stored.command_payload,payload) { return Err(laravel::abort(409)); }
             return Ok(stored.receipt);
         }
         let room = crate::models::Chamber::find_or_fail(chamber).await?;

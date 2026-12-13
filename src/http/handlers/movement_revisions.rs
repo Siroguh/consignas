@@ -32,7 +32,7 @@ pub async fn index(
         WHERE m.id = {movement} AND m.kind = 'move'
         UNION ALL SELECT id,movement_id,revision,previous_id,command_id,status,destination_id,quantity,
             occurred_on,input_portion_id,root_command_id FROM movement_revisions WHERE movement_id = {movement}
-    ) SELECT to_jsonb(r) || jsonb_build_object('quantity',r.quantity::text,'actor_id',c.actor_id,
+    ) SELECT to_jsonb(r) || jsonb_build_object('quantity',r.quantity::text,
         'recorded_at',c.recorded_at,'reason',c.reason,'receipt',c.receipt) FROM versions r JOIN production_commands c ON c.id = r.command_id
         WHERE c.sealed_at IS NOT NULL AND ({filters.before}::integer IS NULL OR r.revision < {filters.before})
         ORDER BY r.revision DESC LIMIT {take}").select_as::<Value>().await?;
@@ -41,5 +41,5 @@ pub async fn index(
     let next = more
         .then(|| data.last().and_then(|row| row["revision"].as_i64()))
         .flatten();
-    Ok(Json(json!({"data":data,"next_before":next})))
+    Ok(super::record(json!({"data":data,"next_before":next})))
 }

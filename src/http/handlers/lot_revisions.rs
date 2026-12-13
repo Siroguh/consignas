@@ -20,7 +20,7 @@ pub async fn index(
     token.authorize(ProductionPolicy::read, ()).await?;
     lot_revisions::history(lot.id, filters.before.map(i64::from), filters.limit)
         .await
-        .map(Json)
+        .map(super::record)
 }
 
 pub async fn show(
@@ -28,5 +28,5 @@ pub async fn show(
     Params((lot, revision)): Params<(i64, i32)>,
 ) -> laravel::Result<Json<Value>> {
     token.authorize(ProductionPolicy::read, ()).await?;
-    lot_revisions::snapshot(lot, revision).await.map(Json)
+    lot_revisions::snapshot(lot, revision).await.map(super::record)
 }

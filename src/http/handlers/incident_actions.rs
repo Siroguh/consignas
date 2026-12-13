@@ -53,23 +53,23 @@ pub async fn index(
 }
 
 pub async fn store(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     Params(id): Params<i64>,
     Valid(input): Valid<StoreAction>,
 ) -> laravel::Result<Json<Value>> {
-    incidents::action(id, token.actor_id, input.command_id, None, &input.description)
+    incidents::action(id, super::UNATTRIBUTED, input.command_id, None, &input.description)
         .await
         .map(Json)
 }
 
 pub async fn update(
-    Authenticated(token): Authenticated<ApiToken>,
+    _: Authenticated<ApiToken>,
     Params((id, action)): Params<(i64, Uuid)>,
     Valid(input): Valid<EditAction>,
 ) -> laravel::Result<Json<Value>> {
     incidents::action(
         id,
-        token.actor_id,
+        super::UNATTRIBUTED,
         input.command_id,
         Some((action, input.expected_revision)),
         &input.description,

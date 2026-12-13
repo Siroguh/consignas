@@ -1,11 +1,13 @@
 import type { Api, Limits, Lot, Portion, State } from './api';
-import type { Edit } from './operations';
-import { assign, catalogue, createResource, rename } from './catalogue';
+import { choice, query, select, text, type Edit, type Search } from './operations';
+import { assign, catalogue, createResource, mapping, rename, type MappingPage } from './catalogue';
 import { editor, plans, planKeys, versions, type Draft, type PlanPage, type Version } from './plans';
 import { editAction, editGaps, editLot, editMovement, incidentKeys, manualKeys } from './production';
 import type { Gap } from './commands';
 import type { Movement } from './corrections';
-import { registration, registrations } from './registrations';
+import { registration, registrations, type BatchPage } from './registrations';
+import { chamberHistory, details, documentPage, history, inspect, lotHistory, runPage, runs } from './history';
+import { analysisKeys, sources, sensorHistory } from './diagnostics';
 
 export const madrid = 'Europe/Madrid';
 const clock = new Intl.DateTimeFormat('es-ES', { timeZone: madrid, hour: '2-digit', minute: '2-digit' });
@@ -33,7 +35,7 @@ type Reading = {
     numeric_count: number;
     sample_count: number;
 };
-type Sensor = { id: number; name: string; metric: string };
+export type Sensor = { id: number; name: string; metric: string };
 type Window = { minimum: string | null; maximum: string | null } & (
     | (Reading & { lane: 'live' | 'history' })
     | (Omit<Reading, 'sample_count' | 'numeric_count'> & {
@@ -120,10 +122,13 @@ const facts = {
 const management = { open: 'Abierta', following: 'Seguimiento', closed: 'Cerrada' };
 type Scope = { lot?: number; chamber?: number; label?: string };
 export type Page =
+    | { kind: 'explore' | 'snapshot'; load: (api: Api) => Promise<Sheet> | Sheet }
     | PlanPage
+    | MappingPage
     | { kind: 'catalogue'; resource: 'chambers' | 'sensors' }
     | { kind: 'registrations' }
     | { kind: 'registration'; id: number }
+    | BatchPage
     | { kind: 'home' }
     | { kind: 'rooms' | 'active' }
     | { kind: 'report'; title: string; rows: Row[]; columns?: Column[]; stats?: Stat[] }
@@ -132,10 +137,17 @@ export type Page =
     | { kind: 'lot' | 'route' | 'room' | 'plan' | 'incident'; id: number }
     | { kind: 'setpoints'; id: number; before?: number }
     | { kind: 'windows'; sensor: Sensor; until?: number; hours?: number }
-    | { kind: 'incidents'; filter: Filter; before?: number; scope?: Scope }
+    | {
+          kind: 'incidents';
+          filter: Filter;
+          before?: number;
+          scope?: Scope;
+          criteria?: { fact_status?: string; status?: string; new_evidence_since_closure?: boolean; label: string };
+      }
     | { kind: 'evidence'; episode: Episode }
     | { kind: 'text'; title: string; lines: Detail[] };
 export type Operation =
+    | Search
     | Edit
     | { kind: 'receive' }
     | { kind: 'move'; lot: Lot; portion: Portion }
@@ -246,6 +258,7 @@ export const lotKeys = (id: number, code: string) => [
     key('e', 'Editar lote', editLot(id)),
 ];
 const roomKeys = (id: number, name: string) => [
+    key('y', 'Historial y evaluaciones', chamberHistory(id)),
     key('p', 'Plan', { kind: 'plan', id }),
     key('s', 'Consignas', { kind: 'setpoints', id }),
     key('i', 'Incidencias', cases({ chamber: id, label: name })),
@@ -677,6 +690,7 @@ async function lot(api: Api, id: number): Promise<Sheet> {
         rows,
         keys: [
             ...lotKeys(id, data.code),
+            key('y', 'Trazabilidad e historial', lotHistory(id, !!intake)),
             ...(intake ? [key('c', 'Corregir recepción', editLot(id, true))] : []),
             key('a', 'Anotar incidencia', { kind: 'note', lot: data }),
         ],
@@ -684,7 +698,7 @@ async function lot(api: Api, id: number): Promise<Sheet> {
 }
 
 async function route(api: Api, id: number): Promise<Sheet> {
-    const [history, lot] = await Promise.all([
+    const [journey, lot] = await Promise.all([
         api.get<{ movements: Movement[]; history_knowledge: { revision: number; gaps: Gap[] } }>(`/lots/${id}/route`),
         api.get<{
             data: Lot;
@@ -692,7 +706,7 @@ async function route(api: Api, id: number): Promise<Sheet> {
         }>(`/lots/${id}`),
     ]);
     const rows: Row[] = [section('Recepción')];
-    const knowledge = { ...history.history_knowledge, due: lot.intake?.due_on };
+    const knowledge = { ...journey.history_knowledge, due: lot.intake?.due_on };
     if (lot.intake)
         rows.push(
             record('receive', `● ${day(lot.intake.received_on)}  ${api.chamber(lot.intake.chamber_id)}`, 'Recepción', [
@@ -703,9 +717,13 @@ async function route(api: Api, id: number): Promise<Sheet> {
             ]),
         );
     else rows.push(line('missing', 'Sin recepción registrada'));
-    if (lot.intake) rows.at(-1)!.keys = [key('e', 'Corregir recepción', editLot(id, true))];
-    if (history.history_knowledge.gaps.length) rows.push(section('Historial incompleto'));
-    for (const [index, gap] of history.history_knowledge.gaps.entries())
+    if (lot.intake)
+        rows.at(-1)!.keys = [
+            key('e', 'Corregir recepción', editLot(id, true)),
+            key('v', 'Revisiones de recepción', history('Recepción', `/lots/${id}/intake/revisions`, {}, true)),
+        ];
+    if (knowledge.gaps.length) rows.push(section('Historial incompleto'));
+    for (const [index, gap] of knowledge.gaps.entries())
         rows.push({
             ...record(gap.from, `${day(gap.from)} – ${day(gap.to)}  Sin historial confirmado`, lot.data.code, [
                 section('Historial incompleto'),
@@ -718,8 +736,8 @@ async function route(api: Api, id: number): Promise<Sheet> {
                 key('x', 'Retirar laguna', editGaps(id, knowledge, index, true)),
             ],
         });
-    if (history.movements.length) rows.push(section('Recorrido · movimientos'));
-    for (const m of history.movements) {
+    if (journey.movements.length) rows.push(section('Recorrido · movimientos'));
+    for (const m of journey.movements) {
         const automatic = m.movement_id === lot.intake?.movement_id;
         const what =
             m.status === 'cancelled'
@@ -753,14 +771,33 @@ async function route(api: Api, id: number): Promise<Sheet> {
             ...record(String(m.movement_id), `● ${day(m.occurred_on)}   ${what}`, title, outputs),
             indicator: { value: `#${m.movement_id} · r${m.revision}` },
             warn: m.status === 'cancelled',
-            keys: automatic
-                ? [key('e', 'Corregir recepción', editLot(id, true))]
-                : [
-                      key('e', 'Corregir movimiento', editMovement(m.movement_id)),
-                      ...(m.status === 'cancelled'
-                          ? []
-                          : [key('x', 'Anular movimiento', editMovement(m.movement_id, true))]),
-                  ],
+            keys: [
+                key(
+                    'v',
+                    'Revisiones del movimiento',
+                    history(`Movimiento #${m.movement_id}`, `/movements/${m.movement_id}/revisions`),
+                ),
+                key(
+                    'b',
+                    'Ficha y comprobante',
+                    documentPage(`Movimiento #${m.movement_id}`, `/movements/${m.movement_id}`),
+                ),
+                ...(automatic
+                    ? [key('e', 'Corregir recepción', editLot(id, true))]
+                    : [
+                          key(
+                              'e',
+                              m.status === 'cancelled' ? 'Reactivar movimiento' : 'Corregir movimiento',
+                              editMovement(m.movement_id),
+                          ),
+                          ...(m.outputs.some((o) => journey.movements.some((child) => child.input_portion_id === o.id))
+                              ? [key('d', 'Corregir un descendiente', editMovement(m.movement_id, 'direct'))]
+                              : []),
+                          m.status === 'cancelled'
+                              ? key('x', 'Corregir fecha de anulación', editMovement(m.movement_id, 'redate'))
+                              : key('x', 'Anular movimiento', editMovement(m.movement_id, 'cancel')),
+                      ]),
+            ],
         });
         for (const o of m.outputs)
             rows.push({
@@ -772,19 +809,22 @@ async function route(api: Api, id: number): Promise<Sheet> {
                 tone: o.branch === 'remainder' ? 'lilac' : 'accent',
             });
     }
-    const gaps = history.history_knowledge.gaps;
+    const gaps = knowledge.gaps;
     return {
         title: `↳ ${lot.data.code} · Recorrido`,
-        keys: lot.intake ? [key('a', 'Añadir laguna', editGaps(id, knowledge))] : [],
+        keys: [
+            key('y', 'Trazabilidad e historial', lotHistory(id, !!lot.intake)),
+            ...(lot.intake ? [key('a', 'Añadir laguna', editGaps(id, knowledge))] : []),
+        ],
         rows,
         detailTitle: 'Registro de origen',
         stats: [
             stat('Recepción', lot.intake ? day(lot.intake.received_on) : '—', {
                 jump: lot.intake ? 'receive' : undefined,
             }),
-            stat('Movimientos', history.movements.length, { jump: history.movements[0]?.movement_id.toString() }),
-            stat('Revisados', history.movements.filter((m) => m.revision > 0).length, {
-                jump: history.movements.find((m) => m.revision > 0)?.movement_id.toString(),
+            stat('Movimientos', journey.movements.length, { jump: journey.movements[0]?.movement_id.toString() }),
+            stat('Revisados', journey.movements.filter((m) => m.revision > 0).length, {
+                jump: journey.movements.find((m) => m.revision > 0)?.movement_id.toString(),
             }),
             stat('Lagunas', gaps.length, { jump: gaps[0]?.from, tone: gaps.length ? 'temperature' : 'accent' }),
         ],
@@ -805,7 +845,7 @@ async function processing(api: Api, id: number) {
           ? 'Evaluación pendiente'
           : 'Evaluación';
     return {
-        ...line('evaluation', status),
+        ...line('evaluation', status, runs(id), p ? details(api, p) : undefined),
         indicator: { value: p?.last_evaluated_at ? stamp(p.last_evaluated_at) : 'Sin fecha' },
         warn: status !== 'Evaluación',
     };
@@ -868,7 +908,7 @@ async function room(api: Api, id: number): Promise<Sheet> {
 }
 
 async function plan(api: Api, id: number, definition = false): Promise<Sheet> {
-    type Owner = { id: number; name: string; chamber_id: number | null };
+    type Owner = { id: number; name: string; chamber_id: number | null; archived_at: string | null };
     const {
         current_version: v,
         plan: owned,
@@ -877,10 +917,15 @@ async function plan(api: Api, id: number, definition = false): Promise<Sheet> {
         definition ? `/plans/${id}` : `/chambers/${id}/plan`,
     );
     const chamber = definition ? (data?.chamber_id ?? undefined) : id;
-    const keys = planKeys(api, chamber, owned?.id ?? data?.id, v ?? undefined);
+    const keys = planKeys(api, chamber, owned?.id ?? data?.id, v ?? undefined).filter(
+        (k) => !(owned ?? data)?.archived_at || k.key !== 'e',
+    );
     const name = chamber ? api.chamber(chamber) : data!.name;
     if (!v) return { title: `▤ Plan · ${name}`, keys, rows: [], empty: 'Sin versión publicada' };
-    const state = chamber ? (await api.get<{ state: State | null }>(`/chambers/${chamber}/setpoint`)).state : null;
+    const state =
+        chamber && !api.chambers.find((c) => c.id === chamber)?.archived_at
+            ? (await api.get<{ state: State | null }>(`/chambers/${chamber}/setpoint`)).state
+            : null;
     return planSheet(v, name, keys, state);
 }
 function planSheet(v: Version, name: string, keys: Shortcut[], state: State | null): Sheet {
@@ -962,7 +1007,14 @@ async function setpoints(api: Api, id: number, before?: number): Promise<Sheet> 
     const latest = data[0];
     return {
         title: `◷ Consignas · ${api.chamber(id)}`,
-        keys: before ? [] : manualKeys(id, latest?.snapshot),
+        keys: [
+            key(
+                'h',
+                'Historial de ajustes manuales',
+                history('Intervenciones manuales', `/chambers/${id}/manual-setpoints`),
+            ),
+            ...(before ? [] : manualKeys(id, latest?.snapshot)),
+        ],
         rows,
         detailTitle: 'Registrada y nominal',
         columns: [col('Rev.', 7), col('Vigencia', 11), col('Modo'), ...climateColumns],
@@ -980,17 +1032,21 @@ async function setpoints(api: Api, id: number, before?: number): Promise<Sheet> 
 }
 
 export async function series(api: Api, sensor: Sensor, to: number, hours: number): Promise<Series> {
-    const from = to - hours * 3600000;
+    const from = to - Math.round(hours * 3600000);
     const { data } = await api.get<{ data: Window[] }>(`/sensors/${sensor.id}/reading-windows`, {
         from: new Date(from).toISOString(),
         to: new Date(to).toISOString(),
     });
     const map = new Map(data.map((r) => [Date.parse(r.starts_at), r]));
+    const first = Math.floor(from / interval) * interval;
     return {
         sensor,
-        from,
-        to,
-        points: Array.from({ length: (to - from) / interval }, (_, i) => map.get(from + i * interval) ?? null),
+        from: first,
+        to: Math.ceil(to / interval) * interval,
+        points: Array.from(
+            { length: Math.ceil((to - first) / interval) },
+            (_, i) => map.get(first + i * interval) ?? null,
+        ),
     };
 }
 
@@ -998,7 +1054,9 @@ async function windows(api: Api, page: Extract<Page, { kind: 'windows' }>): Prom
     const { sensor, until, hours = 24 } = page;
     const now = Math.floor(Date.now() / interval) * interval;
     const chart = await series(api, sensor, until ?? now, hours);
-    const { from, to, points } = chart;
+    const { from, points } = chart;
+    const end = until ?? now,
+        startTime = end - Math.round(hours * 3600000);
     const rows: Row[] = [];
     for (let i = points.length - 1; i >= 0; i--) {
         const r = points[i];
@@ -1030,6 +1088,8 @@ async function windows(api: Api, page: Extract<Page, { kind: 'windows' }>): Prom
                     native
                         ? field('Origen', 'Home Assistant · Media ponderada por tiempo', 'lilac')
                         : measure('Válidas', count, r.numeric_count / Math.max(1, r.sample_count)),
+                    section('Registro original'),
+                    ...details(api, r),
                 ]),
                 cell(label),
                 cell(mean, sensor.metric === 'temperature' ? 'temperature' : 'humidity'),
@@ -1055,9 +1115,10 @@ async function windows(api: Api, page: Extract<Page, { kind: 'windows' }>): Prom
     };
     const last = points.at(-1);
     const zoom = hours === 24 ? 6 : hours === 6 ? 72 : 24;
-    const next = to + hours * 3600000;
+    const next = end + Math.round(hours * 3600000);
+    const span = `${val(String(hours))} h`;
     return {
-        title: `∿ ${sensor.name} · ${hours} h`,
+        title: `∿ ${sensor.name} · ${span}`,
         stats: [
             stat('Última media', last?.mean != null ? `${val(last.mean)} ${last.unit}` : '—', {
                 jump: last ? String(Date.parse(last.starts_at)) : undefined,
@@ -1072,8 +1133,9 @@ async function windows(api: Api, page: Extract<Page, { kind: 'windows' }>): Prom
         charts: [chart],
         rows,
         keys: [
-            key('b', `← ${hours} h`, { ...page, until: from }),
-            ...(until ? [key('d', `${hours} h →`, { ...page, until: next >= now ? undefined : next })] : []),
+            ...analysisKeys(sensor, startTime, end),
+            key('b', `← ${span}`, { ...page, until: startTime }),
+            ...(until ? [key('d', `${span} →`, { ...page, until: next >= now ? undefined : next })] : []),
             key('z', `Ver ${zoom} h`, { ...page, hours: zoom }),
             key('v', 'Ahora', { kind: 'windows', sensor, hours }),
             key('e', 'Renombrar sensor', rename('sensors', sensor.id)),
@@ -1094,11 +1156,70 @@ function caseDetail(i: Incident): Detail[] {
     ];
 }
 
+function combined(page: Extract<Page, { kind: 'incidents' }>) {
+    return query('Combinar filtros', (api) => {
+        const c = page.criteria,
+            scope = page.scope;
+        const fact = select('Hecho', { any: 'Todos', ...facts }, c?.fact_status ?? 'any'),
+            status = select('Gestión', { any: 'Todas', ...management }, c?.status ?? 'any'),
+            evidence = select(
+                'Evidencia nueva tras el cierre',
+                { any: 'Indiferente', yes: 'Sí', no: 'No' },
+                c?.new_evidence_since_closure === undefined ? 'any' : c.new_evidence_since_closure ? 'yes' : 'no',
+            );
+        const room = choice(
+            'Ubicación',
+            [{ id: 0, name: 'Todas' }, ...api.chambers.filter((r) => r.kind !== 'terminal')],
+            scope?.chamber ?? 0,
+        );
+        const code = text('Código de lote · vacío para todos', scope?.lot ? `#${scope.lot}` : '', 255);
+        code.optional = true;
+        return {
+            fields: [fact, status, evidence, room, code],
+            page: async () => {
+                const lot =
+                    code.value === `#${scope?.lot}`
+                        ? scope?.lot
+                        : code.value
+                          ? (await api.lookup(code.value)).id
+                          : undefined;
+                const chamber = Number(room.value) || undefined;
+                return {
+                    kind: 'incidents',
+                    filter: 'Todas',
+                    scope: {
+                        lot,
+                        chamber,
+                        label:
+                            [chamber && api.chamber(chamber), code.value].filter(Boolean).join(' · ') ||
+                            'Todos los lotes',
+                    },
+                    criteria: {
+                        fact_status: fact.value === 'any' ? undefined : fact.value,
+                        status: status.value === 'any' ? undefined : status.value,
+                        new_evidence_since_closure: evidence.value === 'any' ? undefined : evidence.value === 'yes',
+                        label:
+                            [fact, status, evidence]
+                                .filter((f) => f.value !== 'any')
+                                .map((f) => `${f.label}: ${f.options!.find((o) => o.id === f.value)!.name}`)
+                                .join(' · ') || 'Todas',
+                    },
+                };
+            },
+        };
+    });
+}
 async function incidents(api: Api, page: Extract<Page, { kind: 'incidents' }>): Promise<Sheet> {
-    const { filter, scope, before } = page;
+    const { filter, scope, before, criteria } = page;
     const [{ data, next_before }, groups] = await Promise.all([
         api.get<{ data: Incident[]; next_before: number | null }>('/incidents', {
-            ...filters[filter],
+            ...(criteria
+                ? {
+                      fact_status: criteria.fact_status,
+                      status: criteria.status,
+                      new_evidence_since_closure: criteria.new_evidence_since_closure,
+                  }
+                : filters[filter]),
             before,
             lot_id: scope?.lot,
             chamber_id: scope?.chamber,
@@ -1136,7 +1257,7 @@ async function incidents(api: Api, page: Extract<Page, { kind: 'incidents' }>): 
     const names = Object.keys(filters) as Filter[];
     const next = names[(names.indexOf(filter) + 1) % names.length]!;
     return {
-        title: `! ${filter} · ${scope?.label ?? 'Todos los lotes'}`,
+        title: `! ${criteria?.label ?? filter} · ${scope?.label ?? 'Todos los lotes'}`,
         detailTitle: 'Expediente',
         stats: groups.map((g) =>
             stat(g.row.text, g.row.indicator!.value, {
@@ -1156,6 +1277,7 @@ async function incidents(api: Api, page: Extract<Page, { kind: 'incidents' }>): 
         search: 'incident',
         empty: 'Sin incidencias en este filtro',
         keys: [
+            key('g', 'Combinar filtros', combined(page)),
             key('f', `Filtro: ${next}`, { kind: 'incidents', scope, filter: next }),
             ...names.map((name, n) =>
                 key(String.fromCharCode(65 + n), name, { kind: 'incidents', scope, filter: name }),
@@ -1171,14 +1293,12 @@ async function incident(api: Api, id: number): Promise<Sheet> {
         deviation: Episode | null;
         findings: Finding[];
         ended_on: string | null;
-        responsible_actor_id: number | null;
     };
     type Action = {
         id: number;
         action_id: string;
         revision: number;
         recorded_at: string;
-        actor_name: string;
         description: string;
     };
     const [{ data: i }, actions] = await Promise.all([
@@ -1188,7 +1308,6 @@ async function incident(api: Api, id: number): Promise<Sheet> {
     const summary = [
         ...caseDetail(i),
         ...(i.ended_on ? [field('Fin', day(i.ended_on))] : []),
-        ...(i.responsible_actor_id ? [field('Responsable', `#${i.responsible_actor_id}`)] : []),
         ...(i.description ? [section('Descripción'), { text: i.description }] : []),
     ];
     const rows = fields(summary);
@@ -1247,15 +1366,21 @@ async function incident(api: Api, id: number): Promise<Sheet> {
     if (api.operator?.can_write_production) rows.push(line('actions', 'Nueva actuación', { kind: 'action', id }));
     for (const a of actions)
         rows.push({
-            ...record(`a${a.id}`, `${a.actor_name} · ${a.description}`, 'Actuación', [
+            ...record(`a${a.id}`, a.description, 'Actuación', [
                 section('Actuación'),
-                field('Autor', a.actor_name, 'accent'),
                 field('Registro', stamp(a.recorded_at)),
                 section('Descripción'),
                 { text: a.description },
             ]),
             label: stamp(a.recorded_at),
-            keys: [key('c', 'Corregir actuación', editAction(id, a))],
+            keys: [
+                key('c', 'Corregir actuación', editAction(id, a)),
+                key(
+                    'v',
+                    'Revisiones de esta actuación',
+                    history('Actuación', `/incidents/${id}/actions`, { view: 'history', action_id: a.action_id }),
+                ),
+            ],
         });
     return {
         title: `! #${id} · r${i.revision} · ${i.title}`,
@@ -1286,12 +1411,23 @@ async function incident(api: Api, id: number): Promise<Sheet> {
             ...(actions.length
                 ? [
                       section('Última actuación'),
-                      field('Autor', actions[0]!.actor_name),
+                      field('Registro', stamp(actions[0]!.recorded_at)),
                       { text: actions[0]!.description },
                   ]
                 : []),
         ],
-        keys: [key('a', 'Nueva actuación', { kind: 'action', id }), ...incidentKeys(i)],
+        keys: [
+            key('a', 'Nueva actuación', { kind: 'action', id }),
+            ...incidentKeys(i),
+            key('h', 'Revisiones de incidencia', history(`Incidencia #${id}`, `/incidents/${id}/revisions`)),
+            key(
+                'b',
+                'Historial de actuaciones',
+                history('Actuaciones', `/incidents/${id}/actions`, { view: 'history' }),
+            ),
+            key('y', 'Ficha y vínculos de recálculo', inspect(`Incidencia #${id}`, i)),
+            ...(i.deviation ? [key('d', 'Evaluación completa', runPage(i.deviation.run_id))] : []),
+        ],
     };
 }
 
@@ -1329,7 +1465,7 @@ async function evidence(api: Api, d: Episode): Promise<Sheet> {
         );
         const title = `${stamp(v.from)}–${time(v.to)} · ${label}`;
         return table(
-            record(v.from, title, title, [
+            line(v.from, title, inspect(title, v), [
                 section('Intervalo'),
                 field('Desde', stamp(v.from)),
                 field('Hasta', stamp(v.to)),
@@ -1363,10 +1499,15 @@ async function evidence(api: Api, d: Episode): Promise<Sheet> {
 
 export async function load(api: Api, page: Exclude<Page, { kind: 'home' }>): Promise<Sheet> {
     switch (page.kind) {
+        case 'explore':
+        case 'snapshot':
+            return page.load(api);
         case 'catalogue':
             return catalogue(api, page.resource);
+        case 'mapping':
+            return mapping(api, page);
         case 'plans':
-            return plans(api, page.copyTo);
+            return plans(api, page.copyTo, page.archived);
         case 'definition':
             return plan(api, page.id, true);
         case 'versions':
@@ -1374,16 +1515,17 @@ export async function load(api: Api, page: Exclude<Page, { kind: 'home' }>): Pro
         case 'version': {
             const [version, { data, current_revision }] = await Promise.all([
                 api.get<Version>(`/plans/${page.id}/versions/${page.revision}`),
-                api.get<{ data: { name: string; chamber_id: number | null }; current_revision: number }>(
-                    `/plans/${page.id}`,
-                ),
+                api.get<{
+                    data: { name: string; chamber_id: number | null; archived_at: string | null };
+                    current_revision: number;
+                }>(`/plans/${page.id}`),
             ]);
             return planSheet(
                 version,
                 data.name,
                 [
                     ...planKeys(api, data.chamber_id ?? undefined, page.id, version, current_revision).filter(
-                        (k) => k.key === 'e',
+                        (k) => k.key === 'e' && !data.archived_at,
                     ),
                     key('b', 'Versión vigente', { kind: 'definition', id: page.id }),
                 ],
@@ -1396,6 +1538,8 @@ export async function load(api: Api, page: Exclude<Page, { kind: 'home' }>): Pro
             return registrations(api);
         case 'registration':
             return registration(api, page.id);
+        case 'registrationBatch':
+            return registration(api, page.id, page);
         case 'report':
             return {
                 title: `▥ ${page.title} · ${page.rows.length}`,
@@ -1464,6 +1608,7 @@ export async function load(api: Api, page: Exclude<Page, { kind: 'home' }>): Pro
                 detailTitle: 'Lectura del sensor',
                 keys: [
                     key('c', 'Catálogo', { kind: 'catalogue', resource: 'sensors' }),
+                    key('o', 'Fuentes y procesamiento', sources()),
                     key('a', 'Nuevo sensor', createResource('sensors')),
                 ],
                 stats: [
@@ -1524,7 +1669,9 @@ export async function load(api: Api, page: Exclude<Page, { kind: 'home' }>): Pro
                             ),
                             keys: [
                                 key('e', 'Renombrar', rename('sensors', sensor.id)),
+                                key('y', 'Historial y diagnóstico', sensorHistory(sensor)),
                                 key('v', 'Asignación fija', assign(sensor.id)),
+                                key('t', 'Asignación avanzada', { kind: 'mapping', id: sensor.id }),
                             ],
                         },
                         cell(`${favorites.has(sensor.id) ? '★' : ' '} ${room?.name.split(' ')[0] ?? '—'}`, 'lilac'),

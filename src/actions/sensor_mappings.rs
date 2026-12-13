@@ -35,7 +35,7 @@ pub enum Certainty {
 
 pub async fn publish(sensor: i64, actor: i64, input: &Revision) -> laravel::Result<i64> {
     validate(input)?;
-    let payload = json!({"actor_id": actor, "revision": input});
+    let payload = json!({"revision": input});
     db::transaction(async |_| {
         db::query!("SELECT id FROM sensors WHERE id = {sensor} FOR UPDATE")
             .scalar::<i64>()
@@ -48,7 +48,7 @@ pub async fn publish(sensor: i64, actor: i64, input: &Revision) -> laravel::Resu
         .select_one_as::<StoredCommand>()
         .await?
         {
-            if stored.command_payload != payload {
+            if !super::same_command(&stored.command_payload, &payload) {
                 return Err(laravel::abort(409));
             }
             return Ok(stored.id);

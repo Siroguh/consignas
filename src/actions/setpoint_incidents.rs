@@ -127,7 +127,6 @@ pub async fn sync(
                 .map_or_else(|| "open".into(), |row| row.snapshot.status.clone()),
             fact_status: "active".into(),
             ended_on: None,
-            responsible_actor_id: previous.and_then(|row| row.snapshot.responsible_actor_id),
             setpoint_history_id: Some(history),
             deviation_run_id: None,
             deviation_result_position: None,

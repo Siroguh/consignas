@@ -1,6 +1,6 @@
 import type { Api, Command, Lot, Receipt, Scope, Method, Limits } from './api';
 import type { Changes } from './commands';
-import { section, today, type Detail, type Operation } from './views';
+import { section, today, type Detail, type Operation, type Page } from './views';
 
 type Option = { id: number | string; name: string };
 export type Field = {
@@ -72,13 +72,24 @@ export type Spec = {
     title: string;
     fields: Field[];
     context?: Detail[];
-    local?: 'save' | 'discard';
+    local?: 'save' | 'discard' | 'query';
     check?: () => void;
     preview?: () => Detail[];
     advance?: (field: Field) => Promise<void>;
     submit: (summary: string) => Promise<Receipt>;
 };
 export type Edit = { kind: 'edit'; scope: Scope; prepare: (api: Api) => Spec | Promise<Spec> };
+export type Search = { kind: 'query'; prepare: Edit['prepare'] };
+export const query = (
+    title: string,
+    build: (api: Api) => { fields: Field[]; page: () => Page | Promise<Page> },
+): Search => ({
+    kind: 'query',
+    prepare(api) {
+        const { fields, page } = build(api);
+        return { title, fields, local: 'query', submit: async () => ({ navigate: await page() }) };
+    },
+});
 export const edit = (scope: Scope, prepare: Edit['prepare']): Edit => ({ kind: 'edit', scope, prepare });
 export function change<P extends keyof Changes>(
     api: Api,
@@ -123,7 +134,7 @@ export const intakeRooms = (api: Api) =>
     api.chambers.filter((c) => !c.archived_at && c.kind === 'chamber' && c.code !== initialRoom);
 
 export function prepare(api: Api, op: Operation): Spec | Promise<Spec> {
-    if (op.kind === 'edit') return op.prepare(api);
+    if (op.kind === 'edit' || op.kind === 'query') return op.prepare(api);
     const on = date('Fecha física', today());
     if (op.kind === 'action' || op.kind === 'note') {
         const description = text('Descripción', '', 10000);
@@ -262,7 +273,13 @@ export class Form {
         const context = this.spec.context ?? [];
         return [
             ...(context.length ? [section('Datos de referencia'), ...context] : []),
-            section(this.reviewing ? 'Confirmación' : 'Datos de la operación'),
+            section(
+                this.local === 'query'
+                    ? 'Parámetros de consulta'
+                    : this.reviewing
+                      ? 'Confirmación'
+                      : 'Datos de la operación',
+            ),
             ...this.fields.map((f, index): Detail & { option?: number } => ({
                 label: f.label,
                 text: f.options ? (f.options.find((o) => String(o.id) === f.value)?.name ?? '—') : f.value || '—',

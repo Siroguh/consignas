@@ -24,7 +24,7 @@ pub async fn activate(
     .scalar::<i32>()
     .await?
     .unwrap_or(1);
-    let payload = json!({"actor_id":actor,"version_id":version,"effective_at":now,"reason":reason});
+    let payload = json!({"version_id":version,"effective_at":now,"reason":reason});
     let id = db::query!("INSERT INTO chamber_plan_revisions(chamber_id,revision,previous_id,command_id,command_payload,actor_id,recorded_at,reason,calendar_policy,timezone,origin_day,interval_count)
         VALUES({chamber},{revision},{previous_id},{command},{payload},{actor},{now},{reason},'production-days-v1','Europe/Madrid',1,{count}) RETURNING id").insert_returning_id().await?.or_abort(500)?;
     db::query!("INSERT INTO chamber_plan_intervals(revision_id,plan_version_id,starts_on,ends_on,starts_at,ends_at)

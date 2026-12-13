@@ -35,7 +35,7 @@ pub struct Apply {
 }
 
 pub async fn apply(chamber: i64, actor: i64, input: &Apply) -> laravel::Result<Value> {
-    let payload = json!({"actor_id":actor,"chamber_id":chamber,"operation":"manual","input":input});
+    let payload = json!({"chamber_id":chamber,"operation":"manual","input":input});
     validate(&input.limits)?;
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? { return Ok(receipt); }
@@ -68,7 +68,7 @@ pub async fn apply(chamber: i64, actor: i64, input: &Apply) -> laravel::Result<V
 }
 
 pub async fn withdraw(chamber: i64, actor: i64, input: &Withdrawal) -> laravel::Result<Value> {
-    let payload = json!({"actor_id": actor, "chamber_id": chamber, "operation": "withdraw", "input": input});
+    let payload = json!({"chamber_id": chamber, "operation": "withdraw", "input": input});
     db::transaction(async |_| {
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
