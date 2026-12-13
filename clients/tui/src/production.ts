@@ -1,0 +1,380 @@
+import type { Lot, State } from './api';
+import type { Definition, Gap } from './commands';
+import { corrections } from './corrections';
+import {
+    change,
+    choice,
+    climate,
+    date,
+    destinations,
+    edit,
+    intakeRooms,
+    pieces,
+    positive,
+    select,
+    text,
+    transferOn,
+    transferPreview,
+} from './operations';
+import { key, limits, today, type Detail, type Shortcut } from './views';
+
+export function manualKeys(id: number, s?: State | null): Shortcut[] {
+    if (!s?.nominal || !s.reference_lot_id) return [];
+    const operation = (withdraw: boolean) =>
+        edit('production', async (api) => {
+            const path = `/chambers/${id}` as const;
+            const { revision, state } = await api.get<{ revision: number; state: State }>(`${path}/setpoint`);
+            if (!state?.nominal || !state.reference_lot_id || (withdraw && !state.active_manual_id))
+                throw Error('La consigna ha cambiado. Actualiza la cámara.');
+            const context: Detail[] = [
+                { label: 'Referencia', text: `Lote #${state.reference_lot_id}` },
+                { label: 'Nominal', text: limits(state.nominal) },
+                { label: 'Aplicada', text: limits(state.applied), tone: 'accent' },
+            ];
+            if (withdraw)
+                return change(
+                    api,
+                    `Retirar manual · ${api.chamber(id)}`,
+                    `${path}/manual-setpoint-withdrawals`,
+                    [],
+                    () => ({ expected_revision: revision, manual_id: state.active_manual_id! }),
+                    context,
+                );
+            const range = climate(state.applied ?? state.nominal);
+            return change(
+                api,
+                `Consigna manual · ${api.chamber(id)}`,
+                `${path}/manual-setpoints`,
+                range.fields,
+                () => ({ expected_revision: revision, limits: range.value() }),
+                context,
+            );
+        });
+    const keys = [key('c', 'Consigna manual', operation(false))];
+    if (s.active_manual_id) keys.push(key('x', 'Retirar manual', operation(true)));
+    return keys;
+}
+
+type Incident = {
+    id: number;
+    revision: number;
+    title: string;
+    description: string;
+    occurred_on: string;
+    status: string;
+    responsible_actor_id: number | null;
+    origin: string;
+};
+export function incidentKeys(item: Incident) {
+    const path = `/incidents/${item.id}` as const,
+        expected_revision = item.revision;
+    const keys = [
+        key(
+            't',
+            'Gestión',
+            edit('production', (api) => {
+                const status = select(
+                    'Gestión',
+                    { open: 'Abierta', following: 'Seguimiento', closed: 'Cerrada' },
+                    item.status,
+                );
+                const person = select(
+                    'Responsable',
+                    {
+                        keep: item.responsible_actor_id
+                            ? `Conservar · #${item.responsible_actor_id}`
+                            : 'Mantener sin asignar',
+                        me: `Asignarme · #${api.operator!.actor_id}`,
+                        clear: 'Quitar responsable',
+                    },
+                    'keep',
+                );
+                return {
+                    title: `Gestión · #${item.id}`,
+                    fields: [status, person],
+                    context: [{ label: 'Incidencia', text: item.title }],
+                    submit: (summary) =>
+                        api.send(
+                            `${path}/management`,
+                            {
+                                expected_revision,
+                                status: status.value,
+                                responsible_actor_id:
+                                    person.value === 'keep'
+                                        ? undefined
+                                        : person.value === 'me'
+                                          ? api.operator!.actor_id
+                                          : null,
+                            },
+                            summary,
+                            'PATCH',
+                        ),
+                };
+            }),
+        ),
+    ];
+    if (item.origin === 'manual')
+        keys.push(
+            key(
+                'e',
+                'Editar incidencia',
+                edit('production', (api) => {
+                    const title = text('Título', item.title, 255),
+                        on = date('Fecha', item.occurred_on),
+                        description = text('Descripción', item.description, 10000);
+                    return {
+                        title: `Editar incidencia #${item.id}`,
+                        fields: [title, on, description],
+                        submit: (summary) =>
+                            api.send(
+                                path,
+                                {
+                                    expected_revision,
+                                    title: title.value,
+                                    description: description.value,
+                                    occurred_on: on.value,
+                                },
+                                summary,
+                                'PATCH',
+                            ),
+                    };
+                }),
+            ),
+        );
+    return keys;
+}
+
+export function editAction(
+    id: number,
+    a: { action_id: string; revision: number; description: string; actor_name: string },
+) {
+    return edit('production', (api) => {
+        const description = text('Descripción', a.description, 10000);
+        return {
+            title: `Corregir actuación · #${id}`,
+            fields: [description],
+            context: [
+                { label: 'Autor', text: a.actor_name },
+                { label: 'Anterior', text: a.description },
+            ],
+            submit: (summary) =>
+                api.send(
+                    `/incidents/${id}/actions/${a.action_id}`,
+                    { description: description.value, expected_revision: a.revision },
+                    summary,
+                    'PATCH',
+                ),
+        };
+    });
+}
+
+export function editLot(id: number, intake = false) {
+    return edit('production', async (api) => {
+        const path = `/lots/${id}` as const;
+        const {
+            data,
+            route_revision,
+            intake: entry,
+            history_knowledge,
+        } = await api.get<{
+            data: Lot & { revision: number };
+            route_revision: number;
+            history_knowledge: { gaps: Gap[] };
+            intake: {
+                revision: number;
+                received_on: string;
+                destination_id: number;
+                chamber_id: number;
+                movement_id: number | null;
+            } | null;
+        }>(path);
+        const context = [
+            { label: 'Lote', text: data.code },
+            { label: 'Recorrido', text: `r${route_revision}` },
+        ];
+        if (!intake) {
+            const code = text('Código', data.code, 255);
+            return change(
+                api,
+                'Editar lote',
+                path,
+                [code],
+                () => ({ expected_revision: data.revision, expected_route_revision: route_revision, code: code.value }),
+                context,
+                'PATCH',
+            );
+        }
+        if (!entry) throw Error('Sin recepción registrada.');
+        const rooms = intakeRooms(api);
+        const previous = api.chambers.find((c) => c.id === entry.destination_id);
+        if (previous?.archived_at && entry.movement_id) rooms.push(previous);
+        const on = date('Recepción', entry.received_on),
+            dest = choice('Cámara posterior', rooms, entry.destination_id);
+        const validate = on.validate!;
+        on.validate = (value) => {
+            validate(value);
+            const due = transferOn(value);
+            checkGaps(history_knowledge.gaps, due);
+            dest.options = due <= today() ? rooms : intakeRooms(api);
+        };
+        const definition = (): Definition =>
+            transferOn(on.value) > today()
+                ? { status: 'cancelled', occurred_on: on.value }
+                : {
+                      status: 'corrected',
+                      destination_id: Number(dest.value),
+                      quantity: String(data.initial_quantity),
+                      occurred_on: transferOn(on.value),
+                  };
+        const route = entry.movement_id
+            ? await corrections(api, {
+                  lot: id,
+                  id: entry.movement_id,
+                  revision: route_revision,
+                  source: entry.chamber_id,
+                  quantity: String(data.initial_quantity),
+                  intake: true,
+                  definition,
+              })
+            : null;
+        const spec = change(
+            api,
+            'Corregir recepción',
+            `${path}/intake`,
+            [on, dest],
+            () => ({
+                expected_revision: entry.revision,
+                expected_route_revision: route_revision,
+                received_on: on.value,
+                destination_id: Number(dest.value),
+                descendants: route?.descendants(),
+            }),
+            [
+                ...context,
+                { label: 'Recepción', text: entry.received_on },
+                { label: 'Destino', text: api.chamber(entry.destination_id) },
+            ],
+            'PATCH',
+        );
+        spec.preview = transferPreview(on);
+        return route ? route.guide(spec) : spec;
+    });
+}
+
+export function editMovement(id: number, cancel = false) {
+    return edit('production', async (api) => {
+        const path = `/movements/${id}` as const;
+        const { data: m, route_revision } = await api.get<{
+            data: {
+                lot_id: number;
+                lot_code: string;
+                lot_created_on: string;
+                revision: number;
+                managed_intake: boolean;
+                destination_id: number | null;
+                source_chamber_id: number;
+                quantity: string | null;
+                occurred_on: string;
+                input_quantity: string;
+            };
+            route_revision: number;
+        }>(path);
+        if (m.managed_intake) throw Error('El traslado automático se corrige desde la recepción.');
+        const dest = choice('Destino', destinations(api, m.source_chamber_id), m.destination_id ?? ''),
+            qty = positive('Piezas', m.quantity?.replace(/\.0+$/, '') ?? ''),
+            on = date('Fecha', m.occurred_on);
+        const validate = qty.validate!;
+        qty.validate = (value) => {
+            validate(value);
+            if (pieces(value) > pieces(m.input_quantity)) throw Error(`Disponibles: ${m.input_quantity} ud.`);
+        };
+        const context = [
+            { label: 'Lote', text: m.lot_code },
+            { label: 'Origen', text: `${api.chamber(m.source_chamber_id)} · ${m.input_quantity} ud` },
+            {
+                label: 'Movimiento',
+                text: m.destination_id
+                    ? `${m.occurred_on} · ${api.chamber(m.destination_id)} · ${m.quantity} ud`
+                    : 'Anulado',
+            },
+        ];
+        const definition = (): Definition =>
+            cancel
+                ? { status: 'cancelled', occurred_on: m.occurred_on }
+                : {
+                      status: 'corrected',
+                      destination_id: Number(dest.value),
+                      quantity: qty.value,
+                      occurred_on: on.value,
+                  };
+        const route = await corrections(api, {
+            lot: m.lot_id,
+            id,
+            revision: route_revision,
+            source: m.source_chamber_id,
+            quantity: m.input_quantity,
+            createdOn: m.lot_created_on,
+            definition,
+        });
+        return route.guide(
+            change(
+                api,
+                `${cancel ? 'Anular' : 'Corregir'} movimiento #${id}`,
+                path,
+                cancel ? [] : [dest, qty, on],
+                () => ({
+                    expected_revision: m.revision,
+                    expected_route_revision: route_revision,
+                    ...definition(),
+                    descendants: route.descendants(),
+                    reference_choices: route.references(),
+                }),
+                context,
+                'PATCH',
+            ),
+        );
+    });
+}
+
+export function gapFields(gap?: Gap) {
+    const from = date('Desde', gap?.from),
+        to = date('Hasta (excluido)', gap?.to);
+    return {
+        fields: [from, to],
+        value() {
+            if (from.value >= to.value) throw Error('El fin debe ser posterior al inicio.');
+            return { from: from.value, to: to.value };
+        },
+    };
+}
+export function checkGaps(gaps: Gap[], due?: string) {
+    const sorted = gaps.slice().sort((a, b) => a.from.localeCompare(b.from));
+    if (due && sorted[0] && sorted[0].from < due) throw Error(`La primera laguna puede empezar el ${due}.`);
+    if (sorted.some((g, i) => i > 0 && g.from < sorted[i - 1]!.to)) throw Error('Las lagunas se solapan.');
+}
+export function editGaps(
+    id: number,
+    history: { revision: number; gaps: Gap[]; due?: string },
+    index?: number,
+    remove = false,
+) {
+    return edit('production', (api) => {
+        const { gaps, revision } = history;
+        const gap = gapFields(index === undefined ? undefined : gaps[index]);
+        return change(
+            api,
+            `${remove ? 'Retirar' : 'Registrar'} laguna · Lote #${id}`,
+            `/lots/${id}/history-knowledge`,
+            remove ? [] : gap.fields,
+            () => {
+                const next = [...gaps];
+                if (remove) next.splice(index!, 1);
+                else next[index ?? next.length] = gap.value();
+                checkGaps(next, history.due);
+                return { expected_revision: revision, gaps: next };
+            },
+            gaps.map((g, i) => ({ label: i === index ? 'Seleccionada' : 'Laguna', text: `${g.from} – ${g.to}` })),
+            'PATCH',
+        );
+    });
+}

@@ -5,7 +5,7 @@ Seguimiento de lotes de jamón, recorrido por cámaras y condiciones de curació
 - **API**: Laravel for Rust y PostgreSQL. Salud en `GET /up`; [recursos](src/routes/api.rs) bajo `/api`.
 - **[Integración de Home Assistant](integrations/home_assistant/README.md)**: captura, recuperación desde Recorder, cola local de resúmenes y conexión autenticada.
 - **[Tarjetas de Home Assistant](integrations/home_assistant/cards/)**: controles propios para operar desde Lovelace. La API solo proporciona datos y operaciones.
-- **[Terminal OpenTUI](clients/tui/)**: consulta de ocupación, cámaras e incidencias, recepción y traslado de lotes. Se ejecuta con Bun y se conecta directamente a la API por HTTP.
+- **[Terminal OpenTUI](clients/tui/)**: seguimiento y edición de producción, incidencias, planes y catálogo. Se ejecuta con Bun y se conecta directamente a la API por HTTP.
 
 ## Medición
 
