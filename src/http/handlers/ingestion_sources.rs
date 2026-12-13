@@ -18,6 +18,7 @@ pub async fn show(Authenticated(source): Authenticated<IngestionSource>) -> lara
     Ok(Json(
         json!({"protocol_version":"1","source_id":source.id,"epochs":epochs,"sensors":sensors,
         "storage_policy":{"interval_seconds":300,"protocol_version":crate::actions::reading_windows::POLICY,
+        "statistics_protocol":crate::actions::native_statistics::POLICY,
         "overlap_policy":"live-window-preferred-recorder-fallback"}}),
     ))
 }

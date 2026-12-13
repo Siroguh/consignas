@@ -12,6 +12,7 @@ pub mod incident_management;
 pub mod incident_revisions;
 pub mod incidents;
 pub mod ingestion_sources;
+pub mod ingestion_statistics;
 pub mod ingestion_windows;
 pub mod lot_history;
 pub mod lot_intake_revisions;

@@ -9,6 +9,11 @@ use crate::http::{
 
 pub fn routes(route: &mut Router) {
     route
+        .post("/ingestion/statistics", ingestion_statistics::store)
+        .middleware(Authenticate::via::<HomeAssistantToken>())
+        .middleware(LimitBody::megabytes(1));
+
+    route
         .post("/ingestion/reading-windows", ingestion_windows::store)
         .middleware(Authenticate::via::<HomeAssistantToken>())
         .middleware(LimitBody::megabytes(1));

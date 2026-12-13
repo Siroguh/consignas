@@ -25,12 +25,15 @@ pub async fn index(
     }
     let data = db::query!(
         "SELECT (to_jsonb(w)-'value_sum'-'mean'-'minimum'-'maximum') || jsonb_build_object(
-        'mean',w.mean::text,'minimum',w.minimum::text,'maximum',w.maximum::text)
-        FROM sensor_reading_window_values w WHERE sensor_id={sensor.id} AND starts_at < {to} AND ends_at > {from}
+        'mean',w.mean::text,'minimum',w.minimum::text,'maximum',w.maximum::text,
+        'time_basis',CASE WHEN lane='ha_statistics' THEN 'time_weighted' ELSE 'observed_at' END)
+        FROM sensor_historical_windows w WHERE sensor_id={sensor.id} AND starts_at < {to}
+        AND starts_at > {from}::timestamptz - interval '5 minutes'
         ORDER BY starts_at,id"
     )
     .select_as::<Value>()
     .await?;
     Ok(Json(json!({"data":data,"from":from,"to":to,"interval_seconds":300,
-        "policy":crate::actions::reading_windows::POLICY,"time_basis":"observed_at","empty_windows":"missing"})))
+        "policy":crate::actions::reading_windows::POLICY,"time_basis":"per_window","empty_windows":"missing",
+        "fallback_policy":crate::actions::native_statistics::POLICY})))
 }
