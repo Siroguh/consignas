@@ -42,7 +42,12 @@ class CaptureStatus(SensorEntity):
             state = "delivery_error"
         elif statistics["errors"]:
             state = "needs_attention"
-        elif status["gap_events"] or status["blocked_deliveries"] or status["recovery_errors"]:
+        elif (
+            status["gap_events"]
+            or status["blocked_deliveries"]
+            or status["recovery_errors"]
+            or status["recorder_failures"]
+        ):
             state = "needs_attention"
         elif status["memory_reports"] or status["pending_deliveries"]:
             state = "pending"

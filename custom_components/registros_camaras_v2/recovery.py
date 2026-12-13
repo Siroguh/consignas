@@ -88,6 +88,25 @@ class WindowRecovery:
             raise RuntimeError("recorder_query_failed") from err
 
     async def once(self, entity):
+        store = self.runtime.windows
+        page = await self.runtime.disk(store.recovery_page, entity, time.time())
+        if page is None:
+            return None
+        previous, checkpoint = page
+        try:
+            return await self.read_page(entity, previous, checkpoint)
+        except (KeyError, RuntimeError, ValueError, TypeError, OverflowError) as err:
+            await self.runtime.disk(
+                store.recorder_failure,
+                entity,
+                type(err).__name__,
+                checkpoint.get("from"),
+                checkpoint.get("to"),
+                time.time(),
+            )
+            raise
+
+    async def read_page(self, entity, previous, checkpoint):
         from .windows import SECONDS
 
         recorder = get_instance(self.hass)
@@ -96,23 +115,24 @@ class WindowRecovery:
         ):
             raise ValueError("recorder_disabled_or_entity_excluded")
         store = self.runtime.windows
-        previous = await self.runtime.disk(store.checkpoint, entity)
         safe_end = int((time.time() - SETTLE_SECONDS) // SECONDS) * SECONDS
-        if previous is None or previous["completed"]:
+        if checkpoint and checkpoint["to"] > safe_end:
+            return False
+        if not checkpoint:
             first = (
                 previous["to"] if previous else await self.query(recorder, first_timestamp, entity)
             )
             start = int((first if first is not None else safe_end - 21600) // SECONDS) * SECONDS
             if start >= safe_end:
                 return False
-            checkpoint = {
-                "from": start,
-                "to": min(start + 21600, safe_end),
-                "cursor": None,
-                "completed": False,
-            }
-        else:
-            checkpoint = dict(previous)
+            checkpoint.update(
+                {
+                    "from": start,
+                    "to": min(start + 21600, safe_end),
+                    "cursor": None,
+                    "completed": False,
+                }
+            )
         rows = await self.query(
             recorder, read_rows, entity, checkpoint["from"], checkpoint["to"], checkpoint["cursor"]
         )

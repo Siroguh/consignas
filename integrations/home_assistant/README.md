@@ -20,6 +20,10 @@ Las tarjetas `custom:consignas-lot-card`, `custom:consignas-movement-card` y `cu
 
 La integración agrupa las muestras por sensor en intervalos UTC de cinco minutos. La cola SQLite guarda resúmenes completos hasta verificar el recibo y su SHA-256. Recorder aporta intervalos ausentes sin sumar sus muestras a las de captura directa. Una vez guardado el catálogo, la captura puede arrancar sin conexión al servidor. **Estado de captura** indica entregas pendientes, bloqueos y huecos.
 
+Si falla la lectura o el procesamiento de una página de Recorder, se conserva el último cursor confirmado del sensor y se reintenta con esperas de 1 a 15 minutos. Una consulta correcta sin estados cierra el intervalo sin fabricar mediciones. `recorder_failures` muestra los fallos pendientes y `recovery_checkpoints` indica las ventanas vacías o con muestras inválidas del último bloque completado.
+
+Los lotes de resúmenes rechazados se conservan y se reenvían sin cambios tras 5 minutos, 30 minutos y 6 horas. Si el rechazo persiste, quedan bloqueados sin impedir el envío de otros lotes mientras haya capacidad local. `rejected_batches` muestra hasta diez lotes afectados. **Reintentar recuperación y envíos** adelanta los reintentos y desbloquea las entregas sin repetir intervalos ya procesados.
+
 ### Estadísticas históricas
 
 La integración lee `statistics_short_term` de Recorder desde la primera estadística de cada sensor, en bloques de hasta siete días. Solo envía medias aritméticas de cinco minutos en la unidad del catálogo. Mantiene un bloque pendiente por sensor hasta verificar el recibo y vuelve a consultar la última hora para recoger estadísticas tardías. `native_statistics` en **Estado de captura** indica los sensores al día, el cursor más antiguo y los errores.

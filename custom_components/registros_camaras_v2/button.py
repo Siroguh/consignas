@@ -12,7 +12,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class RetryCapture(ButtonEntity):
     _attr_has_entity_name = True
-    _attr_name = "Reintentar envíos bloqueados"
+    _attr_name = "Reintentar recuperación y envíos"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:refresh"
 

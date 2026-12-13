@@ -12,6 +12,8 @@ from uuid import uuid4
 from .const import MAX_DELIVERY_BYTES, MAX_HISTORY_BYTES
 from .protocol import Binding, Delivery, encode, validate_delivery
 
+REJECTED_RETRIES = (300, 1800, 21600)
+
 
 class CapacityError(Exception):
     """Keep the incoming reports until space is available."""
@@ -51,11 +53,21 @@ class Spool:
                     error TEXT, next_attempt REAL NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(kind,state,id);
+                CREATE TABLE IF NOT EXISTS recorder_failures (
+                    entity TEXT PRIMARY KEY, error TEXT NOT NULL, attempts INTEGER NOT NULL,
+                    next_attempt REAL NOT NULL, start INTEGER, end INTEGER
+                );
             """)
             identity = db.execute("SELECT value FROM metadata WHERE key='binding'").fetchone()
             if identity is not None and identity[0] != self.binding.identity():
                 raise ValueError("Pending custody belongs to a different destination or epoch")
             db.execute("BEGIN IMMEDIATE")
+            if not any(row[1] == "rejections" for row in db.execute("PRAGMA table_info(outbox)")):
+                db.execute("ALTER TABLE outbox ADD COLUMN rejections INTEGER NOT NULL DEFAULT 0")
+                db.execute(
+                    "UPDATE outbox SET state='pending',next_attempt=0 "
+                    "WHERE kind IN ('history_windows','live_windows') AND state='blocked'"
+                )
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='reports'").fetchone():
                 if (
                     db.execute("SELECT 1 FROM reports LIMIT 1").fetchone()
@@ -141,10 +153,12 @@ class Spool:
             db.execute("BEGIN IMMEDIATE")
             if kind == "capture_event":
                 self._stage_events(db)
+            # A rejected summary must not stop unrelated windows. Keep transport
+            # backoff at the head of the queue during an outage.
             row = db.execute(
-                "SELECT * FROM outbox WHERE kind=? AND state IN ('pending','blocked') "
-                "ORDER BY id LIMIT 1",
-                (kind,),
+                "SELECT * FROM outbox WHERE kind=? AND (kind='capture_event' OR "
+                "(state='pending' AND (rejections=0 OR next_attempt<=?))) ORDER BY id LIMIT 1",
+                (kind, now),
             ).fetchone()
             if row is None or row["state"] == "blocked" or row["next_attempt"] > now:
                 return None
@@ -171,6 +185,15 @@ class Spool:
 
     def fail_delivery(self, delivery, error, retry_at):
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if retry_at is None and delivery.kind in ("history_windows", "live_windows"):
+                row = db.execute(
+                    "UPDATE outbox SET rejections=rejections+1 WHERE key=? AND state='pending' "
+                    "RETURNING rejections",
+                    (delivery.key,),
+                ).fetchone()
+                if row and row[0] <= len(REJECTED_RETRIES):
+                    retry_at = time.time() + REJECTED_RETRIES[row[0] - 1]
             db.execute(
                 "UPDATE outbox SET state=?,error=?,next_attempt=? WHERE key=? AND state='pending'",
                 ("blocked" if retry_at is None else "pending", error, retry_at or 0, delivery.key),
@@ -183,9 +206,10 @@ class Spool:
     def retry_blocked(self):
         with self.connect() as db:
             db.execute(
-                "UPDATE outbox SET state='pending',next_attempt=0 "
+                "UPDATE outbox SET state='pending',next_attempt=0,rejections=0 "
                 "WHERE state IN ('blocked','pending')"
             )
+            db.execute("UPDATE recorder_failures SET next_attempt=0")
             self._event(db, "manual_retry", {})
 
     def status(self) -> dict:
@@ -217,7 +241,24 @@ class Spool:
                 )
             ]
             last_ack = db.execute("SELECT value FROM metadata WHERE key='last_ack'").fetchone()
+            failures = {
+                row["entity"]: dict(row) for row in db.execute("SELECT * FROM recorder_failures")
+            }
+            rejected = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT kind,state,error,rejections,next_attempt,"
+                    "json_extract(CAST(payload AS TEXT),'$.windows[0].starts_at') AS first_window,"
+                    "json_extract(CAST(payload AS TEXT),'$.windows[#-1].starts_at') AS last_window,"
+                    "CASE WHEN kind='history_windows' THEN "
+                    "json_extract(CAST(payload AS TEXT),'$.windows[0].entity_key') END AS entity "
+                    "FROM outbox WHERE rejections>0 AND json_valid(CAST(payload AS TEXT)) "
+                    "ORDER BY id LIMIT 10"
+                )
+            ]
             return {
+                "recorder_failures": failures,
+                "rejected_batches": rejected,
                 "open_windows": db.execute(
                     "SELECT count(*) FROM summary_live WHERE generation>delivered"
                 ).fetchone()[0],

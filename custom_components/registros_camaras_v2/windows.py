@@ -148,7 +148,7 @@ class WindowStore:
         with self.spool.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute(
-                "SELECT 1 FROM outbox WHERE kind='live_windows' AND payload IS NOT NULL LIMIT 1"
+                "SELECT 1 FROM outbox WHERE kind='live_windows' AND rejections=0 LIMIT 1"
             ).fetchone():
                 return
             floor = int((now - 86400) // SECONDS) * SECONDS
@@ -190,15 +190,44 @@ class WindowStore:
             )
             self.spool._enqueue(db, Delivery(str(uuid4()), f"{lane}_windows", payload))
 
+    def recorder_failure(self, entity, error, start, end, now):
+        with self.spool.connect() as db:
+            db.execute(
+                "INSERT INTO recorder_failures VALUES (?,?,1,?,?,?) "
+                "ON CONFLICT(entity) DO UPDATE SET error=excluded.error,attempts=attempts+1,"
+                "start=coalesce(excluded.start,start),end=coalesce(excluded.end,end),"
+                "next_attempt=?+min(900,60 << min(attempts,4))",
+                (entity, error, now + 60, start, end, now),
+            )
+
+    def recovery_page(self, entity, now):
+        with self.spool.connect() as db:
+            failure = db.execute(
+                "SELECT * FROM recorder_failures WHERE entity=?", (entity,)
+            ).fetchone()
+            if failure and failure["next_attempt"] > now:
+                return None
+            previous = self._checkpoint(db, entity)
+            if previous and not previous["completed"]:
+                return previous, dict(previous)
+            if failure and failure["start"] is not None:
+                return previous, {"from": failure["start"], "to": failure["end"], "cursor": None}
+            return previous, {}
+
     def checkpoint(self, entity):
         with self.spool.connect() as db:
-            row = db.execute(
-                "SELECT checkpoint FROM summary_history WHERE entity=?", (entity,)
-            ).fetchone()
-            return json.loads(row[0]) if row else None
+            return self._checkpoint(db, entity)
+
+    @staticmethod
+    def _checkpoint(db, entity):
+        row = db.execute(
+            "SELECT checkpoint FROM summary_history WHERE entity=?", (entity,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
 
     def save_history(self, entity, previous, checkpoint, items, now):
         with self.spool.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM summary_history WHERE entity=?", (entity,)).fetchone()
             if (json.loads(row["checkpoint"]) if row else None) != previous:
                 raise ValueError("summary_checkpoint_changed")
@@ -210,7 +239,14 @@ class WindowStore:
                 add(windows, item, self.units[entity])
             if checkpoint["completed"]:
                 self._enqueue(db, "history", list(windows.values()), now)
+                checkpoint["empty_windows"] = (
+                    checkpoint["to"] - checkpoint["from"]
+                ) // SECONDS - len(windows)
+                checkpoint["invalid_windows"] = sum(
+                    w["numeric_count"] != w["sample_count"] for w in windows.values()
+                )
                 windows = {}
+            db.execute("DELETE FROM recorder_failures WHERE entity=?", (entity,))
             db.execute(
                 "INSERT OR REPLACE INTO summary_history VALUES (?,?,?)",
                 (entity, encode(checkpoint).decode(), encode(list(windows.values())).decode()),

@@ -143,6 +143,9 @@ class Runtime:
         while not self.stopping:
             try:
                 await self.disk(self.windows.stage_live, time.time())
+            except CapacityError:
+                # Undelivered generations stay in summary_live until space is available.
+                pass
             except (OSError, sqlite3.Error, ValueError) as err:
                 self.storage_error = str(err)
             await asyncio.sleep(30)
@@ -152,7 +155,10 @@ class Runtime:
             progress = False
             for entity in self.entry.data[CONF_ENTITIES]:
                 try:
-                    progress |= await self.recovery.once(entity)
+                    result = await self.recovery.once(entity)
+                    if result is None:
+                        continue
+                    progress |= result
                     self.recovery_errors.pop(entity, None)
                 except CapacityError:
                     # The checkpoint stays put until queued history has been delivered.
@@ -163,6 +169,8 @@ class Runtime:
                     OSError,
                     sqlite3.Error,
                     ValueError,
+                    TypeError,
+                    OverflowError,
                 ) as err:
                     code = type(err).__name__
                     if self.recovery_errors.get(entity) != code:

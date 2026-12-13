@@ -3,13 +3,17 @@ import time
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.components.recorder.db_schema import StateAttributes, States, StatesMeta
 from homeassistant.helpers.recorder import session_scope
 
+from custom_components.registros_camaras_v2 import recovery
+from custom_components.registros_camaras_v2 import spool as spool_module
 from custom_components.registros_camaras_v2.protocol import InvalidReceipt, encode
 from custom_components.registros_camaras_v2.recovery import WindowRecovery, timestamp
+from custom_components.registros_camaras_v2.spool import Spool
 from custom_components.registros_camaras_v2.windows import (
     POLICY,
     WindowStore,
@@ -215,3 +219,128 @@ async def test_empty_recorder_ranges_advance_without_inventing_zero(hass, record
     assert await recovery.once("sensor.temperature")
     assert runtime.spool.next_delivery("history_windows", time.time()) is None
     assert runtime.windows.checkpoint("sensor.temperature")["completed"]
+    assert runtime.windows.checkpoint("sensor.temperature")["empty_windows"] == 72
+    assert not await recovery.once("sensor.temperature")
+    assert not runtime.spool.status()["recorder_failures"]
+
+
+def test_upgrade_retries_previously_blocked_history_only_once(spool):
+    store = configured(spool)
+    entity = "sensor.temperature"
+    checkpoint = {"from": 0, "to": 300, "completed": True}
+    store.save_history(entity, None, checkpoint, [json.loads(item("a", "3", 0)[1])], 302)
+    pending = spool.next_delivery("history_windows", 303)
+    with spool.connect() as db:
+        db.execute(
+            "UPDATE outbox SET state='blocked', error='http_422' WHERE key=?", (pending.key,)
+        )
+        db.execute("ALTER TABLE outbox DROP COLUMN rejections")
+    spool.open()
+    assert spool.next_delivery("history_windows", 304) == pending
+    spool.fail_delivery(pending, "http_422", None)
+    spool.open()
+    assert spool.next_delivery("history_windows", 305) is None
+    assert spool.status()["rejected_batches"][0]["rejections"] == 1
+
+
+async def test_failed_page_resumes_after_restart_without_double_counting(recorder_mock, runtime):
+    entity = "sensor.temperature"
+    start = 1_800_000_000
+    rows = [
+        {
+            "state_id": i,
+            "last_updated_ts": start + i,
+            "state": "2",
+            "shared_attrs": '{"unit_of_measurement":"°C"}',
+        }
+        for i in range(101)
+    ]
+    with patch.object(recovery, "time") as clock:
+        clock.time.return_value = start + 720
+        worker = WindowRecovery(runtime)
+        worker.query = AsyncMock(side_effect=[start, rows, RuntimeError("recorder_query_failed")])
+        assert await worker.once(entity)
+        with pytest.raises(RuntimeError):
+            await worker.once(entity)
+        assert runtime.spool.next_delivery("history_windows", start + 720) is None
+        runtime.spool = Spool(runtime.spool.path, BINDING)
+        runtime.spool.open()
+        runtime.windows = configured(runtime.spool)
+        worker = WindowRecovery(runtime)
+        worker.query = AsyncMock(return_value=rows[100:])
+        clock.time.return_value += 59
+        assert not await worker.once(entity)
+        worker.query.assert_not_awaited()
+        clock.time.return_value += 1
+        assert await worker.once(entity)
+        assert worker.query.await_args.args[-1] == {"timestamp": start + 99, "state_id": 99}
+        delivery = runtime.spool.next_delivery("history_windows", start + 780)
+        (window,) = json.loads(delivery.payload)["windows"]
+        assert (window["sample_count"], window["value_sum"]) == (101, "202")
+        assert not runtime.spool.status()["recorder_failures"]
+
+
+async def test_processing_failure_retries_only_original_range(recorder_mock, runtime):
+    start = 1_800_000_000
+    entity = "sensor.temperature"
+    bad = {"state_id": 1, "last_updated_ts": start, "state": "unknown", "shared_attrs": "[1]"}
+    worker = WindowRecovery(runtime)
+    worker.query = AsyncMock(side_effect=[start, [bad], [bad], [{**bad, "shared_attrs": "{}"}]])
+    with patch.object(recovery, "time") as clock:
+        clock.time.return_value = start + 660
+        for delay in (60, 120):
+            with pytest.raises(ValueError, match="recorder_attributes_not_an_object"):
+                await worker.once(entity)
+            failure = runtime.spool.status()["recorder_failures"][entity]
+            assert failure["next_attempt"] == clock.time.return_value + delay
+            assert (failure["start"], failure["end"]) == (start, start + 300)
+            if delay == 60:
+                clock.time.return_value += delay
+        await runtime.retry()
+        assert await worker.once(entity)
+        assert worker.query.await_args.args[-3:] == (start, start + 300, None)
+        saved = runtime.windows.checkpoint(entity)
+        assert saved["invalid_windows"] == 1 and saved["empty_windows"] == 0
+        assert not runtime.spool.status()["recorder_failures"]
+
+
+@pytest.mark.parametrize("lane", ["live", "history"])
+def test_rejected_batch_backoff_isolation_and_manual_recovery(spool, lane):
+    store = configured(spool)
+    kind = lane + "_windows"
+
+    def stage(start):
+        row = item(str(start), "3", start)
+        if lane == "live":
+            store.append([row])
+            store.stage_live(start + 302)
+        else:
+            entity = "sensor.temperature"
+            checkpoint = {"from": start, "to": start + 300, "completed": True}
+            store.save_history(
+                entity, store.checkpoint(entity), checkpoint, [json.loads(row[1])], start + 302
+            )
+
+    stage(0)
+    now = 1000
+    first = spool.next_delivery(kind, now)
+    with patch.object(spool_module, "time") as clock:
+        for delay in (300, 1800, 21600):
+            clock.time.return_value = now
+            spool.fail_delivery(first, "http_422", None)
+            assert spool.next_delivery(kind, now + delay - 1) is None
+            assert spool.status()["rejected_batches"][0]["next_attempt"] == now + delay
+            now += delay
+            assert spool.next_delivery(kind, now) == first
+        spool.fail_delivery(first, "http_422", None)
+    assert spool.status()["blocked_deliveries"] == 1
+    assert spool.next_delivery(kind, now + 86400) is None
+    stage(300)
+    second = spool.next_delivery(kind, now)
+    assert second and second.key != first.key
+    spool.acknowledge_delivery(second, receipt(second))
+    spool.retry_blocked()
+    assert spool.next_delivery(kind, now) == first
+    spool.acknowledge_delivery(first, receipt(first))
+    assert spool.next_delivery(kind, now) is None
+    assert not spool.status()["delivery_errors"]
