@@ -14,6 +14,30 @@ bun start lote 2026/422601
 
 Define `CONSIGNAS_API_URL` (por defecto `http://127.0.0.1:8000/api`) y `CONSIGNAS_TOKEN` en el entorno o en `clients/tui/.env`. La terminal consulta los permisos en `/operator`. Con servidores que solo anuncian el permiso de producción, `CONSIGNAS_SCOPES=plans,catalogue` muestra esos controles adicionales. La API autoriza cada petición. Los favoritos, borradores de planes y envíos pendientes se guardan por servidor y operador en `XDG_STATE_HOME` o `~/.local/state`.
 
+## Terminal web
+
+Cada conexión abre exclusivamente OpenTUI. El puente Nginx consulta `POST /api/terminal-sessions` antes de servir la terminal y al abrir el WebSocket. Rust comprueba la identidad, busca su permiso vigente y emite una clave opaca por sesión. La clave viaja internamente a ttyd; el navegador no recibe una clave de la API. La sesión dura como máximo una hora y nunca más que la identidad o el permiso. Pulsa `q` para cerrar la sesión de esa pestaña. Para entrar de nuevo, recarga la página.
+
+Desde la raíz, autoriza a una persona existente con `cargo run -- api:terminal <actor> <correo> --days 30`. Por defecto solo permite consultar. Añade `--production`, `--plans` o `--write` para producción, planes o catálogo. Conserva el ID que imprime el comando: `api:revoke-token <id>` corta el acceso para las siguientes peticiones. Revoca el permiso anterior antes de volver a asignar el correo.
+
+### Desarrollo con Tailscale Serve
+
+En Linux con Docker Compose, Tailscale, `jq` y OpenSSL, usa `APP_ENV=local` y el correo de inicio de sesión de Tailscale. Con la base de desarrollo en marcha:
+
+```sh
+cargo run -- migrate
+clients/tui/dev.sh
+```
+
+Abre la URL HTTPS que muestra Serve (puerto `8443`). El script usa una API en `127.0.0.1:8011`, ttyd en `127.0.0.1:7681` y el puente en `127.0.0.1:7682`. Solo el puente local recibe la clave temporal para acreditar la cabecera de Serve. `Ctrl+C` cierra esta instancia. Para ocultar las barras del navegador usa `F11`.
+
+### Producción con Cloudflare Access
+
+1. Antes de proteger el dominio, crea una aplicación de Access para `consignas.villarroya.org/api` y `consignas.villarroya.org/up` con política **Bypass** para todos. Estas rutas más específicas mantienen la autenticación propia de la API y evitan redirecciones en Home Assistant.
+2. Protege `consignas.villarroya.org` como aplicación web autohospedada. Limita la política a los correos autorizados y selecciona [Passkeys](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/) como único método. Para la primera entrada, selecciona **Sign in with a passkey** y **Don't have a passkey? Set one up** y verifica el correo.
+3. En Dokploy, `compose.dokploy.yaml` usa los identificadores públicos `CF_ACCESS_TEAM` y `CF_ACCESS_AUD` de la aplicación de terminal. Nginx Proxy Manager debe conservar el Host y admitir WebSockets hacia `192.168.1.4:18080`. El puente dirige `/api` y `/up` a Rust y protege la terminal en `/`, `/token` y `/ws`. Solo el puente puede abrir sesiones.
+4. En el contenedor `app`, ejecuta `registros_camaras2 api:terminal <actor> <correo>` con los permisos necesarios. Rust verifica la firma RS256, el emisor, la audiencia y la vigencia del JWT de Access. La identidad de desarrollo no se acepta en producción.
+
 ## Navegación
 
 `F1` o un clic en **Ayuda** abre las teclas de manejo sobre la pantalla actual, también en formularios. Fuera de los campos de texto puedes usar `?`. Desplázate con las flechas, la rueda, `RePág` y `AvPág`. Cierra con `Esc`, `F1` o un clic fuera de la ventana.

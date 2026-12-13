@@ -5,7 +5,7 @@ Seguimiento de lotes de jamón, recorrido por cámaras y condiciones de curació
 - **API**: Laravel for Rust y PostgreSQL. Salud en `GET /up`; [recursos](src/routes/api.rs) bajo `/api`.
 - **[Integración de Home Assistant](integrations/home_assistant/README.md)**: captura, recuperación desde Recorder, cola local de resúmenes y conexión autenticada.
 - **[Tarjetas de Home Assistant](integrations/home_assistant/cards/)**: controles propios para operar desde Lovelace. La API solo proporciona datos y operaciones.
-- **[Terminal OpenTUI](clients/tui/)**: seguimiento y edición de producción, incidencias, planes y catálogo. Se ejecuta con Bun y se conecta directamente a la API por HTTP.
+- **[Terminal OpenTUI](clients/tui/)**: seguimiento y edición de producción, incidencias, planes y catálogo. Se ejecuta con Bun en local o [desde el navegador](clients/tui/README.md#terminal-web) mediante ttyd.
 
 ## Medición
 
@@ -28,7 +28,7 @@ El esquema de PostgreSQL incluye el catálogo inicial de cámaras, las categorí
 
 El alta `ingestion:enroll <archivo.json>` requiere `installation_key` (UUID), `name`, `epoch_key` y `sensors` con `entity_key`, `name` y `metric` (`temperature` o `humidity`). Configura `HA_INGEST_SOURCE_ID` y `HA_INGEST_TOKEN_SHA256` con el identificador emitido y la huella SHA-256 hexadecimal de la clave de captura. Las claves de operador se emiten con `api:token <actor> <nombre> --write --plans --production --days 365` y se revocan con `api:revoke-token <id>`.
 
-En Dokploy, [compose.dokploy.yaml](compose.dokploy.yaml) ejecuta la API y PostgreSQL como servicios separados en `192.168.1.4`. Nginx Proxy Manager publica `https://consignas.villarroya.org` hacia `192.168.1.4:18080`. `TRUSTED_PROXIES` admite direcciones IP explícitas separadas por comas.
+En Dokploy, [compose.dokploy.yaml](compose.dokploy.yaml) ejecuta la API y PostgreSQL como servicios separados en `192.168.1.4`. Nginx Proxy Manager publica `https://consignas.villarroya.org` hacia `192.168.1.4:18080`. La [terminal web](clients/tui/README.md#terminal-web) usa Cloudflare Access en la raíz; `/api` y `/up` quedan fuera del inicio de sesión interactivo. `TRUSTED_PROXIES` admite direcciones IP explícitas separadas por comas.
 
 ## Verificación
 

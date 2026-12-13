@@ -73,10 +73,18 @@ impl RequestGuard for ApiTokens {
         else {
             return Ok(None);
         };
-        let digest = hex::encode(Sha256::digest(token));
+        let credential = if let Some(handle) = token.strip_prefix("tty.") {
+            let Some(id) = super::terminal_access::resolve(handle).await? else {
+                return Ok(None);
+            };
+            ApiToken::id.eq(id) & ApiToken::terminal_email.is_not_null()
+        } else {
+            let digest = hex::encode(Sha256::digest(token));
+            ApiToken::token_sha256.eq(digest) & ApiToken::terminal_email.is_null()
+        };
         let now = laravel::now();
         ApiToken::query()
-            .filter(ApiToken::token_sha256.eq(digest) & ApiToken::revoked_at.is_null() & ApiToken::expires_at.gt(now))
+            .filter(credential & ApiToken::revoked_at.is_null() & ApiToken::expires_at.gt(now))
             .first()
             .await
     }

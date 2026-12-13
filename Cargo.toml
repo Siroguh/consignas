@@ -11,6 +11,7 @@ name = "app"
 
 [dependencies]
 hex = "0.4"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 laravel-rust = { version = "0.3", default-features = false, features = ["database-postgres"] }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
@@ -20,6 +21,10 @@ subtle = "2.6"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros"] }
 tracing = "0.1"
+
+[dev-dependencies]
+aws-lc-rs = "1.15"
+base64 = "0.23"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]

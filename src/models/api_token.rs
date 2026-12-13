@@ -10,6 +10,8 @@ pub struct ApiToken {
     pub name: String,
     #[serde(skip)]
     pub token_sha256: String,
+    #[serde(skip)]
+    pub terminal_email: Option<String>,
     #[default]
     pub can_write_catalogue: bool,
     #[default]
