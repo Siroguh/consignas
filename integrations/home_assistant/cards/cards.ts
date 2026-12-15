@@ -1,5 +1,5 @@
 import { Client, errorMessage, type Data, type Command, type Hass } from './client.ts';
-import { calendarDate, decimal, readingFormat } from './presentation.ts';
+import { calendarDate, decimal } from './presentation.ts';
 import { style } from './style.ts';
 
 type Config = {
@@ -7,8 +7,6 @@ type Config = {
     entry_id: string;
     title?: string;
     chamber_code?: string;
-    temperature_entity?: string;
-    humidity_entity?: string;
 };
 type Room = { id: number; name: string; code: string; kind: string };
 type Lot = { id: number; code: string; initial_quantity: string; created_on: string; revision: number };
@@ -34,6 +32,7 @@ type Step = Limits & { name: string; duration_days: number | null; rules: Data[]
 type State = {
     mode: string;
     applied: Limits | null;
+    nominal: Limits | null;
     active_manual_id: number | null;
     reference_lot_id: number;
     next_stage_on: string | null;
@@ -53,8 +52,6 @@ type Incident = {
     new_evidence_since_closure: boolean;
     lots: Lot[];
 };
-type Sensor = { id: number; name: string; metric: string };
-type Reading = { starts_at: string; ends_at: string; mean: string | null; unit: string; invalid_count: number };
 type Gap = { from: string; to: string };
 type Registration = { registration_id: number; revision: number; code: string; status: string; content: Data };
 type IncidentView = 'attention' | 'active' | 'open' | 'following' | 'evidence' | 'all';
@@ -67,7 +64,7 @@ const incidentViews: [IncidentView, string, Data][] = [
     ['all', 'Todas', {}],
 ];
 const definitions = [
-    ['consignas-camera-card', 'Cámara', 'Consignas, ocupación, plan y medias de cinco minutos.'],
+    ['consignas-camera-card', 'Cámara', 'Consigna aplicada, plan y ocupación.'],
     ['consignas-lot-card', 'Nuevo lote', 'Recepción en 102 y registro histórico.'],
     ['consignas-movement-card', 'Movimientos', 'Traslados, divisiones y correcciones por lote.'],
     ['consignas-app-card', 'Consignas', 'Lotes, cámaras e incidencias.'],
@@ -131,9 +128,9 @@ function showLimits(root: ParentNode, l: Limits) {
 }
 const reason = `<label class="field">Motivo<input name="reason" required maxlength="4096"></label>`;
 const modes: Record<string, string> = {
-    manual: 'Manual',
-    automatic: 'Automática',
-    empty: 'Vacía',
+    manual: 'Consigna manual',
+    automatic: 'Consigna automática',
+    empty: 'Cámara vacía',
     unassigned: 'Sin plan',
     open: 'Abierta',
     following: 'En seguimiento',
@@ -143,6 +140,18 @@ const modes: Record<string, string> = {
     superseded: 'Recalculada',
     recorded: 'Registrada',
 };
+
+function setpointColumn(label: string, limits: Limits | null) {
+    const column = element('section', undefined, 'metric');
+    column.append(element('small', label));
+    if (limits) {
+        column.append(
+            element('strong', `${decimal(limits.temperature_min)}–${decimal(limits.temperature_max)} °C`),
+            element('strong', `${decimal(limits.humidity_min)}–${decimal(limits.humidity_max)} %`),
+        );
+    } else column.append(element('p', 'Sin consigna', 'muted'));
+    return column;
+}
 
 abstract class Card extends HTMLElement {
     static getConfigElement() {
@@ -162,7 +171,6 @@ abstract class Card extends HTMLElement {
     private current = () => this.home();
     private pending?: Command;
     private header = element('header');
-    private live = new Map<string, HTMLElement>();
     private nav = element('div', undefined, 'nav');
     private notice = element('div', '', 'status');
     body = element('div', undefined, 'body');
@@ -180,9 +188,6 @@ abstract class Card extends HTMLElement {
         this.start();
     }
     set hass(h: Hass) {
-        for (const [id, field] of this.live) {
-            if (h.states[id] !== this.ha?.states[id]) this.updateReading(field, h.states[id]);
-        }
         this.ha = h;
         if (this.client) this.client.hass = h;
         else this.start();
@@ -194,35 +199,11 @@ abstract class Card extends HTMLElement {
         clearInterval(this.timer);
         this.page++;
     }
-    private updateReading(field: HTMLElement, state?: Hass['states'][string]) {
-        field.textContent =
-            state?.state.trim() && Number.isFinite(Number(state.state))
-                ? `${readingFormat.format(Number(state.state))} ${state.attributes.unit_of_measurement || field.dataset.unit}`
-                : 'Sin lectura';
-    }
-    private renderHeader(hass: Hass) {
-        this.header.replaceChildren();
-        this.live.clear();
-        if (this.config.title) this.header.append(element('h2', this.config.title));
-        const metrics = element('div', undefined, 'metrics');
-        for (const [id, label, unit] of [
-            [this.config.temperature_entity, 'Temperatura real', '°C'],
-            [this.config.humidity_entity, 'Humedad real', '%'],
-        ] as const) {
-            if (!id) continue;
-            const metric = element('div', undefined, 'metric');
-            const field = element('strong');
-            field.dataset.unit = unit;
-            this.live.set(id, field);
-            this.updateReading(field, hass.states[id]);
-            metric.append(element('small', label), field);
-            metrics.append(metric);
-        }
-        if (this.live.size) this.header.append(metrics);
-    }
     private start() {
         if (!this.isConnected || !this.config || !this.ha) return;
-        this.renderHeader(this.ha);
+        this.header.replaceChildren();
+        if (this.config.title && this.localName !== 'consignas-camera-card')
+            this.header.append(element('h2', this.config.title));
         clearInterval(this.timer);
         this.page++;
         this.body.replaceChildren();
@@ -734,46 +715,27 @@ abstract class Card extends HTMLElement {
     async camera(room: Room) {
         const root = element('div');
         const path = `/chambers/${room.id}`;
-        const [snapshot, sensors] = await Promise.all([
-            this.client.get<{ revision: number; state: State }>(path + '/setpoint'),
-            this.client.get<{ data: Sensor[] }>(path + '/sensors', { at: new Date().toISOString(), limit: 100 }),
-        ]);
+        const snapshot = await this.client.get<{ revision: number; state: State }>(path + '/setpoint');
         const s = snapshot.state;
-        root.append(element('h3', `${room.name} · ${modes[s.mode] || s.mode}`));
-        const metrics = element('div', undefined, 'metrics');
-        root.append(metrics);
-        const readings = await Promise.all(
-            sensors.data.map((sensor) =>
-                this.client.get<{ data: Reading[]; to: string }>(`/sensors/${sensor.id}/reading-windows`),
-            ),
-        );
-        for (const [index, sensor] of sensors.data.entries()) {
-            const { data, to } = readings[index]!;
-            const last = data.at(-1);
-            const stale = last && Date.parse(to) - Date.parse(last.ends_at) >= 300000;
-            const item = element('div', undefined, 'metric');
-            item.append(
-                element('small', `${sensor.name} · Media de 5 min`),
-                element('strong', this.reading(stale ? undefined : last)),
-                element(
-                    'small',
-                    last ? `${stale ? 'Último intervalo: ' : ''}${this.time(last.starts_at)}` : 'Últimas 24 h',
-                ),
-                button('Historial', () => this.open(() => this.climate(sensor)), 'link'),
-            );
-            metrics.append(item);
+        if (!this.config.chamber_code) root.append(element('h3', room.name));
+        const mode = element('h3', modes[s.mode] || s.mode, 'badge');
+        if (s.mode === 'automatic' || s.mode === 'manual') {
+            const icon = document.createElement('ha-icon');
+            icon.setAttribute('icon', s.mode === 'automatic' ? 'mdi:autorenew' : 'mdi:hand-back-right-outline');
+            icon.setAttribute('aria-hidden', 'true');
+            icon.style.color = s.mode === 'automatic' ? 'var(--success-color)' : 'var(--warning-color)';
+            mode.prepend(icon, ' ');
         }
-        if (!sensors.data.length) root.append(element('p', 'Sin sensores asignados.'));
-        if (s.applied)
-            root.append(
-                element(
-                    'p',
-                    `Consigna: ${decimal(s.applied.temperature_min)}–${decimal(s.applied.temperature_max)} °C · ${decimal(s.applied.humidity_min)}–${decimal(s.applied.humidity_max)} %`,
-                ),
-            );
+        root.append(mode);
+        if (s.applied || s.nominal) {
+            const comparison = element('div', undefined, 'metrics');
+            comparison.append(setpointColumn('Aplicada', s.applied), setpointColumn('Según el plan', s.nominal));
+            root.append(comparison);
+        }
         if (s.next_stage_on) root.append(element('p', `Siguiente etapa: ${calendarDate(s.next_stage_on)}`));
         const total = s.participants.reduce((count, p) => count + BigInt(p.quantity.split('.')[0]!), 0n);
-        root.append(element('h3', `${decimal(total)} piezas · ${s.participants.length} lotes`));
+        const count = s.participants.length;
+        root.append(element('h3', `${decimal(total)} piezas · ${count} ${count === 1 ? 'lote' : 'lotes'}`));
         for (const p of s.participants) {
             const lot = this.lots.find((l) => l.id === p.lot_id);
             root.append(
@@ -785,9 +747,11 @@ abstract class Card extends HTMLElement {
                 element('br'),
             );
         }
-        if (room.kind === 'chamber') root.append(button('Plan de la cámara', () => this.open(() => this.plan(room))));
+        const actions = element('div', undefined, 'actions');
+        if (room.kind === 'chamber')
+            actions.append(button('Plan de la cámara', () => this.open(() => this.plan(room))));
         if (s.applied)
-            root.append(
+            actions.append(
                 button('Ajustar consigna', () =>
                     this.open(async () => {
                         const f = element('form');
@@ -816,6 +780,7 @@ abstract class Card extends HTMLElement {
                     }),
                 ),
             );
+        root.append(actions);
         return root;
     }
     time(instant: string) {
@@ -824,58 +789,6 @@ abstract class Card extends HTMLElement {
             dateStyle: 'short',
             timeStyle: 'short',
         });
-    }
-    reading(r?: Reading) {
-        return r && r.mean !== null && !r.invalid_count
-            ? `${readingFormat.format(Number(r.mean))} ${r.unit}`
-            : 'Sin lectura';
-    }
-    async climate(sensor: Sensor, day = today()) {
-        const root = element('div');
-        root.append(element('h3', `${sensor.name} · medias de 5 min`));
-        const date = element('input');
-        date.type = 'date';
-        date.max = today();
-        date.value = day;
-        date.onchange = () => {
-            if (date.value && date.checkValidity()) this.open(() => this.climate(sensor, date.value));
-        };
-        root.append(date);
-        const midnight = (day: string) => {
-            const utc = Date.parse(day);
-            const hour = Number(
-                new Intl.DateTimeFormat('es-ES', {
-                    timeZone: 'Europe/Madrid',
-                    hour: '2-digit',
-                    hourCycle: 'h23',
-                }).format(utc),
-            );
-            return utc - hour * 3600000;
-        };
-        const from = midnight(day);
-        const to = Math.min(
-            Date.now() - 1000,
-            midnight(new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10)),
-        );
-        if (to < from + 300000) {
-            root.append(element('p', 'Todavía no hay intervalos completos.'));
-            return root;
-        }
-        const { data } = await this.client.get<{ data: Reading[] }>(`/sensors/${sensor.id}/reading-windows`, {
-            from: new Date(from).toISOString(),
-            to: new Date(to).toISOString(),
-        });
-        const windows = new Map(data.map((r) => [Date.parse(r.starts_at), r]));
-        const table = element('table');
-        table.innerHTML = '<thead><tr><th>Inicio · Madrid</th><th>Media</th></tr></thead>';
-        const body = table.createTBody();
-        for (let at = from; at + 300000 <= to; at += 300000) {
-            const row = body.insertRow();
-            row.insertCell().textContent = this.time(new Date(at).toISOString());
-            row.insertCell().textContent = this.reading(windows.get(at));
-        }
-        root.append(table);
-        return root;
     }
     async plan(room: Room) {
         const path = `/chambers/${room.id}/plan`;
@@ -1220,11 +1133,8 @@ class CardEditor extends HTMLElement {
             root.append(field);
             return input;
         };
-        text('title', 'Título');
         if (this.config.type.endsWith('camera-card')) {
             const chamber = text('chamber_code', 'Cámara');
-            text('temperature_entity', 'Entidad de temperatura');
-            text('humidity_entity', 'Entidad de humedad');
             const choices = element('datalist');
             choices.id = 'chambers';
             chamber.setAttribute('list', choices.id);
@@ -1238,7 +1148,7 @@ class CardEditor extends HTMLElement {
                     .catch(() => {
                         chamber.placeholder = 'Configura primero la clave de operador';
                     });
-        }
+        } else text('title', 'Título');
         root.append(
             element(
                 'p',

@@ -11,7 +11,6 @@
 type: custom:consignas-camera-card
 entry_id: ID_DE_LA_CONEXION
 chamber_code: villarroya-01-01-407
-title: 407 Postsalado
 ```
 
 Las tarjetas `custom:consignas-lot-card`, `custom:consignas-movement-card` y `custom:consignas-app-card` solo requieren la conexión. Cada tarjeta define sus propios controles y usa el servicio de administración `registros_camaras_v2.request` para acceder a la API. Si se pierde la confirmación, **Reintentar** conserva el comando exacto en la misma pestaña.

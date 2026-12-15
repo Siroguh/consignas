@@ -60,21 +60,10 @@ const paths: Record<string, Data> = {
             mode: 'automatic',
             reference_lot_id: 7,
             applied: limits,
+            nominal: limits,
+            next_stage_on: '2026-12-22',
             participants: [{ lot_id: 7, quantity: '555' }],
         },
-    },
-    '/chambers/30/sensors': { data: [{ id: 4, name: 'Temperatura', metric: 'temperature' }] },
-    '/sensors/4/reading-windows': {
-        to: '2026-10-30T12:07:00Z',
-        data: [
-            {
-                starts_at: '2026-10-30T12:00:00Z',
-                ends_at: '2026-10-30T12:05:00Z',
-                mean: '5.25',
-                unit: '°C',
-                invalid_count: 0,
-            },
-        ],
     },
     '/lot-registrations': { data: [] },
     '/chambers/30/plan': {
@@ -220,10 +209,16 @@ test('La corrección de entrada solo confirma los cambios revisados', async () =
     await click('Confirmar cambios');
     assert.deepEqual(writes[1].data, { ...(writes[0].data as Data), reviewed_changes: changes });
 });
-test('Cámara: muestra medias, ocupación y límites y recarga al aplicar la consigna', async () => {
+test('Cámara automática: compara la consigna con el plan y permite ajustar y editar el plan', async () => {
     const { root, click, submit, writes } = await mount('camera');
-    assert.match(root.textContent!, /5,25 °C/);
-    assert.match(root.textContent!, /555 piezas/);
+    const body = root.querySelector('.body')!;
+    assert.match(body.textContent!, /Consigna automática/);
+    assert.deepEqual(
+        Array.from(body.querySelectorAll('section'), (node) => node.textContent),
+        ['Aplicada3–7 °C65–75 %', 'Según el plan3–7 °C65–75 %'],
+    );
+    assert.match(body.textContent!, /Siguiente etapa.*22\/12\/2026/);
+    assert.match(body.textContent!, /555 piezas · 1 lote.*L-7.*Referencia/);
     await click('Ajustar consigna');
     await submit('Aplicar', { tmin: '4', reason: 'Ajuste' });
     assert.equal(writes[0].path, '/chambers/30/manual-setpoints');
@@ -233,7 +228,7 @@ test('Cámara: muestra medias, ocupación y límites y recarga al aplicar la con
     assert.equal(writes[1].path, '/plans/5/versions');
     assert.equal((writes[1].data as Data).expected_revision, 3);
 });
-test('La cámara existente conserva las sondas en vivo y distingue la media tras un fallo de lectura', async () => {
+test('La cámara ignora la cabecera antigua y no pide sensores ni históricos al reintentar', async () => {
     const card = document.createElement('consignas-camera-card') as HTMLElement & {
         hass: Hass;
         setConfig(config: Data): void;
@@ -241,16 +236,18 @@ test('La cámara existente conserva las sondas en vivo y distingue la media tras
     card.setConfig({
         type: 'custom:consignas-camera-card',
         entry_id: 'connection',
-        title: 'Secadero · Sonda 1',
+        title: 'Media de temperatura',
         chamber_code: 'c408',
         temperature_entity: 'sensor.temp',
         humidity_entity: 'sensor.hum',
     });
     let attempts = 0;
+    const requests: string[] = [];
     const hass: Hass = {
         states: { 'sensor.temp': { state: '4.8', attributes: {} } },
         async callWS<T>(message: Record<string, unknown>) {
             const { path, method } = message.service_data as Data;
+            requests.push(String(path));
             assert.equal(method, 'GET');
             if (path === '/chambers' && ++attempts === 1)
                 throw Object.assign(Error(), { code: 'home_assistant_error' });
@@ -260,25 +257,43 @@ test('La cámara existente conserva las sondas en vivo y distingue la media tras
     card.hass = hass;
     document.body.append(card);
     await setImmediate();
-    const header = card.shadowRoot!.querySelector('header')!;
-    assert.match(header.textContent!, /Secadero · Sonda 1.*4,8 °C.*Sin lectura/);
-    assert.match(card.shadowRoot!.querySelector('.body')!.textContent!, /Media de 5 min.*5,25 °C/);
     card.hass = { ...hass, states: { 'sensor.hum': { state: '72', attributes: {} } } };
-    assert.match(header.textContent!, /Sin lectura.*72 %/);
+    const text = card.shadowRoot!.querySelector('ha-card')!.textContent!;
+    assert.match(text, /Consigna automática/);
+    assert.doesNotMatch(text, /Cámara 408|Media|Historial|sensor|4,8 °C|72 %/i);
+    assert.ok(!requests.some((path) => path.includes('/sensors')));
     assert.equal(attempts, 2);
 });
-test('Una media de hace dos intervalos no se presenta como lectura actual', async () => {
-    const path = '/sensors/4/reading-windows';
-    const { root } = await mount('camera', undefined, { [path]: { ...paths[path], to: '2026-10-30T12:15:00Z' } });
-    assert.match(root.textContent!, /Sin lectura/);
-    assert.doesNotMatch(root.textContent!, /5,25 °C/);
+test('Cámara manual: distingue los límites aplicados de los de la etapa vigente', async () => {
+    const { root } = await mount('camera', undefined, {
+        '/chambers/30/setpoint': {
+            revision: 9,
+            state: {
+                mode: 'manual',
+                nominal: limits,
+                applied: { ...limits, temperature_min: '4.50', humidity_max: '80' },
+                participants: [{ lot_id: 7, quantity: '555' }],
+            },
+        },
+    });
+    assert.match(root.querySelector('.body')!.textContent!, /Consigna manual/);
+    assert.deepEqual(
+        Array.from(root.querySelectorAll('section'), (node) => node.textContent),
+        ['Aplicada4,5–7 °C65–80 %', 'Según el plan3–7 °C65–75 %'],
+    );
 });
 test('Copia un plan de la segunda página en una cámara sin plan', async () => {
-    const { click, submit, writes } = await mount('camera', undefined, {
+    const { root, click, submit, writes } = await mount('camera', undefined, {
+        '/chambers/30/setpoint': {
+            revision: 1,
+            state: { mode: 'unassigned', nominal: null, applied: null, participants: [{ lot_id: 7, quantity: '555' }] },
+        },
         '/chambers/30/plan': { plan: null, current_version: null },
         '/plans?page=1': { data: [{ id: 1, name: 'Recepción' }], next_page_url: '/plans?page=2' },
         '/plans?page=2': { data: [{ id: 9, name: 'Secado' }], next_page_url: null },
     });
+    assert.match(root.querySelector('.body')!.textContent!, /Sin plan/);
+    assert.doesNotMatch(root.querySelector('.body')!.textContent!, /Aplicada|Ajustar consigna/);
     await click('Plan de la cámara');
     await submit('Copiar y aplicar', { source: '9', reason: 'Nuevo secadero' });
     assert.equal(writes[0].path, '/chambers/30/plan');
