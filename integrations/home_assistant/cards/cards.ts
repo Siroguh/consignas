@@ -740,7 +740,7 @@ abstract class Card extends HTMLElement {
                 .then(({ data }) => data[0])
                 .catch(() => undefined);
             const reason = manual?.id === s.active_manual_id && !manual.ending ? manual.reason : null;
-            root.append(element('p', reason ? `Motivo: "${reason}"` : 'Motivo: no disponible', 'status'));
+            root.append(element('p', `Motivo: ${reason || 'no disponible'}`, 'status'));
         }
         if (s.next_stage_on) root.append(element('p', `Siguiente etapa: ${calendarDate(s.next_stage_on)}`));
         const total = s.participants.reduce((count, p) => count + BigInt(p.quantity.split('.')[0]!), 0n);

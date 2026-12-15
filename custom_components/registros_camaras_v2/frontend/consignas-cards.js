@@ -522,7 +522,7 @@ var w = class extends HTMLElement {
 		}
 		if (o.mode === "manual" && o.active_manual_id) {
 			let e = await this.client.get(i + "/manual-setpoints", { limit: 1 }).then(({ data: e }) => e[0]).catch(() => void 0), n = e?.id === o.active_manual_id && !e.ending ? e.reason : null;
-			t.append(s("p", n ? `Motivo: "${n}"` : "Motivo: no disponible", "status"));
+			t.append(s("p", `Motivo: ${n || "no disponible"}`, "status"));
 		}
 		o.next_stage_on && t.append(s("p", `Siguiente etapa: ${r(o.next_stage_on)}`));
 		let u = o.participants.reduce((e, t) => e + BigInt(t.quantity.split(".")[0]), 0n), d = o.participants.length;

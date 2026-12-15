@@ -284,7 +284,7 @@ test('Cámara manual: compara los límites y muestra el motivo vigente justo ant
     assert.match(root.querySelector('.body')!.textContent!, /Consigna manual/);
     assert.deepEqual(
         Array.from(root.querySelectorAll('.body p'), (p) => p.textContent),
-        ['Motivo: "Ajuste de humedad"', 'Siguiente etapa: 13/01/2027'],
+        ['Motivo: Ajuste de humedad', 'Siguiente etapa: 13/01/2027'],
     );
     assert.deepEqual(
         Array.from(root.querySelectorAll('section'), (node) => node.textContent),
