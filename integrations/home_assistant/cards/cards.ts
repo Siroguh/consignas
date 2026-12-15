@@ -732,6 +732,16 @@ abstract class Card extends HTMLElement {
             comparison.append(setpointColumn('Aplicada', s.applied), setpointColumn('Según el plan', s.nominal));
             root.append(comparison);
         }
+        if (s.mode === 'manual' && s.active_manual_id) {
+            const manual = await this.client
+                .get<{ data: { id: number; reason: string; ending: Data | null }[] }>(path + '/manual-setpoints', {
+                    limit: 1,
+                })
+                .then(({ data }) => data[0])
+                .catch(() => undefined);
+            const reason = manual?.id === s.active_manual_id && !manual.ending ? manual.reason : null;
+            root.append(element('p', reason ? `Motivo: "${reason}"` : 'Motivo: no disponible', 'status'));
+        }
         if (s.next_stage_on) root.append(element('p', `Siguiente etapa: ${calendarDate(s.next_stage_on)}`));
         const total = s.participants.reduce((count, p) => count + BigInt(p.quantity.split('.')[0]!), 0n);
         const count = s.participants.length;

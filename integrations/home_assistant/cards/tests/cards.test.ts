@@ -213,6 +213,7 @@ test('Cámara automática: compara la consigna con el plan y permite ajustar y e
     const { root, click, submit, writes } = await mount('camera');
     const body = root.querySelector('.body')!;
     assert.match(body.textContent!, /Consigna automática/);
+    assert.doesNotMatch(body.textContent!, /Motivo:/);
     assert.deepEqual(
         Array.from(body.querySelectorAll('section'), (node) => node.textContent),
         ['Aplicada3–7 °C65–75 %', 'Según el plan3–7 °C65–75 %'],
@@ -261,26 +262,38 @@ test('La cámara ignora la cabecera antigua y no pide sensores ni históricos al
     const text = card.shadowRoot!.querySelector('ha-card')!.textContent!;
     assert.match(text, /Consigna automática/);
     assert.doesNotMatch(text, /Cámara 408|Media|Historial|sensor|4,8 °C|72 %/i);
-    assert.ok(!requests.some((path) => path.includes('/sensors')));
+    assert.ok(!requests.some((path) => path.includes('/sensors') || path.endsWith('/manual-setpoints')));
     assert.equal(attempts, 2);
 });
-test('Cámara manual: distingue los límites aplicados de los de la etapa vigente', async () => {
-    const { root } = await mount('camera', undefined, {
+test('Cámara manual: compara los límites y muestra el motivo vigente justo antes de la siguiente etapa', async () => {
+    const reads = {
         '/chambers/30/setpoint': {
             revision: 9,
             state: {
                 mode: 'manual',
+                active_manual_id: 14,
+                next_stage_on: '2027-01-13',
                 nominal: limits,
                 applied: { ...limits, temperature_min: '4.50', humidity_max: '80' },
                 participants: [{ lot_id: 7, quantity: '555' }],
             },
         },
-    });
+        '/chambers/30/manual-setpoints': { data: [{ id: 14, reason: 'Ajuste de humedad', ending: null }] },
+    };
+    const { root, click } = await mount('camera', undefined, reads);
     assert.match(root.querySelector('.body')!.textContent!, /Consigna manual/);
+    assert.deepEqual(
+        Array.from(root.querySelectorAll('.body p'), (p) => p.textContent),
+        ['Motivo: "Ajuste de humedad"', 'Siguiente etapa: 13/01/2027'],
+    );
     assert.deepEqual(
         Array.from(root.querySelectorAll('section'), (node) => node.textContent),
         ['Aplicada4,5–7 °C65–80 %', 'Según el plan3–7 °C65–75 %'],
     );
+    reads['/chambers/30/manual-setpoints'].data = [{ id: 15, reason: 'Otro ajuste', ending: null }];
+    await click('Actualizar');
+    assert.doesNotMatch(root.textContent!, /Otro ajuste|Ajuste de humedad/);
+    assert.match(root.textContent!, /Siguiente etapa: 13\/01\/2027/);
 });
 test('Copia un plan de la segunda página en una cámara sin plan', async () => {
     const { root, click, submit, writes } = await mount('camera', undefined, {
