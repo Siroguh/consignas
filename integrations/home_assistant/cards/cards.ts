@@ -10,7 +10,15 @@ type Config = {
 };
 type Room = { id: number; name: string; code: string; kind: string };
 type Lot = { id: number; code: string; initial_quantity: string; created_on: string; revision: number };
-type Portion = { id: number; chamber_id: number; quantity: string; occurred_on: string; finished: boolean };
+type Portion = {
+    id: number;
+    parent_id: number | null;
+    chamber_id: number;
+    quantity: string;
+    occurred_on: string;
+    finished: boolean;
+    fact_basis: string;
+};
 type Movement = {
     movement_id: number;
     revision: number;
@@ -28,15 +36,19 @@ type Intake = {
     status: string;
 };
 type Limits = { temperature_min: string; temperature_max: string; humidity_min: string; humidity_max: string };
-type Step = Limits & { name: string; duration_days: number | null; rules: Data[] };
+type Step = Limits & { id: number; position: number; name: string; duration_days: number | null; rules: Data[] };
+type Participant = { lot_id: number; quantity: string; portion_ids: number[] };
+type Manual = { id: number; starts_on: string; reason: string; ending: Data | null };
 type State = {
     mode: string;
     applied: Limits | null;
     nominal: Limits | null;
     active_manual_id: number | null;
-    reference_lot_id: number;
+    reference_lot_id: number | null;
+    reference_created_on: string | null;
+    step_id: number | null;
     next_stage_on: string | null;
-    participants: { lot_id: number; quantity: string }[];
+    participants: Participant[];
 };
 type Incident = {
     chamber_id: number | null;
@@ -88,6 +100,7 @@ function details(title: string) {
 }
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Madrid' }).format(new Date());
 const days = (from: string, to = today()) => (Date.parse(to) - Date.parse(from)) / 86400000;
+const dayCount = (n: number) => `${n} ${n === 1 ? 'día' : 'días'}`;
 const incidentFields =
     '<label>Título<input required name="title" maxlength="255"></label><label>Fecha<input type="date" name="date"></label><label>Descripción<textarea required name="description" maxlength="10000"></textarea></label>';
 // Home Assistant can be served over local HTTP, where randomUUID is unavailable.
@@ -151,6 +164,27 @@ function setpointColumn(label: string, limits: Limits | null) {
         );
     } else column.append(element('p', 'Sin consigna', 'muted'));
     return column;
+}
+
+function stageProgress(steps: Step[], state: State, on: string) {
+    if (!state.reference_created_on) return;
+    const index = steps.findIndex((step) => step.id === state.step_id);
+    if (index < 0) return;
+    const { position, duration_days: duration } = steps[index]!;
+    const previous = steps.slice(0, index).reduce((sum, step) => sum + (step.duration_days ?? 0), 0);
+    const day = days(state.reference_created_on, on) - previous + 1;
+    if (day < 1 || (duration && day > duration)) return;
+    const label = `Etapa ${position} · Día ${day}`;
+    if (!duration) return element('div', label);
+    const left = duration - day;
+    const text = `${label} de ${duration} · ${left === 1 ? 'Queda' : 'Quedan'} ${dayCount(left)}`;
+    const stage = element('div', text);
+    const bar = element('progress');
+    bar.max = duration;
+    bar.value = day;
+    bar.setAttribute('aria-label', text);
+    stage.append(bar);
+    return stage;
 }
 
 abstract class Card extends HTMLElement {
@@ -712,11 +746,54 @@ abstract class Card extends HTMLElement {
         }
         return root;
     }
+    private async stay(participant: Participant, chamber: number, on: string) {
+        const portions = new Map<number, Portion>();
+        let after = 0;
+        do {
+            const page = await this.client.get<{ data: Portion[]; next_after: number | null }>(
+                `/lots/${participant.lot_id}/portions`,
+                { include_consumed: 'true', limit: 100, ...(after ? { after } : {}) },
+            );
+            for (const p of page.data) portions.set(p.id, p);
+            after = page.next_after ?? 0;
+        } while (after);
+        const ages: number[] = [];
+        for (const id of participant.portion_ids) {
+            let p = portions.get(id);
+            if (!p || p.chamber_id !== chamber) return;
+            // Una división no reinicia la estancia de las piezas que se quedan.
+            while (p.parent_id && p.fact_basis !== 'position_confirmation') {
+                const parent = portions.get(p.parent_id);
+                if (!parent || parent.chamber_id !== chamber) break;
+                p = parent;
+            }
+            ages.push(days(p.occurred_on, on));
+        }
+        if (!ages.length) return;
+        const min = Math.min(...ages);
+        const max = Math.max(...ages);
+        return min === max ? dayCount(min) : `${min}–${max} días`;
+    }
     async camera(room: Room) {
         const root = element('div');
         const path = `/chambers/${room.id}`;
-        const snapshot = await this.client.get<{ revision: number; state: State }>(path + '/setpoint');
-        const s = snapshot.state;
+        const snapshot = await this.client.get<{ revision: number; on: string; state: State }>(path + '/setpoint');
+        const { state: s, on } = snapshot;
+        const [manual, stage, stays] = await Promise.all([
+            s.mode === 'manual' && s.active_manual_id
+                ? this.client
+                      .get<{ data: Manual[] }>(path + '/manual-setpoints', { limit: 1 })
+                      .then(({ data }) => data.find((m) => m.id === s.active_manual_id && !m.ending))
+                      .catch(() => undefined)
+                : undefined,
+            s.step_id
+                ? this.client
+                      .get<{ current_version: { steps: Step[] } | null }>(path + '/plan', { on })
+                      .then(({ current_version }) => stageProgress(current_version?.steps ?? [], s, on))
+                      .catch(() => undefined)
+                : undefined,
+            Promise.all(s.participants.map((p) => this.stay(p, room.id, on).catch(() => undefined))),
+        ]);
         if (!this.config.chamber_code) root.append(element('h3', room.name));
         const mode = element('h3', modes[s.mode] || s.mode, 'badge');
         if (s.mode === 'automatic' || s.mode === 'manual') {
@@ -726,34 +803,25 @@ abstract class Card extends HTMLElement {
             icon.style.color = s.mode === 'automatic' ? 'var(--success-color)' : 'var(--warning-color)';
             mode.prepend(icon, ' ');
         }
+        if (manual) mode.append(` · ${dayCount(days(manual.starts_on, on))}`);
         root.append(mode);
         if (s.applied || s.nominal) {
             const comparison = element('div', undefined, 'metrics');
             comparison.append(setpointColumn('Aplicada', s.applied), setpointColumn('Según el plan', s.nominal));
             root.append(comparison);
         }
-        if (s.mode === 'manual' && s.active_manual_id) {
-            const manual = await this.client
-                .get<{ data: { id: number; reason: string; ending: Data | null }[] }>(path + '/manual-setpoints', {
-                    limit: 1,
-                })
-                .then(({ data }) => data[0])
-                .catch(() => undefined);
-            const reason = manual?.id === s.active_manual_id && !manual.ending ? manual.reason : null;
-            root.append(element('p', `Motivo: ${reason || 'no disponible'}`, 'status'));
-        }
+        if (stage) root.append(stage);
+        if (s.mode === 'manual') root.append(element('p', `Motivo: ${manual?.reason || 'no disponible'}`, 'status'));
         if (s.next_stage_on) root.append(element('p', `Siguiente etapa: ${calendarDate(s.next_stage_on)}`));
         const total = s.participants.reduce((count, p) => count + BigInt(p.quantity.split('.')[0]!), 0n);
         const count = s.participants.length;
         root.append(element('h3', `${decimal(total)} piezas · ${count} ${count === 1 ? 'lote' : 'lotes'}`));
-        for (const p of s.participants) {
+        for (const [i, p] of s.participants.entries()) {
             const lot = this.lots.find((l) => l.id === p.lot_id);
+            const label = [lot?.code || p.lot_id, `${decimal(p.quantity)} piezas`, stays[i]];
+            if (p.lot_id === s.reference_lot_id) label.push('Referencia');
             root.append(
-                button(
-                    `${lot?.code || p.lot_id} · ${decimal(p.quantity)} piezas${p.lot_id === s.reference_lot_id ? ' · Referencia' : ''}`,
-                    () => this.open(() => this.lot(p.lot_id)),
-                    'link',
-                ),
+                button(label.filter(Boolean).join(' · '), () => this.open(() => this.lot(p.lot_id)), 'link'),
                 element('br'),
             );
         }

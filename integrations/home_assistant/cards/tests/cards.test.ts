@@ -56,19 +56,30 @@ const paths: Record<string, Data> = {
     },
     '/chambers/30/setpoint': {
         revision: 8,
+        on: '2026-12-15',
         state: {
             mode: 'automatic',
             reference_lot_id: 7,
+            reference_created_on: lot.created_on,
+            step_id: 102,
             applied: limits,
             nominal: limits,
             next_stage_on: '2026-12-22',
-            participants: [{ lot_id: 7, quantity: '555' }],
+            participants: [{ lot_id: 7, quantity: '555', portion_ids: [14] }],
         },
     },
     '/lot-registrations': { data: [] },
     '/chambers/30/plan': {
         plan: { id: 5 },
-        current_version: { title: 'Secado', revision: 3, steps: [{ name: 'Final', duration_days: null, ...limits }] },
+        current_version: {
+            title: 'Secado',
+            revision: 3,
+            steps: [
+                { id: 101, position: 1, name: 'Inicio', duration_days: 33, ...limits },
+                { id: 102, position: 2, name: 'Secado', duration_days: 35, ...limits },
+                { id: 103, position: 3, name: 'Final', duration_days: null, ...limits },
+            ],
+        },
     },
     '/incidents': { data: [{ id: 2, title: 'Desviación', status: 'open', fact_status: 'active', lots: [lot] }] },
     '/incidents/2': {
@@ -212,14 +223,18 @@ test('La corrección de entrada solo confirma los cambios revisados', async () =
 test('Cámara automática: compara la consigna con el plan y permite ajustar y editar el plan', async () => {
     const { root, click, submit, writes } = await mount('camera');
     const body = root.querySelector('.body')!;
-    assert.match(body.textContent!, /Consigna automática/);
+    assert.equal(body.querySelector('.badge')!.textContent!.trim(), 'Consigna automática');
     assert.doesNotMatch(body.textContent!, /Motivo:/);
     assert.deepEqual(
         Array.from(body.querySelectorAll('section'), (node) => node.textContent),
         ['Aplicada3–7 °C65–75 %', 'Según el plan3–7 °C65–75 %'],
     );
+    assert.match(body.textContent!, /Etapa 2 · Día 29 de 35 · Quedan 6 días/);
+    const progress = body.querySelector('progress')!;
+    assert.equal(progress.value, 29);
+    assert.equal(progress.max, 35);
     assert.match(body.textContent!, /Siguiente etapa.*22\/12\/2026/);
-    assert.match(body.textContent!, /555 piezas · 1 lote.*L-7.*Referencia/);
+    assert.match(body.textContent!, /555 piezas · 1 lote.*L-7 · 555 piezas · 46 días · Referencia/);
     await click('Ajustar consigna');
     await submit('Aplicar', { tmin: '4', reason: 'Ajuste' });
     assert.equal(writes[0].path, '/chambers/30/manual-setpoints');
@@ -269,19 +284,22 @@ test('Cámara manual: compara los límites y muestra el motivo vigente justo ant
     const reads = {
         '/chambers/30/setpoint': {
             revision: 9,
+            on: '2026-12-15',
             state: {
                 mode: 'manual',
                 active_manual_id: 14,
                 next_stage_on: '2027-01-13',
                 nominal: limits,
                 applied: { ...limits, temperature_min: '4.50', humidity_max: '80' },
-                participants: [{ lot_id: 7, quantity: '555' }],
+                participants: [{ lot_id: 7, quantity: '555', portion_ids: [14] }],
             },
         },
-        '/chambers/30/manual-setpoints': { data: [{ id: 14, reason: 'Ajuste de humedad', ending: null }] },
+        '/chambers/30/manual-setpoints': {
+            data: [{ id: 14, starts_on: '2026-12-03', reason: 'Ajuste de humedad', ending: null }],
+        },
     };
     const { root, click } = await mount('camera', undefined, reads);
-    assert.match(root.querySelector('.body')!.textContent!, /Consigna manual/);
+    assert.equal(root.querySelector('.badge')!.textContent!.trim(), 'Consigna manual · 12 días');
     assert.deepEqual(
         Array.from(root.querySelectorAll('.body p'), (p) => p.textContent),
         ['Motivo: Ajuste de humedad', 'Siguiente etapa: 13/01/2027'],
@@ -290,22 +308,63 @@ test('Cámara manual: compara los límites y muestra el motivo vigente justo ant
         Array.from(root.querySelectorAll('section'), (node) => node.textContent),
         ['Aplicada4,5–7 °C65–80 %', 'Según el plan3–7 °C65–75 %'],
     );
-    reads['/chambers/30/manual-setpoints'].data = [{ id: 15, reason: 'Otro ajuste', ending: null }];
+    reads['/chambers/30/manual-setpoints'].data = [
+        { id: 15, starts_on: '2026-12-14', reason: 'Otro ajuste', ending: null },
+    ];
     await click('Actualizar');
+    assert.equal(root.querySelector('.badge')!.textContent!.trim(), 'Consigna manual');
     assert.doesNotMatch(root.textContent!, /Otro ajuste|Ajuste de humedad/);
     assert.match(root.textContent!, /Siguiente etapa: 13\/01\/2027/);
+});
+test('La etapa final no tiene plazo y una división conserva la fecha de entrada de las piezas restantes', async () => {
+    const { root } = await mount('camera', undefined, {
+        '/chambers/30/setpoint': {
+            revision: 10,
+            on: '2026-12-22',
+            state: {
+                mode: 'automatic',
+                reference_lot_id: 7,
+                reference_created_on: lot.created_on,
+                step_id: 103,
+                next_stage_on: null,
+                applied: limits,
+                nominal: limits,
+                participants: [{ lot_id: 7, quantity: '405', portion_ids: [19] }],
+            },
+        },
+        '/lots/7/portions': {
+            data: [
+                { id: 1, chamber_id: 3, occurred_on: lot.created_on },
+                { id: 14, parent_id: 1, chamber_id: 30, occurred_on: '2026-10-30' },
+                { id: 18, parent_id: 14, chamber_id: 38, occurred_on: '2026-12-19' },
+                { id: 19, parent_id: 14, chamber_id: 30, occurred_on: '2026-12-19' },
+            ],
+        },
+    });
+    const body = root.querySelector('.body')!;
+    assert.match(body.textContent!, /Etapa 3 · Día 1/);
+    assert.equal(body.querySelector('progress'), null);
+    assert.doesNotMatch(body.textContent!, /Siguiente etapa|Quedan/);
+    assert.match(body.textContent!, /L-7 · 405 piezas · 53 días · Referencia/);
 });
 test('Copia un plan de la segunda página en una cámara sin plan', async () => {
     const { root, click, submit, writes } = await mount('camera', undefined, {
         '/chambers/30/setpoint': {
             revision: 1,
-            state: { mode: 'unassigned', nominal: null, applied: null, participants: [{ lot_id: 7, quantity: '555' }] },
+            on: '2026-10-31',
+            state: {
+                mode: 'unassigned',
+                nominal: null,
+                applied: null,
+                participants: [{ lot_id: 7, quantity: '555', portion_ids: [14] }],
+            },
         },
         '/chambers/30/plan': { plan: null, current_version: null },
         '/plans?page=1': { data: [{ id: 1, name: 'Recepción' }], next_page_url: '/plans?page=2' },
         '/plans?page=2': { data: [{ id: 9, name: 'Secado' }], next_page_url: null },
     });
     assert.match(root.querySelector('.body')!.textContent!, /Sin plan/);
+    assert.match(root.querySelector('.body')!.textContent!, /L-7 · 555 piezas · 1 día/);
     assert.doesNotMatch(root.querySelector('.body')!.textContent!, /Aplicada|Ajustar consigna/);
     await click('Plan de la cámara');
     await submit('Copiar y aplicar', { source: '9', reason: 'Nuevo secadero' });
