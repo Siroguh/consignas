@@ -3,15 +3,13 @@ use laravel::hash::PasswordHash;
 use laravel::model::model;
 use laravel::time::Timestamp;
 
-#[model]
-pub struct ApiToken {
+#[model(table = "api_tokens")]
+pub struct ApiKey {
     pub id: i64,
     pub actor_id: i64,
     pub name: String,
     #[serde(skip)]
     pub token_sha256: String,
-    #[serde(skip)]
-    pub terminal_email: Option<String>,
     #[default]
     pub can_write_catalogue: bool,
     #[default]
@@ -23,11 +21,29 @@ pub struct ApiToken {
     pub revoked_at: Option<Timestamp>,
 }
 
-impl Authenticatable for ApiToken {
-    type Id = i64;
+#[derive(Clone)]
+pub enum ApiToken {
+    Terminal,
+    Key(ApiKey),
+}
 
-    fn auth_id(&self) -> i64 {
-        self.id
+impl ApiToken {
+    pub(super) fn allows(&self, permission: impl FnOnce(&ApiKey) -> bool) -> bool {
+        match self {
+            Self::Terminal => true,
+            Self::Key(key) => permission(key),
+        }
+    }
+}
+
+impl Authenticatable for ApiToken {
+    type Id = String;
+
+    fn auth_id(&self) -> String {
+        match self {
+            Self::Terminal => "terminal".into(),
+            Self::Key(key) => format!("key:{}", key.id),
+        }
     }
     fn auth_password(&self) -> Option<&PasswordHash> {
         None
@@ -41,11 +57,11 @@ pub struct CataloguePolicy;
 
 #[policy]
 impl CataloguePolicy {
-    pub fn read(token: &ApiToken) -> bool {
-        token.revoked_at.is_none() && token.expires_at > laravel::now().timestamp()
+    pub fn read(_: &ApiToken) -> bool {
+        true
     }
 
     pub fn write(token: &ApiToken) -> bool {
-        token.can_write_catalogue && token.revoked_at.is_none() && token.expires_at > laravel::now().timestamp()
+        token.allows(|key| key.can_write_catalogue)
     }
 }

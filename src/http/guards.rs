@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::config::services::HomeAssistant;
-use crate::models::ApiToken;
+use crate::models::{ApiKey, ApiToken};
 
 #[derive(Clone, db::FromRow)]
 pub struct IngestionSource {
@@ -73,19 +73,18 @@ impl RequestGuard for ApiTokens {
         else {
             return Ok(None);
         };
-        let credential = if let Some(handle) = token.strip_prefix("tty.") {
-            let Some(id) = super::terminal_access::resolve(handle).await? else {
-                return Ok(None);
-            };
-            ApiToken::id.eq(id) & ApiToken::terminal_email.is_not_null()
-        } else {
-            let digest = hex::encode(Sha256::digest(token));
-            ApiToken::token_sha256.eq(digest) & ApiToken::terminal_email.is_null()
-        };
-        let now = laravel::now();
-        ApiToken::query()
-            .filter(credential & ApiToken::revoked_at.is_null() & ApiToken::expires_at.gt(now))
+        if let Some(handle) = token.strip_prefix("tty.") {
+            return Ok(super::terminal_access::active(handle)
+                .await?
+                .then_some(ApiToken::Terminal));
+        }
+        let digest = hex::encode(Sha256::digest(token));
+        let key = ApiKey::query()
+            .filter(
+                ApiKey::token_sha256.eq(digest) & ApiKey::revoked_at.is_null() & ApiKey::expires_at.gt(laravel::now()),
+            )
             .first()
-            .await
+            .await?;
+        Ok(key.map(ApiToken::Key))
     }
 }

@@ -21,11 +21,11 @@ pub struct ProductionPolicy;
 
 #[policy]
 impl ProductionPolicy {
-    pub fn read(token: &ApiToken) -> bool {
-        token.revoked_at.is_none() && token.expires_at > laravel::now().timestamp()
+    pub fn read(_: &ApiToken) -> bool {
+        true
     }
 
     pub fn write(token: &ApiToken) -> bool {
-        token.can_write_production && token.revoked_at.is_none() && token.expires_at > laravel::now().timestamp()
+        token.allows(|key| key.can_write_production)
     }
 }

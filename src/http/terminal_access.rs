@@ -7,7 +7,6 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::config::services::TerminalAccess;
-use crate::models::ApiToken;
 
 #[derive(Deserialize)]
 struct Identity {
@@ -15,7 +14,7 @@ struct Identity {
     exp: i64,
 }
 
-pub async fn authorize(request: &Request) -> laravel::Result<(i64, i64)> {
+pub async fn authorize(request: &Request) -> laravel::Result<i64> {
     let config = laravel::config();
     let settings = config.section::<TerminalAccess>();
     let now = laravel::now().timestamp().as_second();
@@ -34,27 +33,21 @@ pub async fn authorize(request: &Request) -> laravel::Result<(i64, i64)> {
             if !bool::from(key.as_bytes().ct_eq(provided.as_bytes())) {
                 return Err(laravel::abort(401));
             }
+            let login = request.header("tailscale-user-login").or_abort(401)?;
+            if settings.dev_login.as_deref() != Some(login) {
+                return Err(laravel::abort(403));
+            }
             Identity {
-                email: request.header("tailscale-user-login").or_abort(401)?.to_owned(),
+                email: login.to_owned(),
                 exp: now + 3600,
             }
         }
         _ => return Err(laravel::abort(401)),
     };
-    let token = ApiToken::query()
-        .filter(
-            ApiToken::terminal_email.eq(identity.email.to_ascii_lowercase())
-                & ApiToken::revoked_at.is_null()
-                & ApiToken::expires_at.gt(laravel::now()),
-        )
-        .first()
-        .await?
-        .or_abort(403)?;
-    let expires = identity.exp.min(token.expires_at.as_second()).min(now + 3600);
-    if expires <= now {
+    if identity.email.trim().is_empty() || identity.exp <= now {
         return Err(laravel::abort(401));
     }
-    Ok((token.id, expires))
+    Ok(identity.exp.min(now + 3600))
 }
 
 async fn cloudflare(assertion: &str, team: &str, audience: &str) -> laravel::Result<Identity> {
@@ -85,22 +78,20 @@ async fn cloudflare(assertion: &str, team: &str, audience: &str) -> laravel::Res
     Ok(verified.claims)
 }
 
-pub async fn issue(token_id: i64, expires: i64) -> laravel::Result<String> {
+pub async fn issue(expires: i64) -> laravel::Result<String> {
     // ttyd 1.7.7 limits TTYD_USER to 29 bytes. Only the opaque handle crosses the PTY boundary.
     let handle = str::random(28);
     let ttl = expires - laravel::now().timestamp().as_second();
     if ttl <= 0 {
         return Err(laravel::abort(401));
     }
-    cache::put(&session_key(&handle), (token_id, expires), ttl.seconds()).await?;
+    cache::put(&session_key(&handle), expires, ttl.seconds()).await?;
     Ok(handle)
 }
 
-pub async fn resolve(handle: &str) -> laravel::Result<Option<i64>> {
-    let entry: Option<(i64, i64)> = cache::get(&session_key(handle)).await?;
-    Ok(entry
-        .filter(|(_, expires)| *expires > laravel::now().timestamp().as_second())
-        .map(|(id, _)| id))
+pub async fn active(handle: &str) -> laravel::Result<bool> {
+    let expires: Option<i64> = cache::get(&session_key(handle)).await?;
+    Ok(expires.is_some_and(|expiry| expiry > laravel::now().timestamp().as_second()))
 }
 
 pub async fn close(handle: &str) -> laravel::Result<()> {
@@ -109,5 +100,5 @@ pub async fn close(handle: &str) -> laravel::Result<()> {
 }
 
 fn session_key(handle: &str) -> String {
-    format!("terminal:{}", hex::encode(Sha256::digest(handle)))
+    format!("terminal:admin:{}", hex::encode(Sha256::digest(handle)))
 }

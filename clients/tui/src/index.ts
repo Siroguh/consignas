@@ -419,7 +419,7 @@ export class App {
     }
     private recover() {
         const command = this.pending;
-        if (!command) throw Error('No hay operaciones pendientes para este operador.');
+        if (!command) throw Error('No hay operaciones pendientes.');
         this.dialog = { kind: 'pending', command };
     }
     private async send(request: () => Promise<Receipt>) {
@@ -790,7 +790,12 @@ export class App {
         const row = this.selected;
         if (enter && row?.target) return this.open(row.target);
         const command = this.actions().find((c) => c.key === k);
-        if (command) await command.run();
+        if (command) return command.run();
+        const page = this.here.page;
+        if (k === 'c' && (page.kind === 'room' || (page.kind === 'setpoints' && !page.before))) {
+            if (!this.writable) throw Error('Esta sesión no tiene permiso de escritura en producción.');
+            throw Error('La consigna manual requiere un lote de referencia y un plan activo.');
+        }
     }
 
     private draw() {

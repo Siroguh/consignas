@@ -24,7 +24,7 @@ server {
     location @no_access {
         default_type text/plain;
         charset utf-8;
-        return 403 'Consignas · Tu cuenta no tiene acceso vigente a la terminal. Solicita acceso al administrador.';
+        return 403 'Consignas · Esta identidad no tiene acceso a la terminal.';
     }
 
     location = /viewport.js {

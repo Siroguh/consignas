@@ -10,6 +10,8 @@ pub struct TerminalAccess {
     pub audience: Option<String>,
     #[env("TERMINAL_DEV_KEY")]
     pub dev_key: Option<String>,
+    #[env("TERMINAL_DEV_LOGIN")]
+    pub dev_login: Option<String>,
 }
 
 #[derive(Clone, Section)]

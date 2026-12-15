@@ -8,6 +8,8 @@ if jq -e '(.TCP["8443"] != null) or any(.Foreground[]?; .TCP["8443"] != null)' <
     exit 1
 fi
 
+TERMINAL_DEV_LOGIN=$(tailscale status --json | jq -er '.User[.Self.UserID | tostring].LoginName | select(length > 0)')
+export TERMINAL_DEV_LOGIN
 cargo build --locked
 TERMINAL_DEV_KEY=$(openssl rand -hex 32)
 export TERMINAL_DEV_KEY

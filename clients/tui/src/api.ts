@@ -9,10 +9,10 @@ import type { Page } from './views';
 export type Query = Record<string, string | number | boolean | undefined>;
 export type Scope = 'production' | 'plans' | 'catalogue';
 type Operator = {
-    actor_id: number;
+    workspace: string;
     can_write_production: boolean;
-    can_write_plans?: boolean;
-    can_write_catalogue?: boolean;
+    can_write_plans: boolean;
+    can_write_catalogue: boolean;
 };
 export type Lot = { id: number; code: string; created_on: string; initial_quantity: string };
 export type Chamber = {
@@ -87,15 +87,13 @@ export class Api {
         this.url = base.href.replace(/\/+$/, '');
         const dir = join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'consignas');
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        this.db = new Database(join(dir, 'operaciones.sqlite'));
+        this.db = new Database(join(dir, 'terminal.sqlite'));
         this.db.run(`CREATE TABLE IF NOT EXISTS pending (
-            server TEXT, actor INTEGER, path TEXT, body TEXT, summary TEXT, method TEXT NOT NULL DEFAULT 'POST', PRIMARY KEY(server,actor))`);
-        if (!this.db.query("SELECT 1 FROM pragma_table_info('pending') WHERE name='method'").get())
-            this.db.run("ALTER TABLE pending ADD COLUMN method TEXT NOT NULL DEFAULT 'POST'");
+            server TEXT, workspace TEXT NOT NULL, path TEXT, body TEXT, summary TEXT, method TEXT NOT NULL, PRIMARY KEY(server,workspace))`);
         this.db.run(`CREATE TABLE IF NOT EXISTS favorite_sensors (
-            server TEXT, actor INTEGER, sensor INTEGER, PRIMARY KEY(server,actor,sensor))`);
+            server TEXT, workspace TEXT NOT NULL, sensor INTEGER, PRIMARY KEY(server,workspace,sensor))`);
         this.db.run(`CREATE TABLE IF NOT EXISTS plan_drafts (
-            server TEXT, actor INTEGER, target TEXT, content TEXT, PRIMARY KEY(server,actor,target))`);
+            server TEXT, workspace TEXT NOT NULL, target TEXT, content TEXT, PRIMARY KEY(server,workspace,target))`);
     }
 
     close() {
@@ -131,7 +129,7 @@ export class Api {
         });
         if (!response.ok) {
             const reasons: Record<number, string> = {
-                401: 'Clave de operador no válida o caducada.',
+                401: 'El acceso ha caducado o no es válido.',
                 403: 'Sin permiso para esta acción.',
                 404: 'Recurso no disponible. Actualiza la vista.',
                 409: 'Los datos han cambiado. Actualiza y vuelve a elegir.',
@@ -163,13 +161,7 @@ export class Api {
     }
 
     can(scope: Scope) {
-        if (!this.operator) return false;
-        const allowed = this.operator[`can_write_${scope}`];
-        if (allowed !== undefined) return allowed === true;
-        // Earlier servers only report production; additional scopes are display hints, never authorization.
-        return (
-            scope !== 'production' && (process.env.CONSIGNAS_SCOPES ?? '').split(',').some((s) => s.trim() === scope)
-        );
+        return this.operator?.[`can_write_${scope}`] === true;
     }
 
     async pages<T>(path: string, query: Query = {}) {
@@ -215,32 +207,34 @@ export class Api {
     pending() {
         if (!this.operator) return null;
         return this.db
-            .query<Command, [string, number]>('SELECT path,body,summary,method FROM pending WHERE server=? AND actor=?')
-            .get(this.url, this.operator.actor_id);
+            .query<Command, [string, string]>(
+                'SELECT path,body,summary,method FROM pending WHERE server=? AND workspace=?',
+            )
+            .get(this.url, this.operator.workspace);
     }
 
     planDraft(target: string): Draft | undefined {
         const row = this.db
-            .query<{ content: string }, [string, number, string]>(
-                'SELECT content FROM plan_drafts WHERE server=? AND actor=? AND target=?',
+            .query<{ content: string }, [string, string, string]>(
+                'SELECT content FROM plan_drafts WHERE server=? AND workspace=? AND target=?',
             )
-            .get(this.url, this.operator!.actor_id, target);
+            .get(this.url, this.operator!.workspace, target);
         return row ? JSON.parse(row.content) : undefined;
     }
 
     savePlanDraft(target: string, draft?: Draft) {
-        const args = [this.url, this.operator!.actor_id, target];
+        const args = [this.url, this.operator!.workspace, target];
         if (draft) this.db.run('INSERT OR REPLACE INTO plan_drafts VALUES (?,?,?,?)', [...args, JSON.stringify(draft)]);
-        else this.db.run('DELETE FROM plan_drafts WHERE server=? AND actor=? AND target=?', args);
+        else this.db.run('DELETE FROM plan_drafts WHERE server=? AND workspace=? AND target=?', args);
     }
 
     favorites() {
         if (!this.operator) return new Set<number>();
         const rows = this.db
-            .query<{ sensor: number }, [string, number]>(
-                'SELECT sensor FROM favorite_sensors WHERE server=? AND actor=? ORDER BY rowid',
+            .query<{ sensor: number }, [string, string]>(
+                'SELECT sensor FROM favorite_sensors WHERE server=? AND workspace=? ORDER BY rowid',
             )
-            .all(this.url, this.operator.actor_id);
+            .all(this.url, this.operator.workspace);
         return new Set(rows.map((r) => r.sensor));
     }
 
@@ -248,9 +242,9 @@ export class Api {
         const remove = this.favorites().has(sensor);
         this.db.run(
             remove
-                ? 'DELETE FROM favorite_sensors WHERE server=? AND actor=? AND sensor=?'
+                ? 'DELETE FROM favorite_sensors WHERE server=? AND workspace=? AND sensor=?'
                 : 'INSERT OR IGNORE INTO favorite_sensors VALUES (?,?,?)',
-            [this.url, this.operator!.actor_id, sensor],
+            [this.url, this.operator!.workspace, sensor],
         );
     }
 
@@ -274,17 +268,21 @@ export class Api {
     async submit(command: Command) {
         const { path, body, summary, method } = command;
         const saved = this.db.run(
-            'INSERT OR IGNORE INTO pending (server,actor,path,body,summary,method) VALUES (?,?,?,?,?,?)',
-            [this.url, this.operator!.actor_id, path, body, summary, method],
+            'INSERT OR IGNORE INTO pending (server,workspace,path,body,summary,method) VALUES (?,?,?,?,?,?)',
+            [this.url, this.operator!.workspace, path, body, summary, method],
         );
         if (!saved.changes) throw Error('Ya hay una operación pendiente. Pulsa u para revisarla.');
         return this.retry(command);
     }
 
     async retry(command: Command): Promise<Receipt> {
-        const actor = this.operator!.actor_id;
+        const workspace = this.operator!.workspace;
         const clear = () =>
-            this.db.run('DELETE FROM pending WHERE server=? AND actor=? AND body=?', [this.url, actor, command.body]);
+            this.db.run('DELETE FROM pending WHERE server=? AND workspace=? AND body=?', [
+                this.url,
+                workspace,
+                command.body,
+            ]);
         try {
             const result = await this.request<{
                 operation_id?: number;

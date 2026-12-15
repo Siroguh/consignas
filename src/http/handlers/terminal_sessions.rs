@@ -4,12 +4,12 @@ use laravel::prelude::*;
 use crate::http::terminal_access;
 
 pub async fn store(request: Request) -> laravel::Result<Response> {
-    let (id, expires) = terminal_access::authorize(&request).await?;
+    let expires = terminal_access::authorize(&request).await?;
     let response = NoContent.with_header("cache-control", "no-store");
     if request.header("x-terminal-upgrade") != Some("websocket") {
         return Ok(response.with_header("x-terminal-session", "page"));
     }
-    let handle = terminal_access::issue(id, expires).await?;
+    let handle = terminal_access::issue(expires).await?;
     Ok(response.with_header("x-terminal-session", handle))
 }
 

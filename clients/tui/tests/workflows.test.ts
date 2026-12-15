@@ -90,6 +90,63 @@ test('a reader with a pending command can use keyboard, mouse and the command pa
     }
 });
 
+test('2, Enter, c explains read-only access and opens the applied limits after a permissions refresh', async () => {
+    const state = {
+        mode: 'manual',
+        reference_lot_id: 5,
+        active_manual_id: 11,
+        nominal: { temperature_min: '8', temperature_max: '12', humidity_min: '60', humidity_max: '75' },
+        applied: { temperature_min: '9', temperature_max: '11', humidity_min: '65', humidity_max: '70' },
+    };
+    const { api, writes } = client((path) => {
+        if (path === '/occupancy')
+            return {
+                as_of: '2026-01-01T10:00:00Z',
+                quantity: '10',
+                chambers: [
+                    {
+                        id: 1,
+                        name: 'Cámara 1',
+                        quantity: '10',
+                        sensors: [],
+                        state,
+                        lots: [{ id: 5, code: 'L-5', age_days: 1, quantity: '10' }],
+                    },
+                ],
+            };
+        if (path === '/chambers/1/deviation-runs') return { processing: null };
+        if (path === '/chambers/1/setpoint') return { revision: 3, state };
+        throw Error(path);
+    });
+    Object.assign(api, {
+        connect: async () => {},
+        can: Api.prototype.can,
+        favorites: () => new Set(),
+        close: () => {},
+        pending: () => null,
+    });
+    const ui = await createTestRenderer({ width: 120, height: 32 });
+    try {
+        const terminal = new Terminal(ui.renderer);
+        new App(api, terminal);
+        ui.mockInput.pressKey('2');
+        await ui.waitForFrame((f) => f.includes('Cámara 1'));
+        ui.mockInput.pressEnter();
+        await ui.waitForFrame((f) => f.includes('CONTROL CLIMÁTICO'));
+        ui.mockInput.pressKey('c');
+        await ui.waitForFrame((f) => f.includes('permiso de escritura en producción'));
+        api.operator!.can_write_production = true;
+        ui.mockInput.pressKey('r');
+        await ui.waitForFrame((f) => f.includes('Consigna manual'));
+        ui.mockInput.pressKey('c');
+        await ui.waitForFrame((f) => f.includes('Temperatura mínima'));
+        expect(terminal.input.value).toBe('9');
+        expect(writes).toHaveLength(0);
+    } finally {
+        await ui.dispose();
+    }
+});
+
 test('paginating operations does not restart exhausted setpoints', async () => {
     const queries: Query[] = [];
     const { api } = client((_, q) => {
@@ -283,7 +340,12 @@ test('a pending correction survives restart and needs explicit review before a s
     const request = spyOn(globalThis, 'fetch');
     const connect = () => {
         const api = new Api('http://localhost/api', 'test');
-        api.operator = { actor_id: 5, can_write_production: true };
+        api.operator = {
+            workspace: 'terminal',
+            can_write_production: true,
+            can_write_catalogue: true,
+            can_write_plans: true,
+        };
         return api;
     };
     let api = connect();

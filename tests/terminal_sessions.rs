@@ -1,4 +1,6 @@
-use app::actions::api_tokens;
+#[path = "support/stock.rs"]
+mod stock;
+use app::actions::{api_tokens, production_commands};
 use aws_lc_rs::{
     rand::SystemRandom,
     rsa::{KeyPair, KeySize, PublicKeyComponents},
@@ -30,11 +32,6 @@ async fn terminal_sessions_end_after_one_hour_even_if_access_is_still_valid(app:
     );
     let mut identity = claims();
     identity["exp"] = json!(laravel::now().timestamp().as_second() + 7200);
-    let actor = db::query!("INSERT INTO actors(kind,label) VALUES('person','Terminal operator') RETURNING id")
-        .insert_returning_id()
-        .await?
-        .unwrap();
-    api_tokens::grant_terminal(actor, EMAIL, false, false, false, 1).await?;
     let response = app
         .post(SESSIONS)
         .header(ASSERTION, sign(&key, &identity))
@@ -46,7 +43,7 @@ async fn terminal_sessions_end_after_one_hour_even_if_access_is_still_valid(app:
         .token(&session)
         .await
         .assert_ok()
-        .assert_json_path("actor_id", actor);
+        .assert_json_path("workspace", "terminal");
     app.travel(1.hours());
     app.get("/api/operator").token(&session).await.assert_unauthorized();
     Ok(())
@@ -83,23 +80,15 @@ fn sign(key: &KeyPair, claims: &Value) -> String {
 }
 
 #[laravel::test(app = cloudflare)]
-async fn terminal_sessions_follow_the_granted_operator_and_expire_with_access(app: Application) -> laravel::Result<()> {
+async fn terminal_login_has_full_access_without_a_local_account_and_expires_with_access(
+    app: Application,
+) -> laravel::Result<()> {
     let key = KeyPair::generate(KeySize::Rsa2048).unwrap();
     let http = client::fake().with(
         "consignas-test.cloudflareaccess.com/cdn-cgi/access/certs",
         certificates(&key),
     );
     let assertion = sign(&key, &claims());
-    app.post(SESSIONS)
-        .header(ASSERTION, &assertion)
-        .await
-        .assert_forbidden();
-
-    let actor = db::query!("INSERT INTO actors(kind,label) VALUES('person','Terminal operator') RETURNING id")
-        .insert_returning_id()
-        .await?
-        .unwrap();
-    let grant = api_tokens::grant_terminal(actor, "Operator@example.org", false, true, false, 1).await?;
     app.post(SESSIONS)
         .header(ASSERTION, &assertion)
         .await
@@ -130,24 +119,60 @@ async fn terminal_sessions_follow_the_granted_operator_and_expire_with_access(ap
         .await
         .assert_ok()
         .assert_exact_json(json!({
-            "actor_id": actor, "can_write_production": false, "can_write_catalogue": false, "can_write_plans": true
+            "workspace": "terminal", "can_write_production": true, "can_write_catalogue": true, "can_write_plans": true
         }));
-    api_tokens::revoke(grant).await?;
-    app.get("/api/operator").token(&first).await.assert_unauthorized();
-    app.post(SESSIONS)
-        .header(ASSERTION, &assertion)
+    let response = app
+        .post("/api/chambers")
+        .token(&first)
+        .json(
+            json!({"command_id": laravel::str::uuid(), "code": "terminal-test", "kind": "chamber",
+            "name": "Terminal test", "reason": "New location"}),
+        )
+        .await;
+    response.assert_ok();
+    let chamber = response.json()["id"].as_i64().unwrap();
+    app.post(format!("/api/chambers/{chamber}/plan"))
+        .token(&first)
+        .json(json!({
+            "command_id": laravel::str::uuid(), "title": "Curing", "reason": "Initial plan",
+            "steps": [{"name": "Final", "duration_days": null, "temperature_min": "8", "temperature_max": "12",
+                "humidity_min": "60", "humidity_max": "75"}]
+        }))
         .await
-        .assert_forbidden();
-    api_tokens::grant_terminal(actor, EMAIL, false, false, false, 1).await?;
-    app.get("/api/operator").token(&first).await.assert_unauthorized();
-    let renewed = open().await;
-    app.get("/api/operator")
-        .token(&renewed)
+        .assert_ok();
+    let today = production_commands::today()?;
+    let receipt = stock::place(-1, chamber, "TUI", "10", today, today).await?;
+    app.post(format!("/api/chambers/{chamber}/manual-setpoints"))
+        .token(&first)
+        .json(json!({
+            "command_id": laravel::str::uuid(), "expected_revision": receipt["setpoint"]["revision"],
+            "reason": "Adjust temperature", "limits": {"temperature_min": "9", "temperature_max": "11",
+                "humidity_min": "60", "humidity_max": "75"}
+        }))
         .await
         .assert_ok()
-        .assert_json_path("can_write_plans", false);
+        .assert_json_path("state.mode", "manual");
     app.travel(5.minutes());
-    app.get("/api/operator").token(&renewed).await.assert_unauthorized();
+    app.get("/api/operator").token(&first).await.assert_unauthorized();
+    Ok(())
+}
+
+#[laravel::test]
+async fn api_keys_keep_their_own_scopes_and_revocation(app: Application) -> laravel::Result<()> {
+    let actor = db::query!("INSERT INTO actors(kind,label) VALUES('person','API client') RETURNING id")
+        .insert_returning_id()
+        .await?
+        .unwrap();
+    let (id, key) = api_tokens::issue(actor, "Plans", false, true, false, 1).await?;
+    app.get("/api/operator")
+        .token(&key)
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({
+            "workspace": format!("key:{id}"), "can_write_production": false, "can_write_catalogue": false, "can_write_plans": true
+        }));
+    api_tokens::revoke(id).await?;
+    app.get("/api/operator").token(&key).await.assert_unauthorized();
     Ok(())
 }
 
@@ -170,6 +195,7 @@ async fn terminal_requires_a_valid_assertion_for_this_application(app: Applicati
         ("aud", json!(["other"])),
         ("exp", json!(1)),
         ("email", Value::Null),
+        ("email", json!("")),
     ] {
         let mut invalid = claims();
         invalid[field] = value;
