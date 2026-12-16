@@ -1,12 +1,12 @@
 import type { Api, Limits, Lot, Portion, State } from './api';
 import { choice, query, select, text, type Edit, type Search } from './operations';
 import { assign, catalogue, createResource, mapping, rename, type MappingPage } from './catalogue';
-import { editor, plans, planKeys, versions, type Draft, type PlanPage, type Version } from './plans';
+import { chamberRules, editor, plans, planKeys, versions, type Draft, type PlanPage, type Version } from './plans';
 import { editAction, editGaps, editLot, editMovement, incidentKeys, manualKeys } from './production';
 import type { Gap } from './commands';
 import type { Movement } from './corrections';
 import { registration, registrations, type BatchPage } from './registrations';
-import { chamberHistory, details, documentPage, history, inspect, lotHistory, runPage, runs } from './history';
+import { chamberHistory, details, documentPage, explore, history, inspect, lotHistory, runPage, runs } from './history';
 import { analysisKeys, sources, sensorHistory } from './diagnostics';
 
 export const madrid = 'Europe/Madrid';
@@ -90,7 +90,9 @@ type Incident = {
     occurred_on: string;
 };
 type Episode = {
-    run_id: number;
+    id?: number;
+    run_id?: number;
+    condition?: string;
     scope_key: string;
     starts_at: string;
     ends_at: string;
@@ -98,7 +100,8 @@ type Episode = {
     details: {
         metric: string;
         measured_microseconds: number;
-        assumed_microseconds: number;
+        assumed_microseconds?: number;
+        unknown_microseconds?: number;
         first_interval: number;
         last_interval: number;
     };
@@ -445,7 +448,7 @@ async function incidentGroups(api: Api, scope?: Scope) {
 }
 export async function dashboardIncidents(api: Api): Promise<Row[]> {
     const summaries = await incidentGroups(api);
-    const rows = [section('Incidencias'), ...summaries.map((s) => s.row)];
+    const rows = [section('Incidencias'), line('alerts', 'Avisos y errores', alerts()), ...summaries.map((s) => s.row)];
     const active = summaries.find((s) => s.filter === 'Activos')!.data;
     if (active.length)
         rows.push(
@@ -836,22 +839,66 @@ async function route(api: Api, id: number): Promise<Sheet> {
     };
 }
 
+function alerts(scope?: Scope, active = true, before?: number): Page {
+    return explore(async (api) => {
+        type Alert = {
+            id: number;
+            title: string;
+            severity: string;
+            chamber_id: number;
+            threshold_at: string;
+            incident_id: number | null;
+        };
+        const page = await api.get<{ data: Alert[]; next_before: number | null }>('/alerts', {
+            chamber_id: scope?.chamber,
+            lot_id: scope?.lot,
+            active,
+            before,
+        });
+        const rows: Row[] = page.data.map((a) => ({
+            ...line(
+                `alert:${a.id}`,
+                `${api.chamber(a.chamber_id)} · ${a.title} · ${stamp(a.threshold_at)}`,
+                documentPage(`Alerta #${a.id}`, `/alerts/${a.id}`),
+            ),
+            warn: a.severity === 'error',
+            indicator: { value: a.severity === 'error' ? 'Error' : 'Aviso' },
+            keys: [
+                key('m', 'Mediciones actuales', history('Mediciones actuales', `/alerts/${a.id}/measurements`)),
+                ...(a.incident_id ? [key('i', 'Incidencia', { kind: 'incident', id: a.incident_id })] : []),
+            ],
+        }));
+        if (page.next_before) rows.push(line('more', 'Más alertas →', alerts(scope, active, page.next_before)));
+        return {
+            title: active ? 'Alertas activas' : 'Alertas finalizadas',
+            rows,
+            empty: 'Sin alertas',
+            keys: [key('f', active ? 'Ver finalizadas' : 'Ver activas', alerts(scope, !active))],
+        };
+    });
+}
+
 async function processing(api: Api, id: number) {
     const { processing: p } = await api.get<{
         processing: {
             last_error: string | null;
-            last_evaluated_at: string | null;
+            evaluated_through: string | null;
             pending_input_changes: boolean;
         } | null;
-    }>(`/chambers/${id}/deviation-runs`, { limit: 1 });
+    }>(`/chambers/${id}/conditions`);
     const status = p?.last_error
         ? 'Error de evaluación'
-        : !p?.last_evaluated_at || p.pending_input_changes
+        : !p?.evaluated_through || p.pending_input_changes
           ? 'Evaluación pendiente'
           : 'Evaluación';
     return {
-        ...line('evaluation', status, runs(id), p ? details(api, p) : undefined),
-        indicator: { value: p?.last_evaluated_at ? stamp(p.last_evaluated_at) : 'Sin fecha' },
+        ...line(
+            'evaluation',
+            status,
+            documentPage('Condiciones', `/chambers/${id}/conditions`),
+            p ? details(api, p) : undefined,
+        ),
+        indicator: { value: p?.evaluated_through ? stamp(p.evaluated_through) : 'Sin fecha' },
         warn: status !== 'Evaluación',
     };
 }
@@ -870,6 +917,9 @@ async function room(api: Api, id: number): Promise<Sheet> {
             ...(s?.next_stage_on ? [field('Próxima etapa', day(s.next_stage_on))] : []),
         ]),
         evaluation,
+        line('alerts', 'Avisos y errores', alerts({ chamber: id, label: c.name })),
+        line('rules', 'Reglas de cámara', chamberRules(id)),
+        line('archive', 'Archivo de evaluaciones v1', runs(id)),
         line('cases', 'Incidencias', cases({ chamber: id, label: c.name })),
         section(`Lotes · ${c.lots.length}`),
         ...(!c.lots.length ? [line('no-lots', 'Sin piezas en curso')] : []),
@@ -1283,6 +1333,7 @@ async function incidents(api: Api, page: Extract<Page, { kind: 'incidents' }>): 
         empty: 'Sin incidencias en este filtro',
         keys: [
             key('g', 'Combinar filtros', combined(page)),
+            key('v', 'Avisos y errores', alerts(scope)),
             key('f', `Filtro: ${next}`, { kind: 'incidents', scope, filter: next }),
             ...names.map((name, n) =>
                 key(String.fromCharCode(65 + n), name, { kind: 'incidents', scope, filter: name }),
@@ -1341,27 +1392,34 @@ async function incident(api: Api, id: number): Promise<Sheet> {
     }
     if (i.deviation) {
         const d = i.deviation;
-        const total = Math.max(1, d.details.measured_microseconds + d.details.assumed_microseconds);
+        const unknown = d.details.unknown_microseconds ?? d.details.assumed_microseconds ?? 0;
+        const total = Math.max(1, d.details.measured_microseconds + unknown);
         const mins = (n: number) => `${(n / 60000000).toLocaleString('es-ES', { maximumFractionDigits: 2 })} min`;
         rows.push(
-            section('Desviación'),
-            line('evidence', `Evidencia histórica #${d.run_id} · ${metric(d.details.metric)}`, {
-                kind: 'evidence',
-                episode: d,
-            }),
+            section('Alerta'),
+            line(
+                'evidence',
+                `${d.run_id ? 'Evaluación v1' : 'Evidencia'} #${d.run_id ?? d.id} · ${metric(d.details.metric)}`,
+                d.id
+                    ? inspect('Evidencia de la alerta', d)
+                    : {
+                          kind: 'evidence',
+                          episode: d,
+                      },
+            ),
             ...fields([
                 field('Intervalo', `${stamp(d.starts_at)} – ${stamp(d.ends_at)}`),
                 field('Umbral', stamp(d.threshold_at)),
                 measure(
-                    'Medido',
+                    d.condition === 'missing' ? 'Sin cobertura' : d.condition === 'invalid' ? 'Con errores' : 'Medido',
                     mins(d.details.measured_microseconds),
                     d.details.measured_microseconds / total,
                     'danger',
                 ),
                 measure(
-                    'Sin datos · supuesto',
-                    mins(d.details.assumed_microseconds),
-                    d.details.assumed_microseconds / total,
+                    d.details.assumed_microseconds === undefined ? 'Desconocido' : 'Supuesto v1',
+                    mins(unknown),
+                    unknown / total,
                     'temperature',
                 ),
             ]),
@@ -1408,7 +1466,10 @@ async function incident(api: Api, id: number): Promise<Sheet> {
             ...(i.deviation
                 ? [
                       section('Cálculo histórico'),
-                      field('Evaluación', `#${i.deviation.run_id}`),
+                      field(
+                          i.deviation.run_id ? 'Evaluación v1' : 'Alerta',
+                          `#${i.deviation.run_id ?? i.deviation.id}`,
+                      ),
                       field('Magnitud', metric(i.deviation.details.metric)),
                       field('Umbral', stamp(i.deviation.threshold_at)),
                   ]
@@ -1431,7 +1492,16 @@ async function incident(api: Api, id: number): Promise<Sheet> {
                 history('Actuaciones', `/incidents/${id}/actions`, { view: 'history' }),
             ),
             key('y', 'Ficha y vínculos de recálculo', inspect(`Incidencia #${id}`, i)),
-            ...(i.deviation ? [key('d', 'Evaluación completa', runPage(i.deviation.run_id))] : []),
+            ...(i.deviation?.run_id ? [key('d', 'Evaluación completa', runPage(i.deviation.run_id))] : []),
+            ...(i.deviation?.id
+                ? [
+                      key(
+                          'd',
+                          'Mediciones actuales',
+                          history('Mediciones actuales', `/alerts/${i.deviation.id}/measurements`),
+                      ),
+                  ]
+                : []),
         ],
     };
 }

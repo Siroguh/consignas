@@ -105,7 +105,54 @@ class WindowStore:
                 CREATE TABLE IF NOT EXISTS summary_history (
                     entity TEXT PRIMARY KEY, checkpoint TEXT NOT NULL, windows TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS recovery_requests (
+                    entity TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+                    PRIMARY KEY(entity,start,end)
+                );
+                CREATE TABLE IF NOT EXISTS quality_checks (
+                    start INTEGER PRIMARY KEY, retry_at INTEGER NOT NULL
+                );
             """)
+
+    def request_period(self, entity, start, end):
+        with self.spool.connect() as db:
+            db.executemany(
+                "INSERT OR IGNORE INTO recovery_requests VALUES (?,?,?)",
+                [(entity, t, min(t + 21600, end)) for t in range(start, end, 21600)],
+            )
+
+    def review_periods(self, end, floor):
+        with self.spool.connect() as db:
+            row = db.execute("SELECT value FROM metadata WHERE key='quality_end'").fetchone()
+            previous = int(row[0]) if row else floor
+            start = max(previous, floor)
+            if previous // 86400 != end // 86400:
+                start = min(start, end - 48 * 3600)
+            due = {
+                row[0]
+                for row in db.execute("SELECT start FROM quality_checks WHERE retry_at<=?", (end,))
+            }
+            periods = due.copy()
+            if start < end:
+                periods.update(range(start // 21600 * 21600, end, 21600))
+            return [
+                (t if t in due else max(start, t), min(t + 21600, end))
+                for t in sorted(periods)
+                if t < end
+            ]
+
+    def reviewed(self, start, now, requests):
+        with self.spool.connect() as db:
+            block = start // 21600 * 21600
+            if block == start:
+                db.execute("DELETE FROM quality_checks WHERE start=?", (block,))
+            if requests:
+                db.execute("INSERT OR IGNORE INTO quality_checks VALUES (?,?)", (block, now + 3600))
+                db.executemany("INSERT OR IGNORE INTO recovery_requests VALUES (?,?,?)", requests)
+
+    def finish_review(self, end):
+        with self.spool.connect() as db:
+            db.execute("INSERT OR REPLACE INTO metadata VALUES ('quality_end',?)", (str(end),))
 
     def append(self, rows):
         with self.spool.connect() as db:
@@ -212,7 +259,13 @@ class WindowStore:
                 return previous, dict(previous)
             if failure and failure["start"] is not None:
                 return previous, {"from": failure["start"], "to": failure["end"], "cursor": None}
-            return previous, {}
+            request = db.execute(
+                "SELECT start,end FROM recovery_requests WHERE entity=? ORDER BY start LIMIT 1",
+                (entity,),
+            ).fetchone()
+            if request:
+                return previous, {"from": request[0], "to": request[1], "cursor": None}
+            return None
 
     def checkpoint(self, entity):
         with self.spool.connect() as db:
@@ -239,6 +292,10 @@ class WindowStore:
                 add(windows, item, self.units[entity])
             if checkpoint["completed"]:
                 self._enqueue(db, "history", list(windows.values()), now)
+                db.execute(
+                    "DELETE FROM recovery_requests WHERE entity=? AND start=? AND end=?",
+                    (entity, checkpoint["from"], checkpoint["to"]),
+                )
                 checkpoint["empty_windows"] = (
                     checkpoint["to"] - checkpoint["from"]
                 ) // SECONDS - len(windows)

@@ -77,7 +77,7 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Value> {
                 IS DISTINCT FROM (w.sample_count,w.numeric_count,w.value_sum::numeric,w.minimum::numeric,w.maximum::numeric,
                     w.first_observed_at,w.last_observed_at))").scalar::<bool>().await?.unwrap_or(false);
         if conflict { return Err(laravel::abort(409)); }
-        let changed = db::query!("INSERT INTO sensor_reading_windows(sensor_id,starts_at,sample_count,numeric_count,value_sum,
+        db::query!("WITH changed AS (INSERT INTO sensor_reading_windows(sensor_id,starts_at,sample_count,numeric_count,value_sum,
                 minimum,maximum,first_observed_at,last_observed_at,lane,generated_at)
             SELECT s.id,w.starts_at,w.sample_count,w.numeric_count,w.value_sum::numeric,w.minimum::numeric,w.maximum::numeric,
                 w.first_observed_at,w.last_observed_at,{delivery.lane},{delivery.generated_at}
@@ -96,15 +96,23 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Value> {
                     IS DISTINCT FROM (EXCLUDED.sample_count,EXCLUDED.numeric_count,EXCLUDED.value_sum,EXCLUDED.minimum,EXCLUDED.maximum,
                         EXCLUDED.first_observed_at,EXCLUDED.last_observed_at) THEN 1 ELSE 0 END
              WHERE (
-                (sensor_reading_windows.lane='history' AND EXCLUDED.lane='live')
+                (sensor_reading_windows.numeric_count=0 AND EXCLUDED.numeric_count>0)
+                OR (sensor_reading_windows.lane='history' AND EXCLUDED.lane='live' AND EXCLUDED.numeric_count>0)
                 OR (sensor_reading_windows.lane=EXCLUDED.lane
                     AND sensor_reading_windows.generated_at < EXCLUDED.generated_at
+                    AND EXCLUDED.numeric_count >= sensor_reading_windows.numeric_count
                     AND EXCLUDED.sample_count >= sensor_reading_windows.sample_count))
-            ")
-            .insert().await?;
-        if changed.rows_affected() > 0 {
-            db::query!("UPDATE deviation_generation SET generation=generation+1 WHERE id=1").update().await?;
-        }
+            RETURNING sensor_id,starts_at,OLD.revision AS previous,NEW.revision AS current_revision),
+            affected AS (SELECT i.chamber_id,min(c.starts_at) AS since FROM changed c
+            JOIN LATERAL (SELECT id FROM sensor_mapping_revisions WHERE sensor_id=c.sensor_id AND sealed_at IS NOT NULL
+                ORDER BY revision DESC LIMIT 1) r ON true
+            JOIN sensor_mapping_intervals i ON i.revision_id=r.id AND (i.starts_at IS NULL OR i.starts_at<c.starts_at+interval '5 minutes')
+                AND (i.ends_at IS NULL OR i.ends_at>c.starts_at)
+            WHERE c.previous IS DISTINCT FROM c.current_revision GROUP BY i.chamber_id),
+            locked AS MATERIALIZED (SELECT w.*,a.since FROM affected a JOIN deviation_work w USING(chamber_id)
+                ORDER BY w.chamber_id FOR UPDATE OF w)
+            SELECT request_evaluation(chamber_id,since) FROM locked WHERE leased_until IS NOT NULL OR since<evaluated_through")
+            .statement().await?;
         Ok(json!({"protocol_version":POLICY,"source_id":source,"epoch_key":delivery.epoch_key,
             "generated_at":delivery.generated_at,"lane":delivery.lane,"window_count":delivery.windows.len(),"stored":true,
             "payload_sha256":hex::encode(Sha256::digest(payload))}))

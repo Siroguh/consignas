@@ -9,6 +9,7 @@ import { analysisKeys } from '../src/diagnostics';
 import { lotHistory, runs } from '../src/history';
 import { App } from '../src/index';
 import { Form, recovery } from '../src/operations';
+import { chamberRules, editor } from '../src/plans';
 import { editMovement, incidentKeys } from '../src/production';
 import { Terminal } from '../src/terminal';
 import { load, series, type Page, type Shortcut, type Target } from '../src/views';
@@ -43,6 +44,97 @@ async function submit(api: Api, target: Target, ...values: (string | undefined)[
     }
     return form.confirm();
 }
+
+test('new stages use rules and response defaults supplied by the API', async () => {
+    const plan_rules = ['temperature', 'humidity'].map((metric) => ({
+        metric,
+        mode: 'continuous',
+        permitted_below: '0',
+        permitted_above: '0',
+        duration_hours: '0.5',
+        window_hours: null,
+    }));
+    const plan_response = { severity: 'warning', open_incident: false, recovery_minutes: 15, title: 'Revisar' };
+    const { api, writes } = client((path) => {
+        expect(path).toBe('/alert-conditions');
+        return { plan_rules, plan_response, max_duration_minutes: 525600 };
+    }, true);
+    Object.assign(api, { planDraft: () => undefined });
+    const page = await editor(api, { kind: 'draft', chamber: 2 });
+    await submit(api, shortcut(page, 'a'), 'Secado', '1', '', '3', '7', '60', '80');
+    Object.assign(api, { planDraft: () => page.draft });
+    const saved = await editor(api, { kind: 'draft', chamber: 2 });
+    await submit(api, shortcut(saved, 'p'), 'Inicio', 'Alta');
+    expect(writes[0]?.body).toMatchObject({
+        steps: [{ rules: plan_rules.map((r) => ({ ...r, response: plan_response })) }],
+    });
+});
+
+test('a chamber rule edit publishes the complete set with its original revision and independent response', async () => {
+    const path = '/chambers/2/alert-rule-versions';
+    const gap = {
+        key: 'gap',
+        metric: 'temperature',
+        condition: 'missing',
+        duration_minutes: 15,
+        response: { severity: 'warning', open_incident: false, recovery_minutes: 0, title: null },
+    };
+    const { api, writes } = client(
+        (p) =>
+            p === path
+                ? { data: [{ revision: 3, effective_at: '2026-12-01T10:00:00Z', rules: [gap] }] }
+                : {
+                      conditions: [
+                          { key: 'missing', limits: [] },
+                          { key: 'above', limits: ['maximum'] },
+                      ],
+                      max_duration_minutes: 525600,
+                  },
+        true,
+    );
+    const page = await open(api, chamberRules(2));
+    await submit(
+        api,
+        shortcut(page, 'n'),
+        'peak',
+        'temperature',
+        '7',
+        'above',
+        '',
+        '9.5',
+        '10',
+        '30',
+        'error',
+        'yes',
+        '5',
+        'Revisar',
+        'Nueva regla',
+    );
+    expect(writes[0]).toEqual({
+        method: 'POST',
+        path,
+        body: {
+            expected_revision: 3,
+            reason: 'Nueva regla',
+            rules: [
+                gap,
+                {
+                    key: 'peak',
+                    metric: 'temperature',
+                    sensor_id: 7,
+                    condition: 'above',
+                    minimum: null,
+                    maximum: '9.5',
+                    duration_minutes: 10,
+                    window_minutes: 30,
+                    response: { severity: 'error', open_incident: true, recovery_minutes: 5, title: 'Revisar' },
+                },
+            ],
+        },
+    });
+    await submit(api, shortcut(page.rows[0]!, 'x'), 'Desactivar');
+    expect(writes[1]?.body).toEqual({ expected_revision: 3, rules: [], reason: 'Desactivar' });
+});
 
 test('a reader with a pending command can use keyboard, mouse and the command palette to inspect lot history', async () => {
     const { api, writes } = client((path) => {
@@ -114,7 +206,7 @@ test('2, Enter, c explains read-only access and opens the applied limits after a
                     },
                 ],
             };
-        if (path === '/chambers/1/deviation-runs') return { processing: null };
+        if (path === '/chambers/1/conditions') return { processing: null };
         if (path === '/chambers/1/setpoint') return { revision: 3, state };
         throw Error(path);
     });
@@ -698,7 +790,7 @@ test('unaligned periods retain invalid summaries, gaps and native statistics wit
     expect(chart.points).toEqual([data[0], null, data[1]]);
 });
 
-test('custom deviations use read-only queries and separate measured and assumed time', async () => {
+test('custom deviations use read-only queries and separate measured and unknown time', async () => {
     const { api, writes } = client((path, q) => {
         expect(path).toBe('/sensors/7/deviations');
         expect(q).toMatchObject({ minimum: '12.5', maximum: '15', duration_hours: '4' });
@@ -708,7 +800,8 @@ test('custom deviations use read-only queries and separate measured and assumed 
             coverage: { intervals: [] },
             within_range_microseconds: 0,
             measured_outside_microseconds: 3600000000,
-            assumed_outside_microseconds: 7200000000,
+            unknown_microseconds: 7200000000,
+            uncertain: [],
         };
     });
     const target = analysisKeys(sensor, 0, 3600000).find((k) => k.key === 'a')!.target;

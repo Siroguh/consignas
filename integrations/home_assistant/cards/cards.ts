@@ -114,6 +114,27 @@ function commandId() {
 const value = (root: ParentNode, name: string) =>
     root.querySelector<HTMLInputElement>(`[name="${name}"]`)!.value.trim();
 const number = (root: ParentNode, name: string) => Number(value(root, name));
+function responseFields(row: HTMLElement, response: Data, maxMinutes: number) {
+    row.insertAdjacentHTML(
+        'beforeend',
+        `<label>Gravedad<select name="severity"><option value="warning">Aviso</option><option value="error">Error</option></select></label><label>Abrir incidencia<input name="open_incident" type="checkbox"></label><label>Recuperación (min)<input type="number" min="0" required name="recovery_minutes"></label><label>Título de alerta<input name="alert_title" maxlength="255"></label>`,
+    );
+    row.querySelector<HTMLSelectElement>('[name=severity]')!.value = String(response.severity);
+    row.querySelector<HTMLInputElement>('[name=open_incident]')!.checked = Boolean(response.open_incident);
+    const recovery = row.querySelector<HTMLInputElement>('[name=recovery_minutes]')!;
+    recovery.max = String(maxMinutes);
+    recovery.value = String(response.recovery_minutes ?? 0);
+    row.querySelector<HTMLInputElement>('[name=alert_title]')!.value = String(response.title ?? '');
+    row.append(button('Quitar regla', () => row.remove()));
+}
+function readResponse(row: ParentNode) {
+    return {
+        severity: value(row, 'severity'),
+        open_incident: row.querySelector<HTMLInputElement>('[name=open_incident]')!.checked,
+        recovery_minutes: number(row, 'recovery_minutes'),
+        title: value(row, 'alert_title') || null,
+    };
+}
 function option(text: string, value: string) {
     const node = element('option', text);
     node.value = value;
@@ -826,6 +847,10 @@ abstract class Card extends HTMLElement {
             );
         }
         const actions = element('div', undefined, 'actions');
+        actions.append(
+            button('Reglas de cámara', () => this.open(() => this.chamberRules(room))),
+            button('Alertas de cámara', () => this.open(() => this.alerts(true, undefined, room.id))),
+        );
         if (room.kind === 'chamber')
             actions.append(button('Plan de la cámara', () => this.open(() => this.plan(room))));
         if (s.applied)
@@ -868,12 +893,153 @@ abstract class Card extends HTMLElement {
             timeStyle: 'short',
         });
     }
+    async chamberRules(room: Room) {
+        const path = `/chambers/${room.id}/alert-rule-versions`;
+        const [{ data }, catalogue] = await Promise.all([
+            this.client.get<{ data: { revision: number; effective_at: string; rules: Data[] }[] }>(path),
+            this.client.get<{ conditions: { key: string; limits: string[] }[]; max_duration_minutes: number }>(
+                '/alert-conditions',
+            ),
+        ]);
+        const sensors: { id: number; metric: string; name: string }[] = [];
+        const at = new Date().toISOString();
+        let after = 0;
+        do {
+            const page = await this.client.get<{ data: typeof sensors; next_after: number | null }>(
+                `/chambers/${room.id}/sensors`,
+                { at, ...(after ? { after } : {}) },
+            );
+            sensors.push(...page.data);
+            after = page.next_after ?? 0;
+        } while (after);
+        const current = data[0];
+        const form = element('form'),
+            rows = element('div');
+        form.append(
+            element('h3', `${room.name} · Reglas de cámara`),
+            element(
+                'p',
+                current
+                    ? `Versión ${current.revision} desde ${this.time(current.effective_at)}`
+                    : 'Sin versión publicada',
+            ),
+            element(
+                'p',
+                'Se aplican también sin lotes. La publicación sustituye todas las reglas desde el próximo corte de cinco minutos. Para desactivarlas, quítalas y publica.',
+            ),
+        );
+        const labels: Record<string, string> = {
+            above: 'Por encima',
+            below: 'Por debajo',
+            outside: 'Fuera del intervalo',
+            missing: 'Sin datos válidos',
+            invalid: 'Muestras inválidas',
+        };
+        const add = (rule: Data) => {
+            const row = element('fieldset');
+            row.innerHTML = `<label>Clave<input name="key" required maxlength="80" pattern="[A-Za-z0-9_\\-]+"></label>
+                <label>Magnitud<select name="metric"><option value="temperature">Temperatura</option><option value="humidity">Humedad</option></select></label>
+                <label>Sensor<select name="sensor_id"></select></label><label>Condición<select required name="condition"></select></label>
+                <label>Mínimo<input name="minimum" type="number" step="any"></label><label>Máximo<input name="maximum" type="number" step="any"></label>
+                <label>Duración (min)<input name="duration_minutes" type="number" min="1" required></label>
+                <label>Ventana móvil (min, vacía para continua)<input name="window_minutes" type="number" min="1"></label>`;
+            const condition = row.querySelector<HTMLSelectElement>('[name=condition]')!;
+            for (const c of catalogue.conditions) condition.append(option(labels[c.key] ?? c.key, c.key));
+            const sensor = row.querySelector<HTMLSelectElement>('[name=sensor_id]')!;
+            sensor.append(option('Todos los de esta magnitud', ''));
+            for (const s of sensors) sensor.append(option(s.name, String(s.id)));
+            if (rule.sensor_id && !sensors.some((s) => s.id === rule.sensor_id))
+                sensor.append(option(`#${rule.sensor_id} · Sin asignación actual`, String(rule.sensor_id)));
+            for (const field of row.querySelectorAll<HTMLInputElement>('[name]'))
+                field.value = String(rule[field.name] ?? '');
+            for (const field of row.querySelectorAll<HTMLInputElement>('[name$=_minutes]'))
+                field.max = String(catalogue.max_duration_minutes);
+            const update = () => {
+                const limits = catalogue.conditions.find((c) => c.key === condition.value)?.limits ?? [];
+                for (const name of ['minimum', 'maximum']) {
+                    const input = row.querySelector<HTMLInputElement>(`[name=${name}]`)!;
+                    input.required = limits.includes(name);
+                    input.disabled = input.parentElement!.hidden = !input.required;
+                }
+                for (const opt of sensor.options) {
+                    const mapped = sensors.find((s) => s.id === Number(opt.value));
+                    opt.disabled = !!mapped && mapped.metric !== value(row, 'metric');
+                }
+                if (sensor.selectedOptions[0]?.disabled) sensor.value = '';
+            };
+            condition.onchange = update;
+            row.querySelector<HTMLSelectElement>('[name=metric]')!.onchange = update;
+            update();
+            responseFields(row, rule.response as Data, catalogue.max_duration_minutes);
+            rows.append(row);
+        };
+        for (const rule of current?.rules ?? []) add(rule);
+        form.append(
+            rows,
+            button('Añadir regla', () =>
+                add({
+                    metric: 'temperature',
+                    condition: 'missing',
+                    response: { severity: 'warning', open_incident: false },
+                }),
+            ),
+        );
+        form.insertAdjacentHTML('beforeend', `${reason}<button class="primary">Publicar reglas</button>`);
+        form.onsubmit = (e) => {
+            e.preventDefault();
+            const rules = Array.from(rows.children, (row) => {
+                const bound = (name: string) =>
+                    row.querySelector<HTMLInputElement>(`[name=${name}]`)!.disabled ? null : value(row, name);
+                return {
+                    key: value(row, 'key'),
+                    metric: value(row, 'metric'),
+                    sensor_id: number(row, 'sensor_id') || null,
+                    condition: value(row, 'condition'),
+                    minimum: bound('minimum'),
+                    maximum: bound('maximum'),
+                    duration_minutes: number(row, 'duration_minutes'),
+                    window_minutes: number(row, 'window_minutes') || null,
+                    response: readResponse(row),
+                };
+            });
+            void this.save(path, { expected_revision: current?.revision ?? 0, reason: value(form, 'reason'), rules });
+        };
+        form.append(element('h3', 'Calidad de captura · 24 h'));
+        for (const s of sensors) form.append(button(s.name, () => this.open(() => this.quality(s))));
+        return form;
+    }
+    async quality(sensor: { id: number; name: string }) {
+        const root = element('div');
+        const { data } = await this.client.get<{
+            data: { reason: string; from: string; to: string; windows: number }[];
+        }>(`/sensors/${sensor.id}/quality`);
+        root.append(element('h3', `${sensor.name} · Calidad de captura · 24 h`));
+        const labels: Record<string, string> = {
+            missing: 'Sin muestras',
+            invalid: 'Sin valores válidos',
+            mixed: 'Muestras válidas e inválidas',
+        };
+        if (!data.length) root.append(element('p', 'Sin problemas de captura'));
+        for (const gap of data)
+            root.append(
+                element(
+                    'p',
+                    `${labels[gap.reason] ?? gap.reason} · ${this.time(gap.from)} – ${this.time(gap.to)} · ${gap.windows} intervalos`,
+                ),
+            );
+        return root;
+    }
     async plan(room: Room) {
         const path = `/chambers/${room.id}/plan`;
-        const { plan, current_version: v } = await this.client.get<{
-            plan: { id: number } | null;
-            current_version: { title: string; steps: Step[]; revision: number } | null;
-        }>(path);
+        const [{ plan, current_version: v }, defaults] = await Promise.all([
+            this.client.get<{
+                plan: { id: number } | null;
+                current_version: { title: string; steps: Step[]; revision: number } | null;
+            }>(path),
+            this.client.get<{ plan_rules: Data[]; plan_response: Data; max_duration_minutes: number }>(
+                '/alert-conditions',
+            ),
+        ]);
         const f = element('form');
         f.innerHTML = `<label>Título<input name="title" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>`;
         f.querySelector('input')!.value = v?.title || room.name;
@@ -886,24 +1052,21 @@ abstract class Card extends HTMLElement {
                 box.querySelector<HTMLInputElement>('[name=days]')!.value = String(step.duration_days || '');
                 showLimits(box, step);
             }
-            const rules = details('Desviaciones sostenidas');
+            const rules = details('Reglas de alertas');
             const add = (r: Data) => {
                 const row = element('fieldset');
                 row.innerHTML = `<select aria-label="Magnitud" name="metric"><option value="temperature">Temperatura</option><option value="humidity">Humedad</option></select><select name="mode" aria-label="Modo"><option value="continuous">Continua</option><option value="cumulative">Acumulada</option></select><label>Tolerancia inferior<input name="permitted_below" required></label><label>Tolerancia superior<input name="permitted_above" required></label><label>Horas<input name="duration_hours" required></label><label>Ventana en horas (acumulada)<input name="window_hours"></label>`;
                 for (const field of row.querySelectorAll<HTMLInputElement>('[name]'))
                     field.value = String(r[field.name] ?? '');
-                row.append(button('Quitar regla', () => row.remove()));
+                responseFields(
+                    row,
+                    (r.response as Data | null) ?? defaults.plan_response,
+                    defaults.max_duration_minutes,
+                );
                 rules.append(row);
             };
-            const standard = (metric: string) => ({
-                metric,
-                mode: 'continuous',
-                permitted_below: '0',
-                permitted_above: '0',
-                duration_hours: '8',
-            });
-            for (const r of step?.rules || [standard('temperature'), standard('humidity')]) add(r);
-            rules.append(button('Añadir regla', () => add(standard('temperature'))));
+            for (const r of step?.rules ?? defaults.plan_rules) add(r);
+            rules.append(button('Añadir regla', () => add(defaults.plan_rules[0])));
             box.append(
                 rules,
                 button('Quitar etapa', () => box.remove()),
@@ -929,7 +1092,8 @@ abstract class Card extends HTMLElement {
                     permitted_below: value(row, 'permitted_below'),
                     permitted_above: value(row, 'permitted_above'),
                     duration_hours: value(row, 'duration_hours'),
-                    window_hours: value(row, 'window_hours') || null,
+                    window_hours: value(row, 'mode') === 'cumulative' ? value(row, 'window_hours') || null : null,
+                    response: readResponse(row),
                 })),
             }));
             void this.save(plan ? `/plans/${plan.id}/versions` : path, {
@@ -996,6 +1160,90 @@ abstract class Card extends HTMLElement {
         for (const { key, label, page } of pages)
             if (page.next_before)
                 root.append(button(`Más · ${label}`, () => this.open(() => this.incidents(lot, undefined, key))));
+        return root;
+    }
+    async alerts(active = true, before?: number, chamber?: number) {
+        const root = element('div');
+        type Alert = {
+            id: number;
+            title: string;
+            severity: string;
+            chamber_id: number;
+            threshold_at: string;
+            incident_id: number | null;
+        };
+        const page = await this.client.get<{ data: Alert[]; next_before: number | null }>('/alerts', {
+            active,
+            ...(before ? { before } : {}),
+            ...(chamber ? { chamber_id: chamber } : {}),
+        });
+        root.append(
+            element('h3', active ? 'Alertas activas' : 'Alertas finalizadas'),
+            button(active ? 'Ver finalizadas' : 'Ver activas', () =>
+                this.open(() => this.alerts(!active, undefined, chamber)),
+            ),
+        );
+        if (!page.data.length) root.append(element('p', 'Sin alertas'));
+        for (const a of page.data) {
+            const row = element('div');
+            row.append(
+                button(
+                    `${a.severity === 'warning' ? 'Aviso' : 'Error'} · ${a.title}`,
+                    () => this.open(() => this.alert(a.id)),
+                    'link',
+                ),
+                element('p', `${this.room(a.chamber_id)} · ${this.time(a.threshold_at)}`),
+            );
+            if (a.incident_id)
+                row.append(button('Ver incidencia', () => this.open(() => this.incident(a.incident_id!))));
+            root.append(row);
+        }
+        if (page.next_before)
+            root.append(button('Anteriores', () => this.open(() => this.alerts(active, page.next_before!, chamber))));
+        return root;
+    }
+    async alert(id: number, before?: number) {
+        const root = element('div');
+        const path = `/alerts/${id}`;
+        const [alert, page] = await Promise.all([
+            this.client.get<{
+                starts_at: string;
+                ends_at: string;
+                active: boolean;
+                threshold_at: string;
+                details: Data;
+                incident_id: number | null;
+                condition: string;
+            }>(path),
+            this.client.get<{ data: Data[]; next_before: number | null }>(
+                path + '/measurements',
+                before ? { before } : {},
+            ),
+        ]);
+        const d = alert.details;
+        const minutes = (us: unknown) => (Number(us) / 60000000).toLocaleString('es-ES', { maximumFractionDigits: 2 });
+        root.append(
+            element('h3', String(d.title)),
+            element('p', `Inicio: ${this.time(alert.starts_at)} · Umbral: ${this.time(alert.threshold_at)}`),
+            element('p', `${alert.active ? 'Evaluada hasta' : 'Fin'}: ${this.time(alert.ends_at)}`),
+            element(
+                'p',
+                `${alert.condition === 'missing' ? 'Sin datos válidos' : 'Condición observada'}: ${minutes(d.measured_microseconds)} min · Desconocido: ${minutes(d.unknown_microseconds ?? d.assumed_microseconds ?? 0)} min`,
+            ),
+        );
+        if (alert.incident_id)
+            root.append(button('Ver incidencia', () => this.open(() => this.incident(alert.incident_id!))));
+        root.append(element('h3', 'Mediciones actuales del periodo'));
+        if (!page.data.length) root.append(element('p', 'Sin mediciones'));
+        for (const w of page.data)
+            root.append(
+                element(
+                    'p',
+                    `#${w.sensor_id} · ${this.time(String(w.starts_at))} · ${w.mean ?? '—'} ${w.unit} · ${w.lane === 'live' ? 'Directa' : 'Recorder'}`,
+                ),
+            );
+        if (page.next_before)
+            root.append(button('Más mediciones', () => this.open(() => this.alert(id, page.next_before!))));
         return root;
     }
     async incidents(lot?: number, before?: number, view: IncidentView = 'attention') {
@@ -1132,6 +1380,7 @@ class LotCard extends Card {
     override navigation() {
         this.link('Históricos', () => this.registrations());
         this.link('Lotes', () => this.lotList());
+        this.link('Alertas', () => this.alerts());
     }
 }
 class MovementCard extends Card {
@@ -1148,6 +1397,7 @@ class AppCard extends Card {
         this.link('Cámaras', () => this.cameras());
         this.link('Lotes', () => this.lotList());
         this.link('Incidencias', () => this.incidents());
+        this.link('Alertas', () => this.alerts());
     }
 }
 class CardEditor extends HTMLElement {

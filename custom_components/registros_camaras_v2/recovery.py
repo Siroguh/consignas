@@ -3,28 +3,17 @@
 import json
 import time
 from datetime import UTC, datetime
+from urllib.parse import urlencode
 
 from homeassistant.helpers.recorder import get_instance, session_scope
+
+from .const import CONF_ENTITIES
 
 SETTLE_SECONDS = 120
 
 
 def timestamp(seconds):
     return datetime.fromtimestamp(seconds, UTC).isoformat()
-
-
-def first_timestamp(hass, entity):
-    from homeassistant.components.recorder.db_schema import States, StatesMeta
-    from sqlalchemy import select
-
-    with session_scope(hass=hass, read_only=True) as session:
-        return session.scalar(
-            select(States.last_updated_ts)
-            .join(StatesMeta)
-            .where(StatesMeta.entity_id == entity, States.last_updated_ts.is_not(None))
-            .order_by(States.last_updated_ts, States.state_id)
-            .limit(1)
-        )
 
 
 def read_rows(hass, entity, start, end, cursor):
@@ -78,6 +67,39 @@ class WindowRecovery:
     def __init__(self, runtime):
         self.runtime = runtime
         self.hass = runtime.hass
+        self.expired = []
+
+    async def review(self):
+        from .windows import SECONDS
+
+        runtime = self.runtime
+        store = runtime.windows
+        end = int((time.time() - SETTLE_SECONDS) // SECONDS) * SECONDS
+        floor = end - get_instance(self.hass).keep_days * 86400
+        periods = await runtime.disk(store.review_periods, end, floor)
+        expired = []
+        for start, stop in periods:
+            query = urlencode({"from": timestamp(start), "to": timestamp(stop)})
+            report = await runtime.client.request("GET", f"/api/ingestion/quality?{query}")
+            if report["source_id"] != runtime.binding.source_id:
+                raise ValueError("quality_destination_changed")
+            requests = []
+            for gap in report["data"]:
+                entity = gap["entity_key"]
+                if entity not in runtime.entry.data[CONF_ENTITIES] or not gap["needs_recovery"]:
+                    continue
+                a = int(datetime.fromisoformat(gap["from"]).timestamp())
+                b = int(datetime.fromisoformat(gap["to"]).timestamp())
+                if not start <= a < b <= stop or a % SECONDS or b % SECONDS:
+                    raise ValueError("invalid_quality_period")
+                if a < floor:
+                    expired.append((entity, a, min(b, floor)))
+                if b > floor:
+                    requests.append((entity, max(a, floor), b))
+            await runtime.disk(store.reviewed, start, end, requests)
+        await runtime.disk(store.finish_review, end)
+        if expired:
+            self.expired = expired[-100:]
 
     async def query(self, recorder, function, *args):
         from sqlalchemy.exc import SQLAlchemyError
@@ -116,23 +138,8 @@ class WindowRecovery:
             raise ValueError("recorder_disabled_or_entity_excluded")
         store = self.runtime.windows
         safe_end = int((time.time() - SETTLE_SECONDS) // SECONDS) * SECONDS
-        if checkpoint and checkpoint["to"] > safe_end:
+        if checkpoint["to"] > safe_end:
             return False
-        if not checkpoint:
-            first = (
-                previous["to"] if previous else await self.query(recorder, first_timestamp, entity)
-            )
-            start = int((first if first is not None else safe_end - 21600) // SECONDS) * SECONDS
-            if start >= safe_end:
-                return False
-            checkpoint.update(
-                {
-                    "from": start,
-                    "to": min(start + 21600, safe_end),
-                    "cursor": None,
-                    "completed": False,
-                }
-            )
         rows = await self.query(
             recorder, read_rows, entity, checkpoint["from"], checkpoint["to"], checkpoint["cursor"]
         )

@@ -3,7 +3,7 @@ use app::actions::{
     plan_stages, plans, production,
 };
 use laravel::{db, prelude::*, str, testing::MakesHttpRequests, time::Timestamp};
-use serde_json::{Value, json};
+use serde_json::json;
 
 struct Setup {
     actor: i64,
@@ -337,9 +337,7 @@ async fn late_initial_reception_preserves_the_manual_for_the_real_current_102_lo
 }
 
 #[laravel::test]
-async fn late_detection_evaluates_only_effective_plan_periods_and_can_publish_old_missing_data_incidents(
-    app: Application,
-) -> laravel::Result<()> {
+async fn late_detection_respects_effective_plans_without_inventing_exposure(app: Application) -> laravel::Result<()> {
     let s = setup(&app, "2026-12-01T10:00:00Z").await?;
     app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
     let lot = receive(&s, "LATE-WITH-OLDER-PLAN", "2026-11-12", "747").await?;
@@ -354,29 +352,20 @@ async fn late_detection_evaluates_only_effective_plan_periods_and_can_publish_ol
     assert_eq!(context.streams.len(), 2);
     for stream in context.streams.values() {
         assert_eq!(stream.intervals[0].from, starts);
-        assert!(stream.intervals.iter().all(|i| i.state == "missing_assumed_outside"));
+        assert!(
+            stream
+                .intervals
+                .iter()
+                .all(|i| i.state == app::actions::conditions::State::Unknown)
+        );
     }
     deviation_processing::run(100).await?;
-    let facts=db::query!("SELECT jsonb_build_object('starts',d.starts_at,'threshold',d.threshold_at,'active',d.active,
-        'recorded',i.recorded_at,'measured',d.details->'measured_microseconds') FROM incidents i
-        JOIN LATERAL(SELECT deviation_run_id,deviation_result_position FROM incident_revisions WHERE incident_id=i.id ORDER BY revision DESC LIMIT 1) r ON true
-        JOIN deviation_results d ON d.run_id=r.deviation_run_id AND d.position=r.deviation_result_position
-        WHERE i.chamber_id={s.destination} AND d.lot_id={lot} AND i.category='measured_deviation'")
-        .select_as::<Value>().await?;
-    assert_eq!(facts.len(), 2);
-    for fact in facts {
-        assert_eq!(fact["starts"].as_str().unwrap().parse::<Timestamp>()?, starts);
-        assert_eq!(
-            fact["threshold"].as_str().unwrap().parse::<Timestamp>()?,
-            starts.checked_add(8.hours())?
-        );
-        assert_eq!(fact["active"], true);
-        assert_eq!(fact["measured"], 0);
-        assert_eq!(
-            fact["recorded"].as_str().unwrap().parse::<Timestamp>()?,
-            laravel::now().timestamp()
-        );
-    }
+    assert_eq!(
+        db::query!("SELECT count(*) FROM alerts WHERE lot_id={lot}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
     Ok(())
 }
 

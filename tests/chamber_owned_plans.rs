@@ -159,7 +159,8 @@ async fn used_versions_change_at_publication_instant_preserving_age_and_previous
             Some(version)
         );
     }
-    let context = deviation_context::build(a, "2026-12-09T13:00:00Z".parse()?).await?;
+    app.travel_to("2026-12-09T13:00:00Z".parse::<Timestamp>()?);
+    let context = deviation_context::build(a, laravel::now().timestamp()).await?;
     let context = serde_json::to_value(context)?;
     let streams = context["streams"].as_object().unwrap();
     assert!(streams.values().any(|s| {

@@ -398,7 +398,7 @@ export function runs(id: number, before?: number): Page {
         ];
         if (next_before) rows.push(line('more', 'Anteriores →', runs(id, next_before)));
         return {
-            title: `Evaluaciones · ${api.chamber(id)}`,
+            title: `Archivo de evaluaciones v1 · ${api.chamber(id)}`,
             rows,
             keys: [
                 key(
@@ -418,7 +418,7 @@ export function chamberHistory(id: number): Page {
     return menu(`Historial · ubicación #${id}`, [
         ['Ficha de la ubicación', documentPage(`Ubicación #${id}`, path)],
         ['Consignas manuales y finalizaciones', history('Intervenciones manuales', `${path}/manual-setpoints`)],
-        ['Evaluaciones automáticas', runs(id)],
+        ['Archivo de evaluaciones v1', runs(id)],
         [
             'Plan por fecha o instante',
             query('Plan histórico', () => {

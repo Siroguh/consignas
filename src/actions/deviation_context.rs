@@ -7,10 +7,14 @@ use laravel::time::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{chamber_plans, plan_stages, sensor_coverage};
+use super::{
+    chamber_plans,
+    conditions::{self, State},
+    plan_stages, sensor_coverage,
+};
 use crate::models::Sensor;
 
-pub const POLICY: &str = "natural-plan-five-minute-means-v5";
+pub const POLICY: &str = "natural-plan-five-minute-unknown-v6";
 
 #[derive(Serialize)]
 pub struct Context {
@@ -20,7 +24,6 @@ pub struct Context {
     pub authority: Authority,
     pub streams: BTreeMap<String, Stream>,
     pub unassigned: Vec<Value>,
-    pub references: BTreeSet<(&'static str, i64)>,
     pub ongoing: bool,
 }
 
@@ -29,7 +32,24 @@ pub struct Authority {
     plan_revision_id: Option<i64>,
     mapping_revision_ids: Vec<i64>,
     movement_revision_ids: Vec<i64>,
+    #[serde(skip_serializing)]
+    movements_by_lot: BTreeMap<i64, Vec<i64>>,
     lot_revision_ids: Vec<i64>,
+}
+
+impl Authority {
+    pub fn for_episode(&self, stream: &Stream, from: Timestamp, to: Timestamp) -> Value {
+        let start = stream.intervals.partition_point(|i| i.to <= from);
+        let mut mappings = BTreeSet::new();
+        let mut lots = BTreeSet::new();
+        for interval in stream.intervals[start..].iter().take_while(|i| i.from < to) {
+            mappings.extend(interval.samples.iter().map(|s| s.mapping_revision_id));
+            lots.extend(interval.portions.iter().filter_map(|p| p.lot_revision_id));
+        }
+        json!({"plan_revision_id":self.plan_revision_id,"mapping_revision_ids":mappings,
+            "movement_revision_ids":self.movements_by_lot.get(&stream.lot_id).map(Vec::as_slice).unwrap_or_default(),
+            "lot_revision_ids":lots})
+    }
 }
 
 #[derive(Serialize)]
@@ -39,11 +59,11 @@ pub struct Stream {
     pub rule: Rule,
     pub intervals: Vec<Interval>,
     pub open_at_end: bool,
-    pub evidence_references: BTreeSet<(&'static str, i64)>,
 }
 
 #[derive(Serialize)]
 pub struct Rule {
+    pub response: super::alert_rules::Response,
     pub id: i64,
     pub step_id: i64,
     pub mode: String,
@@ -57,7 +77,7 @@ pub struct Rule {
 pub struct Interval {
     pub from: Timestamp,
     pub to: Timestamp,
-    pub state: &'static str,
+    pub state: State,
     pub plan_revision_id: i64,
     pub plan_interval_id: i64,
     pub portions: Vec<Portion>,
@@ -103,16 +123,24 @@ struct Mapping {
 }
 
 pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context> {
-    let authority = db::query!("SELECT jsonb_build_object(
+    period(chamber, None, through).await
+}
+
+pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) -> laravel::Result<Context> {
+    let through = through.min(conditions::closed_at(laravel::now().timestamp())?);
+    let authority = db::query!("WITH movements AS (
+            SELECT DISTINCT p.lot_id,r.id FROM portion_consumptions x JOIN lot_portions p ON p.id=x.portion_id
+            JOIN LATERAL (SELECT id FROM movement_revisions WHERE movement_id=x.command_id ORDER BY revision DESC LIMIT 1) r ON true
+            WHERE EXISTS(SELECT 1 FROM lot_portions touched WHERE touched.lot_id=p.lot_id AND touched.chamber_id={chamber})
+        ) SELECT jsonb_build_object(
         'plan_revision_id',(SELECT id FROM chamber_plan_revisions WHERE chamber_id = {chamber} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1),
         'mapping_revision_ids',COALESCE((SELECT jsonb_agg(r.id ORDER BY r.id) FROM sensors s JOIN LATERAL (
             SELECT id FROM sensor_mapping_revisions WHERE sensor_id = s.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
             WHERE EXISTS(SELECT 1 FROM sensor_mapping_revisions old JOIN sensor_mapping_intervals i ON i.revision_id = old.id
                 WHERE old.sensor_id = s.id AND i.chamber_id = {chamber})),'[]'::jsonb),
-        'movement_revision_ids',COALESCE((SELECT jsonb_agg(r.id ORDER BY r.id) FROM (
-            SELECT DISTINCT ON(movement_id) id,movement_id FROM movement_revisions ORDER BY movement_id,revision DESC) r
-            WHERE EXISTS(SELECT 1 FROM portion_consumptions x JOIN lot_portions p ON p.id = x.portion_id
-                WHERE x.command_id = r.movement_id AND EXISTS(SELECT 1 FROM lot_portions touched WHERE touched.lot_id = p.lot_id AND touched.chamber_id = {chamber}))), '[]'::jsonb),
+        'movement_revision_ids',COALESCE((SELECT jsonb_agg(DISTINCT id ORDER BY id) FROM movements),'[]'::jsonb),
+        'movements_by_lot',COALESCE((SELECT jsonb_object_agg(lot_id,ids) FROM (
+            SELECT lot_id,jsonb_agg(id ORDER BY id) ids FROM movements GROUP BY lot_id) m),'{{}}'::jsonb),
         'lot_revision_ids',COALESCE((SELECT jsonb_agg(l.revision_id ORDER BY l.id) FROM effective_lots l WHERE l.revision_id IS NOT NULL
             AND EXISTS(SELECT 1 FROM lot_portions p WHERE p.lot_id = l.id AND p.chamber_id = {chamber})),'[]'::jsonb))")
         .scalar::<Value>().await?.or_abort(500)?;
@@ -128,7 +156,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
     .select_as::<Portion>()
     .await?;
     let knowledge = db::query!(
-        "SELECT h.lot_id,h.command_id,h.gaps FROM lot_history_revisions h
+        "SELECT h.lot_id,h.gaps FROM lot_history_revisions h
         WHERE EXISTS(SELECT 1 FROM lot_portions p WHERE p.lot_id=h.lot_id AND p.chamber_id={chamber})
         AND h.revision=(SELECT max(revision) FROM lot_history_revisions WHERE lot_id=h.lot_id)"
     )
@@ -146,37 +174,8 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         authority,
         streams: BTreeMap::new(),
         unassigned: vec![],
-        references: BTreeSet::new(),
         ongoing: false,
     };
-    if let Some(id) = result.authority.plan_revision_id {
-        result.references.insert(("plan_revision_id", id));
-    }
-    for id in &result.authority.mapping_revision_ids {
-        result.references.insert(("mapping_revision_id", *id));
-    }
-    for id in &result.authority.movement_revision_ids {
-        result.references.insert(("movement_revision_id", *id));
-    }
-    for id in &result.authority.lot_revision_ids {
-        result.references.insert(("lot_revision_id", *id));
-    }
-    for history in &knowledge {
-        result.references.insert(("production_command_id", history.command_id));
-    }
-    for portion in &portions {
-        result.references.insert(("portion_id", portion.id));
-        result.references.insert(("production_command_id", portion.command_id));
-        if let Some(id) = portion.consumed_by {
-            result.references.insert(("production_command_id", id));
-        }
-        for id in [portion.origin_revision_id, portion.ending_revision_id]
-            .into_iter()
-            .flatten()
-        {
-            result.references.insert(("movement_revision_id", id));
-        }
-    }
     let Some(first_day) = portions.iter().map(|p| p.starts_on).min() else {
         return Ok(result);
     };
@@ -185,11 +184,23 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         if let Entry::Vacant(entry) = sensors.entry(mapping.sensor_id) {
             entry.insert(Sensor::find_or_fail(mapping.sensor_id).await?);
         }
-        result.references.insert(("mapping_revision_id", mapping.revision_id));
     }
     let mut from = plan_stages::midnight(first_day)?;
+    if let Some(start) = since {
+        from = from.max(start);
+    }
     while from < through {
         let day = from.in_tz(plan_stages::TIMEZONE)?.date();
+        if !portions
+            .iter()
+            .any(|p| p.starts_on <= day && p.ends_on.is_none_or(|end| day < end))
+        {
+            let Some(next) = portions.iter().map(|p| p.starts_on).filter(|date| *date > day).min() else {
+                break;
+            };
+            from = plan_stages::midnight(next)?;
+            continue;
+        }
         let next = day.checked_add(1.days())?;
         let assignment = chamber_plans::resolve_at(chamber, from).await?;
         let to = plan_stages::midnight(next)?
@@ -226,10 +237,6 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
             continue;
         };
         let revision = assignment.revision_id.or_abort(500)?;
-        result.references.insert(("plan_revision_id", revision));
-        if to == through && present.iter().any(|p| p.ends_on.is_none()) {
-            result.ongoing = true;
-        }
         let mut coverage = BTreeMap::new();
         for mapping in mappings
             .iter()
@@ -237,9 +244,6 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         {
             if let Entry::Vacant(entry) = coverage.entry(mapping.sensor_id) {
                 let samples = sensor_coverage::calculate(&sensors[&mapping.sensor_id], from, to).await?;
-                result
-                    .references
-                    .extend(samples.summary_ids.iter().map(|&id| ("summary_id", id)));
                 entry.insert(samples);
             }
         }
@@ -252,12 +256,10 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                 .collect();
             let stage = plan_stages::apply(version, affected[0].created_on, day).await?;
             let step = stage.definition["id"].as_i64().or_abort(500)?;
-            result.references.insert(("step_id", step));
             let rules = stage.definition["rules"].as_array().or_abort(500)?;
             for definition in rules {
                 let metric = definition["metric"].as_str().or_abort(500)?;
                 let rule = rule(step, &stage.definition, definition)?;
-                result.references.insert(("rule_id", rule.id));
                 let scope = format!("measured:{chamber}:{lot}:{}", rule.id);
                 let stream = result.streams.entry(scope).or_insert_with(|| Stream {
                     lot_id: lot,
@@ -265,7 +267,6 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                     rule,
                     intervals: vec![],
                     open_at_end: false,
-                    evidence_references: BTreeSet::new(),
                 });
                 let selected: Vec<_> = mappings
                     .iter()
@@ -277,12 +278,6 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                     .collect();
                 let mut boundaries = BTreeSet::from([from, to]);
                 for mapping in &selected {
-                    stream.evidence_references.extend(
-                        coverage[&mapping.sensor_id]
-                            .summary_ids
-                            .iter()
-                            .map(|&id| ("summary_id", id)),
-                    );
                     boundaries.insert(mapping.starts_at.unwrap_or(from).max(from));
                     boundaries.insert(mapping.ends_at.unwrap_or(to).min(to));
                     for interval in &coverage[&mapping.sensor_id].intervals {
@@ -296,8 +291,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                 for pair in boundaries.windows(2) {
                     let (start, end) = (pair[0], pair[1]);
                     let mut samples = Vec::new();
-                    let mut missing = false;
-                    let mut measured = false;
+                    let mut states = Vec::new();
                     for mapping in selected
                         .iter()
                         .filter(|m| m.starts_at.is_none_or(|at| at <= start) && m.ends_at.is_none_or(|end| start < end))
@@ -307,12 +301,10 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                         let observation = source.intervals.get(index).or_abort(500)?.clone();
                         let reason = if mapping.certainty == "uncertain" {
                             Some("uncertain_mapping")
-                        } else if observation
-                            .observed_at
-                            .zip(mapping.starts_at)
-                            .is_some_and(|(at, start)| at < start)
+                        } else if mapping.starts_at.is_some_and(|at| observation.from < at)
+                            || mapping.ends_at.is_some_and(|at| at < observation.to)
                         {
-                            Some("reading_before_mapping")
+                            Some("partial_mapping_window")
                         } else {
                             observation.reason
                         };
@@ -321,11 +313,8 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                         } else {
                             None
                         };
-                        missing |= numeric_value.is_none();
-                        if let Some(value) = &numeric_value {
-                            let value: Decimal = value.parse()?;
-                            measured |= value < minimum || value > maximum;
-                        }
+                        let value = numeric_value.as_deref().map(str::parse::<Decimal>).transpose()?;
+                        states.push(State::classify(value.as_ref(), &minimum, &maximum));
                         samples.push(Sample {
                             sensor_id: mapping.sensor_id,
                             mapping_revision_id: mapping.revision_id,
@@ -335,14 +324,7 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
                             observation,
                         });
                     }
-                    missing |= samples.is_empty();
-                    let state = if measured {
-                        "measured_outside"
-                    } else if missing {
-                        "missing_assumed_outside"
-                    } else {
-                        "within_range"
-                    };
+                    let state = State::required(states.into_iter());
                     stream.intervals.push(Interval {
                         from: start,
                         to: end,
@@ -362,7 +344,15 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
         .iter()
         .filter(|p| p.starts_on <= on && p.ends_on.is_none_or(|end| on < end))
         .collect();
-    result.ongoing = !present.is_empty();
+    result.ongoing = !present.is_empty() || portions.iter().any(|p| p.starts_on > on);
+    let present: Vec<_> = present
+        .into_iter()
+        .filter(|p| {
+            !knowledge.iter().any(|history| {
+                history.lot_id == p.lot_id && history.gaps.iter().any(|gap| gap.from <= on && on < gap.to)
+            })
+        })
+        .collect();
     let assignment = chamber_plans::resolve_at(chamber, through).await?;
     if let Some(version) = assignment.plan_version_id {
         for lot in present.iter().map(|p| p.lot_id).collect::<BTreeSet<_>>() {
@@ -382,7 +372,6 @@ pub async fn build(chamber: i64, through: Timestamp) -> laravel::Result<Context>
 #[derive(db::FromRow)]
 struct HistoryKnowledge {
     lot_id: i64,
-    command_id: i64,
     #[db(json)]
     gaps: Vec<super::lot_registrations::Gap>,
 }
@@ -391,6 +380,8 @@ fn rule(step: i64, stage: &Value, rule: &Value) -> laravel::Result<Rule> {
     let metric = rule["metric"].as_str().or_abort(500)?;
     let number = |value: &Value| -> laravel::Result<Decimal> { Ok(value.as_str().or_abort(500)?.parse()?) };
     Ok(Rule {
+        response: serde_json::from_value::<Option<super::alert_rules::Response>>(rule["response"].clone())?
+            .unwrap_or_default(),
         id: rule["id"].as_i64().or_abort(500)?,
         step_id: step,
         mode: rule["mode"].as_str().or_abort(500)?.into(),

@@ -14,6 +14,7 @@ export type ReferenceChoice = { chamber_id: number; lot_id: number };
 type Note = { title: string; description: string; occurred_on: string };
 type Named = { name: string; code: string };
 export type Rule = {
+    response?: { severity: string; open_incident: boolean; recovery_minutes: number; title: string | null } | null;
     metric: string;
     mode: string;
     duration_hours: string;
@@ -22,6 +23,17 @@ export type Rule = {
     permitted_above: string;
 };
 export type Step = Limits & { name: string; duration_days: number | null; rules: Rule[] };
+export type SensorRule = {
+    key: string;
+    metric: string;
+    condition: string;
+    sensor_id: number | null;
+    minimum: string | null;
+    maximum: string | null;
+    duration_minutes: number;
+    window_minutes: number | null;
+    response: NonNullable<Rule['response']>;
+};
 export type Gap = { from: string; to: string };
 export type HistoricalMovement = {
     input: string | null;
@@ -69,6 +81,7 @@ export type Changes = {
     [path: `/chambers/${number}/manual-setpoints`]: Revision & { limits: Limits };
     [path: `/chambers/${number}/manual-setpoint-withdrawals`]: Revision & { manual_id: number };
     [path: `/chambers/${number}/plan`]: Publication | { source_plan_id: number };
+    [path: `/chambers/${number}/alert-rule-versions`]: Revision & { rules: SensorRule[] };
     [path: `/plans/${number}/versions`]: Revision & Publication;
     [path: Entity]: Revision & { name: string };
     [path: Archive]: Revision;

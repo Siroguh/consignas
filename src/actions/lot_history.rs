@@ -29,8 +29,6 @@ pub async fn record(
         let revision=current+1;
         let gaps=json!(gaps);
         db::query!("INSERT INTO lot_history_revisions(lot_id,revision,gaps,command_id) VALUES({lot},{revision},{gaps},{command})").insert().await?;
-        // A knowledge correction invalidates every chamber in the declared route, including empty ones...
-        db::query!("UPDATE deviation_generation SET generation=generation+1 WHERE id=1").update().await?;
         commands::seal(command,json!({"operation_id":command,"lot_id":lot,"revision":revision,"gaps":gaps})).await
     }).await
 }

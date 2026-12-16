@@ -17,6 +17,31 @@ from custom_components.registros_camaras_v2.management import (
 from .conftest import BINDING
 
 
+async def test_manual_recovery_queues_a_closed_period_or_requests_auxiliary_statistics(
+    hass, entry, runtime
+):
+    register(hass)
+    entry.runtime_data = runtime
+    data = {
+        "config_entry_id": entry.entry_id,
+        "entity_id": "sensor.temperature",
+        "from": "2025-01-01T10:00:00Z",
+        "to": "2025-01-01T10:10:00Z",
+    }
+    await hass.services.async_call(DOMAIN, "recover", data, blocking=True)
+    _, checkpoint = runtime.windows.recovery_page("sensor.temperature", 0)
+    assert checkpoint["to"] - checkpoint["from"] == 600
+    assert not runtime.statistics.requested.is_set()
+    await hass.services.async_call(
+        DOMAIN, "recover", {"config_entry_id": entry.entry_id, "statistics": True}, blocking=True
+    )
+    assert runtime.statistics.requested.is_set()
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN, "recover", {**data, "from": "2025-01-01T10:01:00Z"}, blocking=True
+        )
+
+
 async def test_operator_services_require_admin_and_a_separate_destination_bound_key(
     hass, entry, hass_read_only_user
 ):

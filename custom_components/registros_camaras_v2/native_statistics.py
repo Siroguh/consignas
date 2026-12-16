@@ -76,6 +76,7 @@ class NativeStatistics:
         self.cursors = {}
         self.errors = {}
         self.enabled = False
+        self.requested = asyncio.Event()
 
     def status(self):
         cutoff = self.cutoff()
@@ -182,11 +183,20 @@ class NativeStatistics:
 
     async def run(self):
         retry = {}
+        await self.runtime.disk(self.open)
+        cutoff = 0
+        for entity in self.entities:
+            saved = await self.runtime.disk(self.load, entity)
+            if saved is None or saved[1] is None:
+                self.cursors[entity] = saved[0] if saved else 0
         while not self.runtime.stopping:
-            cutoff = self.cutoff()
+            if all(self.cursors.get(entity, -1) >= cutoff for entity in self.entities):
+                await self.requested.wait()
+                self.requested.clear()
+                cutoff = self.cutoff()
             delay = 30
             for entity in self.entities:
-                if self.cursors.get(entity, 0) >= cutoff or retry.get(entity, 0) > time.time():
+                if self.cursors.get(entity, -1) >= cutoff or retry.get(entity, 0) > time.time():
                     continue
                 try:
                     if not self.enabled:
@@ -215,4 +225,5 @@ class NativeStatistics:
                     self.errors[entity] = code
                     retry[entity] = time.time() + 300
                 await asyncio.sleep(0.05)
-            await asyncio.sleep(delay)
+            if any(self.cursors.get(entity, -1) < cutoff for entity in self.entities):
+                await asyncio.sleep(delay)

@@ -3,11 +3,26 @@ use laravel::db;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::models::Sensor;
 
 const MAX_WINDOW_MICROSECONDS: i128 = 31 * 24 * 3600 * 1_000_000;
+
+pub async fn quality(source: i64, sensor: Option<i64>, from: Timestamp, to: Timestamp) -> laravel::Result<Value> {
+    let data=db::query!("WITH problems AS (
+        SELECT s.id,s.entity_key,t,CASE WHEN w.id IS NULL THEN 'missing' WHEN w.numeric_count=0 THEN 'invalid' ELSE 'mixed' END AS reason
+        FROM sensors s CROSS JOIN generate_series({from}::timestamptz,{to}::timestamptz-interval '5 minutes',interval '5 minutes') t
+        LEFT JOIN sensor_reading_windows w ON w.sensor_id=s.id AND w.starts_at=t
+        WHERE s.source_id={source} AND (({sensor}::bigint IS NULL AND s.archived_at IS NULL) OR s.id={sensor})
+            AND (w.id IS NULL OR w.numeric_count<w.sample_count)
+        ), grouped AS (
+            SELECT *,t-row_number() OVER(PARTITION BY id,reason ORDER BY t)*interval '5 minutes' AS block FROM problems
+        ) SELECT jsonb_build_object('sensor_id',id,'entity_key',entity_key,'reason',reason,'from',min(t),'to',max(t)+interval '5 minutes',
+            'windows',count(*),'needs_recovery',reason<>'mixed') FROM grouped GROUP BY id,entity_key,reason,block ORDER BY id,min(t)")
+        .select_as::<Value>().await?;
+    Ok(json!({"source_id":source,"from":from,"to":to,"data":data}))
+}
 
 #[derive(Clone, Serialize)]
 pub struct Coverage {
@@ -52,10 +67,12 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
     {
         invalid!(from => "Choose a past interval of at most 31 days, with microsecond precision.");
     }
+    let to = to.min(super::conditions::closed_at(calculated_at)?);
+    let from = from.min(to);
     let rows = db::query!(
         "SELECT id,revision,starts_at,ends_at,first_observed_at,last_observed_at,sample_count,numeric_count,
         invalid_count,mean::text AS mean,minimum::text AS minimum,maximum::text AS maximum,unit
-        FROM sensor_reading_window_values WHERE sensor_id={sensor.id} AND starts_at<{to} AND ends_at>{from}
+        FROM sensor_reading_window_values WHERE sensor_id={sensor.id} AND starts_at<{to} AND starts_at>{from} - interval '5 minutes' AND ends_at>{from}
             AND ends_at<={calculated_at} ORDER BY starts_at,id"
     )
     .select_as::<Summary>()
@@ -69,12 +86,10 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
         if cursor < start {
             intervals.push(interval(cursor, start, Some("no_readings_in_window")));
         }
-        let reason = if row.invalid_count > 0 {
-            Some("invalid_readings_in_window")
-        } else if row.numeric_count == 0 {
-            Some("no_numeric_readings")
-        } else if start != row.starts_at || end != row.ends_at {
+        let reason = if start != row.starts_at || end != row.ends_at {
             Some("partial_aggregate_window")
+        } else if row.numeric_count == 0 {
+            Some("invalid_readings_in_window")
         } else {
             None
         };

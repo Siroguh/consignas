@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 from datetime import datetime
@@ -11,6 +12,7 @@ from homeassistant.helpers.recorder import session_scope
 
 from custom_components.registros_camaras_v2 import recovery
 from custom_components.registros_camaras_v2 import spool as spool_module
+from custom_components.registros_camaras_v2.native_statistics import POLICY as STATISTICS
 from custom_components.registros_camaras_v2.protocol import InvalidReceipt, encode
 from custom_components.registros_camaras_v2.recovery import WindowRecovery, timestamp
 from custom_components.registros_camaras_v2.spool import Spool
@@ -165,6 +167,86 @@ def test_open_windows_wait_and_acknowledged_local_event_keys_are_bounded(spool):
     assert spool.next_delivery("live_windows", time.time()) is None
 
 
+async def test_server_gap_review_queues_only_bad_ranges_and_rechecks_after_an_hour(
+    recorder_mock, runtime
+):
+    end = 1_800_000_000
+    runtime.windows.finish_review(end - 900)
+    entity = "sensor.temperature"
+    gap = {
+        "entity_key": entity,
+        "from": timestamp(end - 600),
+        "to": timestamp(end),
+        "needs_recovery": True,
+    }
+    runtime.client.request = AsyncMock(
+        return_value={
+            "source_id": BINDING.source_id,
+            "data": [gap, {**gap, "entity_key": "sensor.other"}, {**gap, "needs_recovery": False}],
+        }
+    )
+    with patch.object(recovery, "time") as clock:
+        clock.time.return_value = end + 120
+        await runtime.recovery.review()
+        await runtime.recovery.review()
+        runtime.client.request.assert_awaited_once()
+        assert await runtime.recovery.once(entity)
+        saved = runtime.windows.checkpoint(entity)
+        assert (saved["from"], saved["to"], saved["empty_windows"]) == (end - 600, end, 2)
+        assert not await runtime.recovery.once(entity)
+        runtime.client.request.return_value["data"] = []
+        clock.time.return_value += 900
+        await runtime.recovery.review()
+        assert not await runtime.recovery.once(entity)
+        runtime.client.request.return_value["data"] = [gap]
+        clock.time.return_value += 2700
+        await runtime.recovery.review()
+        assert await runtime.recovery.once(entity)
+        assert runtime.spool.next_delivery("history_windows", end + 4000) is None
+
+
+async def test_native_statistics_resume_pending_bytes_then_wait_for_a_request(runtime):
+    entity = "sensor.temperature"
+    stats = runtime.statistics
+    await runtime.disk(stats.open)
+    payload, digest = await runtime.disk(
+        stats.stage, entity, 300, [{"starts_at": timestamp(0), "mean": 5}]
+    )
+    runtime.client.catalogue = AsyncMock(
+        return_value={**CATALOGUE, "storage_policy": {"statistics_protocol": STATISTICS}}
+    )
+    runtime.client.request = AsyncMock(
+        return_value={
+            "source_id": BINDING.source_id,
+            "epoch_key": BINDING.epoch_key,
+            "protocol_version": STATISTICS,
+            "entity_key": entity,
+            "payload_sha256": digest,
+            "processed": True,
+        }
+    )
+    runtime.recovery.query = AsyncMock()
+    waiting = asyncio.Event()
+
+    async def idle():
+        waiting.set()
+        await asyncio.Future()
+
+    with patch.object(stats.requested, "wait", side_effect=idle):
+        task = asyncio.create_task(stats.run())
+        try:
+            await asyncio.wait_for(waiting.wait(), 2)
+            runtime.client.request.assert_awaited_once_with(
+                "POST", "/api/ingestion/statistics", payload
+            )
+            runtime.recovery.query.assert_not_awaited()
+            assert (await runtime.disk(stats.load, entity))[1] is None
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+
 async def test_real_recorder_summaries_resume_between_pages_without_repeating_rows(
     hass, recorder_mock, runtime
 ):
@@ -196,6 +278,7 @@ async def test_real_recorder_summaries_resume_between_pages_without_repeating_ro
 
     await recorder_mock.async_add_executor_job(insert)
     runtime.windows = configured(runtime.spool)
+    runtime.windows.request_period("sensor.temperature", start, start + 600)
     recovery = WindowRecovery(runtime)
     assert await recovery.once("sensor.temperature")
     assert runtime.spool.next_delivery("history_windows", time.time()) is None
@@ -216,6 +299,8 @@ async def test_real_recorder_summaries_resume_between_pages_without_repeating_ro
 async def test_empty_recorder_ranges_advance_without_inventing_zero(hass, recorder_mock, runtime):
     runtime.windows = configured(runtime.spool)
     recovery = WindowRecovery(runtime)
+    assert not await recovery.once("sensor.temperature")
+    runtime.windows.request_period("sensor.temperature", 0, 21600)
     assert await recovery.once("sensor.temperature")
     assert runtime.spool.next_delivery("history_windows", time.time()) is None
     assert runtime.windows.checkpoint("sensor.temperature")["completed"]
@@ -258,7 +343,8 @@ async def test_failed_page_resumes_after_restart_without_double_counting(recorde
     with patch.object(recovery, "time") as clock:
         clock.time.return_value = start + 720
         worker = WindowRecovery(runtime)
-        worker.query = AsyncMock(side_effect=[start, rows, RuntimeError("recorder_query_failed")])
+        runtime.windows.request_period(entity, start, start + 600)
+        worker.query = AsyncMock(side_effect=[rows, RuntimeError("recorder_query_failed")])
         assert await worker.once(entity)
         with pytest.raises(RuntimeError):
             await worker.once(entity)
@@ -285,7 +371,8 @@ async def test_processing_failure_retries_only_original_range(recorder_mock, run
     entity = "sensor.temperature"
     bad = {"state_id": 1, "last_updated_ts": start, "state": "unknown", "shared_attrs": "[1]"}
     worker = WindowRecovery(runtime)
-    worker.query = AsyncMock(side_effect=[start, [bad], [bad], [{**bad, "shared_attrs": "{}"}]])
+    runtime.windows.request_period(entity, start, start + 300)
+    worker.query = AsyncMock(side_effect=[[bad], [bad], [{**bad, "shared_attrs": "{}"}]])
     with patch.object(recovery, "time") as clock:
         clock.time.return_value = start + 660
         for delay in (60, 120):

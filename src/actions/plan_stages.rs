@@ -40,7 +40,7 @@ pub async fn resolve(version: i64, created_on: Date, on: Date) -> laravel::Resul
             'humidity_min', s.humidity_min::text, 'humidity_max', s.humidity_max::text,
             'rules', (SELECT jsonb_agg(jsonb_build_object('id', r.id, 'position', r.position, 'metric', r.metric,
                 'mode', r.mode, 'permitted_below', r.permitted_below::text, 'permitted_above', r.permitted_above::text,
-                'duration_hours', r.duration_hours::text, 'window_hours', r.window_hours::text) ORDER BY r.position)
+                'duration_hours', r.duration_hours::text, 'window_hours', r.window_hours::text,'response',r.response) ORDER BY r.position)
                 FROM plan_deviation_rules r WHERE r.step_id = s.id)) AS definition
          FROM ordered s WHERE {age} > elapsed_days AND (duration_days IS NULL OR {age} <= elapsed_days + duration_days)"
     ).select_one_as::<StageRow>().await?.or_abort(404)?;

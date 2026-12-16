@@ -69,6 +69,18 @@ const paths: Record<string, Data> = {
         },
     },
     '/lot-registrations': { data: [] },
+    '/alert-conditions': {
+        plan_rules: ['temperature', 'humidity'].map((metric) => ({
+            metric,
+            mode: 'continuous',
+            permitted_below: '0',
+            permitted_above: '0',
+            duration_hours: '0.5',
+            window_hours: null,
+        })),
+        plan_response: { severity: 'warning', open_incident: false, recovery_minutes: 10, title: 'Vigilar' },
+        max_duration_minutes: 525600,
+    },
     '/chambers/30/plan': {
         plan: { id: 5 },
         current_version: {
@@ -148,6 +160,76 @@ async function mount(name: string, respond: (n: number) => Data = () => ({}), re
     };
     return { root, click, submit, writes };
 }
+test('Las reglas de cámara conservan la versión y permiten combinar aviso y error o desactivar el conjunto', async () => {
+    const path = '/chambers/30/alert-rule-versions';
+    const first = {
+        key: 'max',
+        metric: 'temperature',
+        sensor_id: 7,
+        condition: 'above',
+        minimum: null,
+        maximum: '8.5',
+        duration_minutes: 15,
+        window_minutes: 30,
+        response: { severity: 'error', open_incident: true, recovery_minutes: 20, title: 'Revisar' },
+    };
+    const { root, click, submit, writes } = await mount('camera', () => ({}), {
+        [path]: { data: [{ revision: 4, effective_at: '2026-12-08T10:05:00Z', rules: [first] }] },
+        '/chambers/30/sensors': { data: [{ id: 7, name: 'Sonda 7', metric: 'temperature' }] },
+        '/alert-conditions': {
+            conditions: [
+                { key: 'above', limits: ['maximum'] },
+                { key: 'missing', limits: [] },
+            ],
+            max_duration_minutes: 525600,
+        },
+    });
+    await click('Reglas de cámara');
+    await click('Añadir regla');
+    const row = root.querySelectorAll('fieldset')[1]!;
+    row.querySelector<HTMLInputElement>('[name=key]')!.value = 'gap';
+    row.querySelector<HTMLInputElement>('[name=duration_minutes]')!.value = '10';
+    await submit('Publicar reglas', { reason: 'Detectar silencio' });
+    assert.equal(writes[0]!.path, path);
+    const request = writes[0]!.data as Data;
+    assert.equal(request.expected_revision, 4);
+    assert.deepEqual(request.rules, [
+        first,
+        {
+            key: 'gap',
+            metric: 'temperature',
+            sensor_id: null,
+            condition: 'missing',
+            minimum: null,
+            maximum: null,
+            duration_minutes: 10,
+            window_minutes: null,
+            response: { severity: 'warning', open_incident: false, recovery_minutes: 0, title: null },
+        },
+    ]);
+    await click('Quitar regla');
+    await submit('Publicar reglas', { reason: 'Desactivar' });
+    assert.deepEqual((writes[1]!.data as Data).rules, []);
+});
+
+test('Una alerta sin expediente muestra su tiempo medido y desconocido y permite consultar la evidencia', async () => {
+    const at = '2026-12-10T11:00:00Z';
+    const { click, root } = await mount('app', () => ({}), {
+        '/alerts': { data: [{ id: 11, chamber_id: 30, severity: 'warning', title: 'Vigilar', threshold_at: at }] },
+        '/alerts/11': {
+            starts_at: at,
+            ends_at: at,
+            threshold_at: at,
+            details: { title: 'Vigilar', measured_microseconds: 600000000, unknown_microseconds: 300000000 },
+        },
+        '/alerts/11/measurements': { data: [{ sensor_id: 7, starts_at: at, mean: '9.5', unit: '°C', lane: 'live' }] },
+    });
+    await click('Alertas');
+    await click('Aviso · Vigilar');
+    assert.match(root.textContent!, /10 min · Desconocido: 5 min/);
+    assert.match(root.textContent!, /9.5 °C · Directa/);
+});
+
 test('Recepción fija en 102: conserva piezas exactas y reintenta el mismo comando', async () => {
     const { root, submit, writes, click } = await mount('lot', (n) => {
         if (n === 1) throw Error('Conexión perdida');
@@ -243,6 +325,16 @@ test('Cámara automática: compara la consigna con el plan y permite ajustar y e
     await submit('Publicar versión', { reason: 'Corrección' });
     assert.equal(writes[1].path, '/plans/5/versions');
     assert.equal((writes[1].data as Data).expected_revision, 3);
+    const stages = (writes[1].data as Data).steps as Data[];
+    assert.deepEqual((stages[0].rules as Data[])[0], {
+        metric: 'temperature',
+        mode: 'continuous',
+        permitted_below: '0',
+        permitted_above: '0',
+        duration_hours: '0.5',
+        window_hours: null,
+        response: { severity: 'warning', open_incident: false, recovery_minutes: 10, title: 'Vigilar' },
+    });
 });
 test('La cámara ignora la cabecera antigua y no pide sensores ni históricos al reintentar', async () => {
     const card = document.createElement('consignas-camera-card') as HTMLElement & {
