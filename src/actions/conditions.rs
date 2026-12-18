@@ -50,6 +50,8 @@ pub fn micros(from: Timestamp, to: Timestamp) -> i64 {
 
 #[derive(Debug, Serialize)]
 pub struct Span {
+    #[serde(skip)]
+    pub replay_from: Timestamp,
     pub from: Timestamp,
     pub to: Timestamp,
     pub threshold_at: Timestamp,
@@ -112,6 +114,21 @@ pub fn with_recovery(
         }
     }
     for mut upper in possible {
+        let first = intervals.partition_point(|v| v.to <= upper.from);
+        let Some(observation) = intervals[first..]
+            .iter()
+            .take_while(|v| v.from < upper.to)
+            .find(|v| v.state == State::MeasuredOutside)
+        else {
+            continue;
+        };
+        // A correction can remove the proof but leave an earlier possible exposure.
+        upper.replay_from = upper.from.max(
+            observation
+                .from
+                .checked_sub(window.unwrap_or(duration).microseconds())
+                .unwrap_or(Timestamp::MIN),
+        );
         let i = lower.partition_point(|s| s.threshold_at < upper.threshold_at);
         let proof = lower.get(i).filter(|s| s.threshold_at <= upper.to);
         // After confirmation a gap alone cannot prove recovery.
@@ -119,14 +136,6 @@ pub fn with_recovery(
             upper.from = proof.from;
             upper.threshold_at = proof.threshold_at;
         } else {
-            let first = intervals.partition_point(|v| v.to <= upper.from);
-            let Some(observation) = intervals[first..]
-                .iter()
-                .take_while(|v| v.from < upper.to)
-                .find(|v| v.state == State::MeasuredOutside)
-            else {
-                continue;
-            };
             // A long silence cannot date a warning before the first adverse observation.
             upper.threshold_at = upper.threshold_at.max(observation.from);
             upper.from = upper.from.max(
@@ -200,6 +209,7 @@ fn crossings(
             let (c, d) = integral(to);
             if c > a {
                 spans.push(Span {
+                    replay_from: from,
                     from,
                     to,
                     threshold_at,

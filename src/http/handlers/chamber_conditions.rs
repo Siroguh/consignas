@@ -15,7 +15,8 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>, chamber: Chambe
                 SELECT id FROM sensor_mapping_revisions WHERE sensor_id=s.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1
             ) r ON true JOIN sensor_mapping_intervals i ON i.revision_id=r.id WHERE i.chamber_id={id}
         ), windows AS (
-            SELECT t, CASE WHEN EXISTS(SELECT 1 FROM chamber_setpoint_history WHERE chamber_id={id} AND recorded_at>t AND recorded_at<t+interval '5 minutes') THEN 'unknown'
+            SELECT t, CASE WHEN EXISTS(SELECT 1 FROM chamber_setpoint_history WHERE chamber_id={id} AND recorded_at>t AND recorded_at<t+interval '5 minutes'
+                    AND nullif(snapshot->'applied','null'::jsonb) IS DISTINCT FROM h.limits) THEN 'unknown'
                 WHEN limits IS NULL THEN 'idle'
                 WHEN bool_or(i.certainty<>'uncertain' AND i.complete AND (w.mean<(limits->>(i.metric||'_min'))::numeric OR w.mean>(limits->>(i.metric||'_max'))::numeric)) THEN 'outside'
                 WHEN bool_or(w.mean IS NULL OR i.certainty='uncertain' OR NOT i.complete) THEN 'unknown' ELSE 'normal' END AS state

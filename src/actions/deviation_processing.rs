@@ -66,15 +66,16 @@ pub async fn prepare(claim: &Claim) -> laravel::Result<Prepared> {
             FROM (SELECT rules,lead(effective_at) OVER (ORDER BY revision) AS until FROM alert_rule_versions WHERE chamber_id={chamber}) v
             CROSS JOIN LATERAL jsonb_array_elements(v.rules) rule WHERE v.until IS NULL OR v.until>={at})
             SELECT least({at}::timestamptz-coalesce(max(minutes),0)::double precision*interval '1 minute',
-                (SELECT min(starts_at) FROM alerts WHERE chamber_id={chamber} AND NOT withdrawn AND (active OR ends_at>={at}))) FROM horizons")
+                (SELECT min(least(starts_at,(details->>'replay_from')::timestamptz)) FROM alerts
+                 WHERE chamber_id={chamber} AND NOT withdrawn AND (active OR ends_at>={at}))) FROM horizons")
             .scalar::<Timestamp>().await?.or_abort(500)?;
         Some(conditions::closed_at(start)?)
     } else {
         None
     };
     let context = deviation_context::period(chamber, since, through).await?;
-    let mut episodes = deviation_episodes::calculate(&context, through)?;
-    let sensors = deviation_episodes::sensors(chamber, since, through, &mut episodes).await?;
+    let mut episodes = deviation_episodes::calculate(&context, through, claim.evaluated_through)?;
+    let sensors = deviation_episodes::sensors(chamber, since, through, claim.evaluated_through, &mut episodes).await?;
     episodes.retain(|e| frontier.is_none_or(|t| e.ends_at >= t));
     Ok(Prepared {
         through,
@@ -241,6 +242,9 @@ async fn store(chamber: i64, actor: i64, e: &Episode, previous: Option<&Existing
             && e.ends_at > old.ends_at
             && old.starts_at == e.starts_at
             && old.threshold_at == e.threshold_at
+            && e.previous_digest
+                .as_deref()
+                .is_some_and(|digest| old.details["exposure_digest"] == digest)
             && old.details["rule"] == details["rule"]
             && old.details["authority"] == details["authority"]
             && (old.details["unknown_microseconds"] == 0) == (e.unknown_microseconds == 0)

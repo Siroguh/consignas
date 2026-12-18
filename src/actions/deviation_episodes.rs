@@ -1,6 +1,7 @@
 use laravel::{db, prelude::*, time::Timestamp};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{
     alert_rules::{self, Response},
@@ -26,6 +27,10 @@ pub struct Episode {
     pub duration_microseconds: i64,
     pub window_microseconds: Option<i64>,
     pub starts_at: Timestamp,
+    pub replay_from: Timestamp,
+    pub exposure_digest: String,
+    #[serde(skip)]
+    pub previous_digest: Option<String>,
     pub ends_at: Timestamp,
     pub threshold_at: Timestamp,
     pub active: bool,
@@ -50,7 +55,13 @@ struct Series<'a> {
 }
 
 impl Series<'_> {
-    fn evaluate(&self, intervals: &[Interval], through: Timestamp, results: &mut Vec<Episode>) -> laravel::Result<()> {
+    fn evaluate(
+        &self,
+        intervals: &[Interval],
+        through: Timestamp,
+        previous: Option<Timestamp>,
+        results: &mut Vec<Episode>,
+    ) -> laravel::Result<()> {
         let evaluation = conditions::with_recovery(
             intervals,
             self.duration,
@@ -99,6 +110,11 @@ impl Series<'_> {
                     duration_microseconds: self.duration,
                     window_microseconds: self.window,
                     starts_at: span.from,
+                    replay_from: span.replay_from,
+                    exposure_digest: exposure_digest(intervals, span.from, span.to),
+                    previous_digest: previous
+                        .filter(|&t| span.from < t && t < span.to)
+                        .map(|t| exposure_digest(intervals, span.from, t)),
                     ends_at: span.to,
                     threshold_at: span.threshold_at,
                     active: self.open && span.continuing && span.to == through,
@@ -113,7 +129,23 @@ impl Series<'_> {
     }
 }
 
-pub fn calculate(context: &Context, through: Timestamp) -> laravel::Result<Vec<Episode>> {
+// Compare the already published part even if new measurements offset a correction.
+fn exposure_digest(intervals: &[Interval], from: Timestamp, to: Timestamp) -> String {
+    let first = intervals.partition_point(|v| v.to <= from);
+    let mut digest = Sha256::new();
+    let mut previous = None;
+    for v in intervals[first..].iter().take_while(|v| v.from < to) {
+        if previous != Some(v.state) {
+            digest.update(v.from.max(from).as_nanosecond().to_be_bytes());
+            digest.update([v.state as u8]);
+            previous = Some(v.state);
+        }
+    }
+    digest.update(to.as_nanosecond().to_be_bytes());
+    hex::encode(digest.finalize())
+}
+
+pub fn calculate(context: &Context, through: Timestamp, previous: Option<Timestamp>) -> laravel::Result<Vec<Episode>> {
     let mut results = vec![];
     for (scope, stream) in &context.streams {
         let intervals: Vec<_> = stream
@@ -138,7 +170,7 @@ pub fn calculate(context: &Context, through: Timestamp) -> laravel::Result<Vec<E
             rule: json!(stream.rule),
             open: stream.open_at_end,
         }
-        .evaluate(&intervals, through, &mut results)?;
+        .evaluate(&intervals, through, previous, &mut results)?;
         for episode in &mut results[start..] {
             episode.authority = Some(
                 context
@@ -163,6 +195,7 @@ pub async fn sensors(
     chamber: i64,
     since: Option<Timestamp>,
     through: Timestamp,
+    previous: Option<Timestamp>,
     results: &mut Vec<Episode>,
 ) -> laravel::Result<bool> {
     let versions = alert_rules::versions(chamber, since).await?;
@@ -222,7 +255,7 @@ pub async fn sensors(
                     open: version.until.is_none_or(|at| at > through)
                         && placement.ends_at.is_none_or(|at| at > through),
                 }
-                .evaluate(&intervals, through, results)?;
+                .evaluate(&intervals, through, previous, results)?;
             }
         }
     }

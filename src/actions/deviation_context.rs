@@ -46,7 +46,7 @@ impl Authority {
             mappings.extend(interval.samples.iter().map(|s| s.mapping_revision_id));
             lots.extend(interval.portions.iter().filter_map(|p| p.lot_revision_id));
         }
-        json!({"plan_revision_id":self.plan_revision_id,"mapping_revision_ids":mappings,
+        json!({"plan_version_id":stream.plan_version_id,"mapping_revision_ids":mappings,
             "movement_revision_ids":self.movements_by_lot.get(&stream.lot_id).map(Vec::as_slice).unwrap_or_default(),
             "lot_revision_ids":lots})
     }
@@ -55,6 +55,7 @@ impl Authority {
 #[derive(Serialize)]
 pub struct Stream {
     pub lot_id: i64,
+    pub plan_version_id: i64,
     pub metric: String,
     pub rule: Rule,
     pub intervals: Vec<Interval>,
@@ -263,6 +264,7 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
                 let scope = format!("measured:{chamber}:{lot}:{}", rule.id);
                 let stream = result.streams.entry(scope).or_insert_with(|| Stream {
                     lot_id: lot,
+                    plan_version_id: version,
                     metric: metric.into(),
                     rule,
                     intervals: vec![],

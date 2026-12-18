@@ -405,18 +405,30 @@ async fn relocate_temperature_sensor(s: &Setup, chamber: i64) -> laravel::Result
 }
 
 async fn heat_rules_408(app: &Application) -> laravel::Result<(Setup, i64, Timestamp)> {
+    configure_408(
+        app,
+        &[(15, "warning", false), (30, "error", false), (60, "error", true)],
+        10,
+    )
+    .await
+}
+
+async fn configure_408(
+    app: &Application,
+    levels: &[(i32, &str, bool)],
+    recovery: i32,
+) -> laravel::Result<(Setup, i64, Timestamp)> {
     let s = setup(app, None).await?;
     let chamber = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-408'")
         .scalar::<i64>()
         .await?
         .unwrap();
     relocate_temperature_sensor(&s, chamber).await?;
-    let rules: Vec<_> = [(15, "warning", false), (30, "error", false), (60, "error", true)]
-        .into_iter()
+    let rules: Vec<_> = levels.iter()
         .map(|(minutes, severity, open)| {
             json!({
                 "key":format!("calor_{minutes}"), "metric":"temperature", "condition":"above", "maximum":"6",
-                "duration_minutes":minutes, "response":{"severity":severity,"open_incident":open,"recovery_minutes":10}
+                "duration_minutes":minutes, "response":{"severity":severity,"open_incident":open,"recovery_minutes":recovery}
             })
         })
         .collect();
@@ -431,6 +443,174 @@ async fn heat_rules_408(app: &Application) -> laravel::Result<(Setup, i64, Times
         .unwrap()
         .parse::<Timestamp>()?;
     Ok((s, chamber, start))
+}
+
+#[laravel::test]
+async fn lost_proof_replays_the_possible_exposure_before_the_gap(app: Application) -> laravel::Result<()> {
+    let (s, chamber, start) = configure_408(&app, &[(15, "error", true)], 0).await?;
+    app.travel_to(start.checked_add(32.minutes())?);
+    let mut hot = vec![];
+    for m in [0, 5, 15, 20, 25] {
+        hot.push(window("temperature", "7", start.checked_add(m.minutes())?));
+    }
+    receive(&s, hot).await?;
+    process().await?;
+    app.assert_database_count("incidents", 1).await;
+    app.travel(1.seconds());
+    receive(&s, vec![window("temperature", "4", start.checked_add(25.minutes())?)]).await?;
+    process().await?;
+    let path = format!("/api/alerts?chamber_id={chamber}");
+    let warning = app.get(&path).token(&s.token).await;
+    warning
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.condition", "uncertain");
+    let alert = &warning.json()["data"][0];
+    let detail = format!("/api/alerts/{}", alert["id"]);
+    let before = app.get(&detail).token(&s.token).await;
+    before
+        .assert_ok()
+        .assert_json_path("starts_at", "2026-12-08T11:05:00+00:00")
+        .assert_json_path("threshold_at", "2026-12-08T11:20:00+00:00")
+        .assert_json_path("ends_at", "2026-12-08T11:30:00+00:00")
+        .assert_json_path("details.measured_microseconds", 1_200_000_000);
+    db::query!("SELECT request_evaluation({chamber},'epoch')")
+        .statement()
+        .await?;
+    process().await?;
+    app.get(&detail).token(&s.token).await.assert_exact_json(before.json());
+    Ok(())
+}
+
+#[laravel::test]
+async fn later_heat_cannot_mask_a_correction_to_a_closed_case(app: Application) -> laravel::Result<()> {
+    let (s, _, start) = configure_408(&app, &[(10, "error", true)], 10).await?;
+    app.travel_to(start.checked_add(17.minutes())?);
+    let mut hot = vec![];
+    for m in [0, 5, 10] {
+        hot.push(window("temperature", "7", start.checked_add(m.minutes())?));
+    }
+    receive(&s, hot).await?;
+    process().await?;
+    let id = incidents::list(None, None, 10).await?["data"][0]["id"]
+        .as_i64()
+        .unwrap();
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
+    app.travel(5.minutes());
+    receive(
+        &s,
+        vec![
+            window("temperature", "4", start.checked_add(10.minutes())?),
+            window("temperature", "7", start.checked_add(15.minutes())?),
+        ],
+    )
+    .await?;
+    process().await?;
+    let case = incidents::show(id).await?;
+    assert_eq!(case["data"]["new_evidence_since_closure"], true);
+    assert_eq!(
+        case["data"]["deviation"]["details"]["measured_microseconds"],
+        900_000_000
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn deleting_a_case_keeps_the_alert_without_a_broken_link(app: Application) -> laravel::Result<()> {
+    let s = setup(&app, None).await?;
+    readings(&s, Some("9")).await?;
+    process().await?;
+    let case = temperature_incident(&s).await?;
+    let alert = &case["deviation"]["id"];
+    app.delete(format!("/api/incidents/{}", case["id"]))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"reason":"Duplicada"}))
+        .await
+        .assert_ok();
+    app.get("/api/alerts")
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.incident_id", Value::Null);
+    app.get(format!("/api/alerts/{alert}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("incident_id", Value::Null);
+    Ok(())
+}
+
+#[laravel::test]
+async fn new_occupants_do_not_hide_a_deviation_but_changed_limits_make_it_unknown(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, None).await?;
+    let start = laravel::now().timestamp();
+    app.travel(2.minutes());
+    let placed = stock::place(
+        s.actor,
+        s.chamber,
+        "SECOND",
+        "5",
+        "2026-12-01".parse()?,
+        "2026-12-08".parse()?,
+    )
+    .await?;
+    app.travel(5.minutes());
+    receive(&s, vec![window("temperature", "9", start)]).await?;
+    let path = format!("/api/chambers/{}/conditions", s.chamber);
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("status", "outside")
+        .assert_json_path("outside_minutes_24h", 5);
+    app.post(format!("/api/chambers/{}/manual-setpoints", s.chamber))
+        .token(&s.token)
+        .json(json!({
+            "command_id":str::uuid(),"expected_revision":placed["setpoint"]["revision"],"reason":"Cambio de límites",
+            "limits":{"temperature_min":"4","temperature_max":"10","humidity_min":"60","humidity_max":"80"}
+        }))
+        .await
+        .assert_ok();
+    app.travel(5.minutes());
+    receive(&s, vec![window("temperature", "9", start.checked_add(5.minutes())?)]).await?;
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("status", "unknown")
+        .assert_json_path("outside_minutes_24h", 5);
+    Ok(())
+}
+
+#[laravel::test]
+async fn later_plan_publication_does_not_revise_an_ended_closed_case(app: Application) -> laravel::Result<()> {
+    let s = setup(&app, None).await?;
+    readings(&s, Some("9")).await?;
+    correct_temperature(&app, &s, 11, "6").await?;
+    process().await?;
+    let incident = temperature_incident(&s).await?;
+    assert_eq!(incident["fact_status"], "ended");
+    let id = incident["id"].as_i64().unwrap();
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
+    app.travel(10.minutes());
+    let version = publish_plan(&s,json!([{"name":"Next","duration_days":null,"temperature_min":"3","temperature_max":"5","humidity_min":"60","humidity_max":"80"}])).await?;
+    chamber_plans::activate(
+        s.chamber,
+        version,
+        s.actor,
+        str::uuid(),
+        "Prueba",
+        laravel::now().timestamp(),
+    )
+    .await?;
+    process().await?;
+    let case = incidents::show(id).await?;
+    assert_eq!(case["data"]["revision"], 2);
+    assert_eq!(case["data"]["new_evidence_since_closure"], false);
+    Ok(())
 }
 
 #[laravel::test]
@@ -1201,11 +1381,17 @@ async fn replaying_an_ancestor_recalculates_historical_stays_and_retracts_descen
 }
 
 async fn replace_plan(s: &Setup, steps: Value) -> laravel::Result<()> {
+    let version = publish_plan(s, steps).await?;
+    schedule::starting(s.chamber, s.actor, Some(version), "2026-12-08").await?;
+    Ok(())
+}
+
+async fn publish_plan(s: &Setup, steps: Value) -> laravel::Result<i64> {
     let plan = db::query!("SELECT id FROM plans WHERE code = 'conditions'")
         .scalar::<i64>()
         .await?
         .unwrap();
-    let version = plans::publish(
+    plans::publish(
         plan,
         s.actor,
         &plans::Publication {
@@ -1216,9 +1402,7 @@ async fn replace_plan(s: &Setup, steps: Value) -> laravel::Result<()> {
             steps: serde_json::from_value(steps)?,
         },
     )
-    .await?;
-    schedule::starting(s.chamber, s.actor, Some(version), "2026-12-08").await?;
-    Ok(())
+    .await
 }
 
 #[laravel::test]

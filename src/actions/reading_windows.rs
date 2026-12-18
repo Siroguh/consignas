@@ -96,7 +96,7 @@ pub async fn receive(source: i64, payload: &[u8]) -> laravel::Result<Value> {
                     IS DISTINCT FROM (EXCLUDED.sample_count,EXCLUDED.numeric_count,EXCLUDED.value_sum,EXCLUDED.minimum,EXCLUDED.maximum,
                         EXCLUDED.first_observed_at,EXCLUDED.last_observed_at) THEN 1 ELSE 0 END
              WHERE (
-                (sensor_reading_windows.numeric_count=0 AND EXCLUDED.numeric_count>0)
+                (sensor_reading_windows.lane<>EXCLUDED.lane AND sensor_reading_windows.numeric_count=0 AND EXCLUDED.numeric_count>0)
                 OR (sensor_reading_windows.lane='history' AND EXCLUDED.lane='live' AND EXCLUDED.numeric_count>0)
                 OR (sensor_reading_windows.lane=EXCLUDED.lane
                     AND sensor_reading_windows.generated_at < EXCLUDED.generated_at
