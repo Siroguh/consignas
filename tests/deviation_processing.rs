@@ -382,9 +382,7 @@ async fn chamber_rules_escalate_recover_and_preserve_managed_sensor_incidents(ap
     Ok(())
 }
 
-#[laravel::test]
-async fn empty_chamber_distinguishes_invalid_samples_from_missing_values(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+async fn relocate_temperature_sensor(s: &Setup, chamber: i64) -> laravel::Result<()> {
     sensor_mappings::publish(
         s.temperature,
         s.actor,
@@ -393,7 +391,7 @@ async fn empty_chamber_distinguishes_invalid_samples_from_missing_values(app: Ap
             expected_revision: 1,
             reason: "Traslado de sonda".into(),
             intervals: vec![sensor_mappings::Interval {
-                chamber_id: s.other,
+                chamber_id: chamber,
                 starts_at: None,
                 ends_at: None,
                 position: 1,
@@ -403,6 +401,234 @@ async fn empty_chamber_distinguishes_invalid_samples_from_missing_values(app: Ap
         },
     )
     .await?;
+    Ok(())
+}
+
+async fn heat_rules_408(app: &Application) -> laravel::Result<(Setup, i64, Timestamp)> {
+    let s = setup(app, None).await?;
+    let chamber = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-408'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    relocate_temperature_sensor(&s, chamber).await?;
+    let rules: Vec<_> = [(15, "warning", false), (30, "error", false), (60, "error", true)]
+        .into_iter()
+        .map(|(minutes, severity, open)| {
+            json!({
+                "key":format!("calor_{minutes}"), "metric":"temperature", "condition":"above", "maximum":"6",
+                "duration_minutes":minutes, "response":{"severity":severity,"open_incident":open,"recovery_minutes":10}
+            })
+        })
+        .collect();
+    let publication = app
+        .post(format!("/api/chambers/{chamber}/alert-rule-versions"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Simulación 408","rules":rules}))
+        .await;
+    publication.assert_ok();
+    let start = publication.json()["effective_at"]
+        .as_str()
+        .unwrap()
+        .parse::<Timestamp>()?;
+    Ok((s, chamber, start))
+}
+
+#[laravel::test]
+async fn chamber_408_escalates_sustained_heat_and_recovers_without_closing_the_case(
+    app: Application,
+) -> laravel::Result<()> {
+    let (s, chamber, start) = heat_rules_408(&app).await?;
+    let path = format!("/api/alerts?active=true&chamber_id={chamber}");
+    for minute in (5..=70).step_by(5) {
+        app.travel_to(start.checked_add((minute + 2).minutes())?);
+        let value = if minute <= 60 { "7" } else { "4.5" };
+        receive(
+            &s,
+            vec![window("temperature", value, start.checked_add((minute - 5).minutes())?)],
+        )
+        .await?;
+        process().await?;
+        let active = app.get(&path).token(&s.token).await;
+        active.assert_ok();
+        let data = active.json();
+        let alerts = data["data"].as_array().unwrap();
+        let count = |severity: &str| alerts.iter().filter(|a| a["severity"] == severity).count();
+        assert_eq!(count("warning"), usize::from((15..70).contains(&minute)));
+        assert_eq!(
+            count("error"),
+            match minute {
+                30..60 => 1,
+                60..70 => 2,
+                _ => 0,
+            }
+        );
+        app.assert_database_count("incidents", if minute >= 60 { 1 } else { 0 })
+            .await;
+    }
+    let cases = incidents::list(None, None, 10).await?;
+    let case = &cases["data"][0];
+    assert_eq!(case["chamber_id"], chamber);
+    assert_eq!(case["fact_status"], "ended");
+    assert_eq!(case["status"], "open");
+    Ok(())
+}
+
+#[laravel::test]
+async fn chamber_408_correction_preserves_the_operators_decision_and_original_evidence(
+    app: Application,
+) -> laravel::Result<()> {
+    let (s, _, start) = heat_with_gap_408(&app).await?;
+    let gap = |value: &str| -> laravel::Result<_> {
+        Ok(vec![
+            window("temperature", value, start.checked_add(25.minutes())?),
+            window("temperature", value, start.checked_add(30.minutes())?),
+        ])
+    };
+    receive(&s, gap("7")?).await?;
+    process().await?;
+    let cases = app.get("/api/incidents").token(&s.token).await;
+    cases.assert_ok().assert_json_count_at("data", 1);
+    let path = format!("/api/incidents/{}", cases.json()["data"][0]["id"]);
+    let original = app.get(&path).token(&s.token).await.json();
+    let note = "Revisada la sonda de la 408.";
+    app.post(format!("{path}/actions"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"description":note}))
+        .await
+        .assert_ok();
+    app.patch(format!("{path}/management"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"status":"closed"}))
+        .await
+        .assert_ok();
+    app.travel(1.hours());
+    receive(&s, gap("4.5")?).await?;
+    process().await?;
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.status", "closed")
+        .assert_json_path("data.fact_status", "superseded");
+    app.get(format!("{path}/actions"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.description", note);
+    let history = app.get(format!("{path}/revisions")).token(&s.token).await;
+    history
+        .assert_ok()
+        .assert_json_count_at("data", 3)
+        .assert_json_path("data.1.status", "closed")
+        .assert_json_path("data.2.fact_status", "active");
+    assert_eq!(
+        history.json()["data"][2]["deviation_evidence"],
+        original["data"]["deviation"]
+    );
+    app.assert_database_count("incidents", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn chamber_408_recovered_heat_confirms_one_case_even_after_redelivery(app: Application) -> laravel::Result<()> {
+    let (s, chamber, start) = heat_with_gap_408(&app).await?;
+    let recovered = vec![
+        window("temperature", "7", start.checked_add(25.minutes())?),
+        window("temperature", "7", start.checked_add(30.minutes())?),
+    ];
+    for _ in 0..2 {
+        receive(&s, recovered.clone()).await?;
+        process().await?;
+        app.assert_database_count("incidents", 1).await;
+        app.assert_database_count("incident_revisions", 1).await;
+    }
+    let cases = incidents::list(None, None, 10).await?;
+    let case = incidents::show(cases["data"][0]["id"].as_i64().unwrap()).await?;
+    let alert = &case["data"]["deviation"];
+    assert_eq!(alert["chamber_id"], chamber);
+    assert_eq!(
+        alert["threshold_at"].as_str().unwrap().parse::<Timestamp>()?,
+        start.checked_add(60.minutes())?
+    );
+    assert_eq!(alert["details"]["measured_microseconds"], 3_600_000_000_i64);
+    assert_eq!(alert["details"]["unknown_microseconds"], 0);
+    app.get(format!("/api/alerts?chamber_id={chamber}&condition=uncertain"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn chamber_408_recovered_normal_values_split_the_heat_into_two_short_warnings(
+    app: Application,
+) -> laravel::Result<()> {
+    let (s, chamber, start) = heat_with_gap_408(&app).await?;
+    receive(
+        &s,
+        vec![
+            window("temperature", "4.5", start.checked_add(25.minutes())?),
+            window("temperature", "4.5", start.checked_add(30.minutes())?),
+        ],
+    )
+    .await?;
+    process().await?;
+    app.get(format!("/api/alerts?chamber_id={chamber}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2)
+        .assert_json_path("data.0.severity", "warning")
+        .assert_json_path("data.0.condition", "above")
+        .assert_json_path("data.0.active", true)
+        .assert_json_path("data.1.severity", "warning")
+        .assert_json_path("data.1.condition", "above")
+        .assert_json_path("data.1.active", false);
+    app.assert_database_count("incidents", 0).await;
+    Ok(())
+}
+
+async fn heat_with_gap_408(app: &Application) -> laravel::Result<(Setup, i64, Timestamp)> {
+    let (s, chamber, start) = heat_rules_408(app).await?;
+    app.travel_to(start.checked_add(62.minutes())?);
+    let mut measured = vec![];
+    for minute in (0..60).step_by(5).filter(|m| !(25..35).contains(m)) {
+        measured.push(window("temperature", "7", start.checked_add(minute.minutes())?));
+    }
+    receive(&s, measured).await?;
+    process().await?;
+    app.get(format!(
+        "/api/sensors/{}/quality?from={start}&to={}",
+        s.temperature,
+        start.checked_add(60.minutes())?
+    ))
+    .token(&s.token)
+    .await
+    .assert_ok()
+    .assert_json_count_at("data", 1)
+    .assert_json_path("data.0.windows", 2)
+    .assert_json_path("data.0.needs_recovery", true);
+    let path = format!("/api/alerts?chamber_id={chamber}&active=true");
+    app.get(format!("{path}&condition=uncertain"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2);
+    app.get(format!("{path}&severity=error"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    app.assert_database_count("incidents", 0).await;
+    Ok((s, chamber, start))
+}
+
+#[laravel::test]
+async fn empty_chamber_distinguishes_invalid_samples_from_missing_values(app: Application) -> laravel::Result<()> {
+    let s = setup(&app, None).await?;
+    relocate_temperature_sensor(&s, s.other).await?;
     app.get("/api/alert-conditions")
         .token(&s.token)
         .await
