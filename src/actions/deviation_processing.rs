@@ -1,11 +1,9 @@
-use laravel::db;
-use laravel::prelude::*;
-use laravel::time::Timestamp;
+use laravel::{db, prelude::*, time::Timestamp};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::{
-    deviation_context::{self, Context},
+    conditions,
+    deviation_context::{self, POLICY},
     deviation_episodes::{self, Episode},
     incidents, plan_stages,
 };
@@ -14,7 +12,9 @@ use super::{
 pub struct Claim {
     pub chamber_id: i64,
     pub lease_token: i64,
-    pub generation: i64,
+    input_version: i64,
+    evaluated_through: Option<Timestamp>,
+    pending_from: Option<Timestamp>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,273 +26,322 @@ pub enum Outcome {
 
 pub struct Prepared {
     through: Timestamp,
-    context: Context,
+    frontier: Option<Timestamp>,
+    ongoing: bool,
     episodes: Vec<Episode>,
+    authority: Value,
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("The deviation evaluation lease expired before publication")]
+#[error("The evaluation lease expired before publication")]
 struct ExpiredLease;
 
 pub async fn claim() -> laravel::Result<Option<Claim>> {
     let now = laravel::now();
     let until = now.plus(5.minutes());
-    db::query!(
-        "INSERT INTO deviation_work(chamber_id,available_at)
-        SELECT c.id,{now} FROM chambers c WHERE c.kind <> 'terminal'
-        AND EXISTS(SELECT 1 FROM lot_portions p WHERE p.chamber_id = c.id) ON CONFLICT DO NOTHING"
-    )
-    .insert()
-    .await?;
     db::query!("WITH candidate AS (
-            SELECT w.chamber_id,g.generation FROM deviation_work w CROSS JOIN deviation_generation g
-            WHERE w.available_at <= {now} AND (w.leased_until IS NULL OR w.leased_until <= {now})
-                AND (w.evaluated_generation < g.generation OR w.next_due_at <= {now})
-            ORDER BY w.available_at,w.chamber_id FOR UPDATE OF w SKIP LOCKED LIMIT 1
-        ) UPDATE deviation_work w SET lease_token = lease_token+1,leased_until = {until},attempts = attempts+1,last_error = NULL
-        FROM candidate c WHERE w.chamber_id = c.chamber_id RETURNING w.chamber_id,w.lease_token,c.generation")
+            SELECT chamber_id FROM deviation_work WHERE available_at<={now} AND (leased_until IS NULL OR leased_until<={now})
+                AND (evaluated_generation<input_version OR next_due_at<={now})
+            ORDER BY available_at,chamber_id FOR UPDATE SKIP LOCKED LIMIT 1
+        ) UPDATE deviation_work w SET lease_token=lease_token+1,leased_until={until},attempts=attempts+1,last_error=NULL
+        FROM candidate c WHERE w.chamber_id=c.chamber_id RETURNING w.chamber_id,w.lease_token,w.input_version,w.evaluated_through,w.pending_from")
         .update_returning_as().await
 }
 
 pub async fn prepare(claim: &Claim) -> laravel::Result<Prepared> {
-    let through = Timestamp::from_microsecond((laravel::now().timestamp().as_nanosecond() / 1000) as i64)?;
-    let context = deviation_context::build(claim.chamber_id, through).await?;
-    let episodes = deviation_episodes::calculate(&context, through)?;
+    let through = conditions::closed_at(laravel::now().timestamp().checked_sub(2.minutes())?)?;
+    let chamber = claim.chamber_id;
+    let frontier = claim
+        .evaluated_through
+        .map(|last| last.min(claim.pending_from.unwrap_or(last)))
+        .filter(|t| t.as_second() > 0);
+    let since = if let Some(at) = frontier {
+        // Include the complete origin of every episode that can cross this cut.
+        let start=db::query!("WITH horizons AS (
+            SELECT coalesce(r.window_hours,r.duration_hours)*60+coalesce((r.response->>'recovery_minutes')::numeric,0) AS minutes
+            FROM plan_deviation_rules r JOIN chamber_plan_intervals i ON i.plan_version_id=r.version_id
+            WHERE i.revision_id=(SELECT id FROM chamber_plan_revisions WHERE chamber_id={chamber} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
+            AND (i.ends_at IS NULL OR i.ends_at>={at})
+            UNION ALL SELECT coalesce(rule->>'window_minutes',rule->>'duration_minutes')::numeric+coalesce((rule->'response'->>'recovery_minutes')::numeric,0)
+            FROM (SELECT rules,lead(effective_at) OVER (ORDER BY revision) AS until FROM alert_rule_versions WHERE chamber_id={chamber}) v
+            CROSS JOIN LATERAL jsonb_array_elements(v.rules) rule WHERE v.until IS NULL OR v.until>={at})
+            SELECT least({at}::timestamptz-coalesce(max(minutes),0)::double precision*interval '1 minute',
+                (SELECT min(least(starts_at,(details->>'replay_from')::timestamptz)) FROM alerts
+                 WHERE chamber_id={chamber} AND NOT withdrawn AND (active OR ends_at>={at}))) FROM horizons")
+            .scalar::<Timestamp>().await?.or_abort(500)?;
+        Some(conditions::closed_at(start)?)
+    } else {
+        None
+    };
+    let context = deviation_context::period(chamber, since, through).await?;
+    let mut episodes = deviation_episodes::calculate(&context, through, claim.evaluated_through)?;
+    let sensors = deviation_episodes::sensors(chamber, since, through, claim.evaluated_through, &mut episodes).await?;
+    episodes.retain(|e| frontier.is_none_or(|t| e.ends_at >= t));
     Ok(Prepared {
         through,
-        context,
+        frontier,
+        ongoing: context.ongoing || sensors,
         episodes,
+        authority: json!(context.authority),
     })
 }
 
 pub async fn publish(claim: &Claim, prepared: &Prepared) -> laravel::Result<Outcome> {
-    let content = json!({"context":prepared.context,"episodes":prepared.episodes});
-    let hash = hex::encode(Sha256::digest(serde_json::to_vec(&content)?));
-    let mut stream_hashes = serde_json::Map::new();
-    for (scope, stream) in &prepared.context.streams {
-        stream_hashes.insert(
-            scope.clone(),
-            json!(hex::encode(Sha256::digest(serde_json::to_vec(stream)?))),
-        );
-    }
-    let stream_hashes = Value::Object(stream_hashes);
-    let result = db::transaction(async |_| {
-        let now = laravel::now();
-        let owned = db::query!("SELECT chamber_id FROM deviation_work WHERE chamber_id = {claim.chamber_id}
-            AND lease_token = {claim.lease_token} AND leased_until > {now} FOR UPDATE").scalar::<i64>().await?;
-        if owned.is_none() { return Ok(Outcome::LostLease); }
-        let generation = db::query!("SELECT generation FROM deviation_generation WHERE id = 1 FOR UPDATE").scalar::<i64>().await?.or_abort(500)?;
-        if generation != claim.generation {
-            db::query!("UPDATE deviation_work SET leased_until = NULL,available_at = {now} WHERE chamber_id = {claim.chamber_id}").update().await?;
+    let chamber = claim.chamber_id;
+    let result=db::transaction(async |_| {
+        let now=laravel::now();
+        let owned=db::query!("SELECT input_version FROM deviation_work WHERE chamber_id={chamber} AND lease_token={claim.lease_token}
+            AND leased_until>{now} FOR UPDATE").scalar::<i64>().await?;
+        let Some(version)=owned else{return Ok(Outcome::LostLease)};
+        if version!=claim.input_version {
+            db::query!("UPDATE deviation_work SET leased_until=NULL,available_at={now} WHERE chamber_id={chamber}").update().await?;
             return Ok(Outcome::Stale);
         }
-        let previous = db::query!("SELECT id,content_sha256 FROM deviation_runs WHERE chamber_id = {claim.chamber_id}
-            AND sealed_at IS NOT NULL ORDER BY id DESC LIMIT 1").select_one_as::<Previous>().await?;
-        if previous.as_ref().is_none_or(|previous| previous.content_sha256 != hash) {
-            let actor = db::query!("SELECT id FROM actors WHERE kind = 'system' AND label = 'Condition evaluation' ORDER BY id LIMIT 1").scalar::<i64>().await?.or_abort(500)?;
-            let previous_id = previous.map(|p| p.id);
-            let reference_count = prepared.context.references.len() as i32;
-            let result_count = prepared.episodes.len() as i32;
-            let policy = prepared.context.policy_version;
-            let run = db::query!("INSERT INTO deviation_runs(chamber_id,previous_id,generation,evaluated_through,recorded_at,actor_id,
-                policy_version,content_sha256,stream_sha256,content,reference_count,result_count)
-                VALUES ({claim.chamber_id},{previous_id},{generation},{prepared.through},{now},{actor},{policy},{hash},{stream_hashes},{content},{reference_count},{result_count}) RETURNING id")
-                .insert_returning_id().await?.or_abort(500)?;
-            let references: Vec<_> = prepared.context.references.iter().enumerate().map(|(ordinal,(kind,id))| {
-                let mut value = json!({"ordinal":ordinal}); value[*kind] = json!(id); value
-            }).collect();
-            let references = json!(references);
-            db::query!("INSERT INTO deviation_run_references(run_id,ordinal,portion_id,plan_revision_id,step_id,rule_id,mapping_revision_id,movement_revision_id,production_command_id,lot_revision_id,summary_id)
-                SELECT {run},r.ordinal,r.portion_id,r.plan_revision_id,r.step_id,r.rule_id,r.mapping_revision_id,r.movement_revision_id,r.production_command_id,r.lot_revision_id,r.summary_id
-                FROM jsonb_to_recordset({references}::jsonb) AS r(ordinal integer,portion_id bigint,plan_revision_id bigint,step_id bigint,
-                    rule_id bigint,mapping_revision_id bigint,movement_revision_id bigint,production_command_id bigint,lot_revision_id bigint,summary_id bigint)").insert().await?;
-            for (position,episode) in prepared.episodes.iter().enumerate() {
-                let position = position as i32;
-                let details = serde_json::to_value(episode)?;
-                db::query!("INSERT INTO deviation_results(run_id,position,lot_id,scope_key,starts_at,ends_at,threshold_at,active,details)
-                    VALUES ({run},{position},{episode.lot_id},{episode.scope_key},{episode.starts_at},{episode.ends_at},{episode.threshold_at},{episode.active},{details})").insert().await?;
-            }
-            reconcile(claim.chamber_id,run,actor,&stream_hashes,&prepared.episodes).await?;
-            db::query!("UPDATE deviation_runs SET sealed_at = {now} WHERE id = {run}").update().await?;
-        }
-        let finished = laravel::now();
-        let next: Option<Timestamp> = prepared.context.ongoing.then(|| finished.plus(1.minute()).timestamp());
-        let updated = db::query!("UPDATE deviation_work SET evaluated_generation = {generation},last_evaluated_at = {finished},
-            leased_until = NULL,next_due_at = {next},available_at = {finished},last_error = NULL
-            WHERE chamber_id = {claim.chamber_id} AND lease_token = {claim.lease_token} AND leased_until > {finished}").update().await?;
-        if updated != 1 { return Err(ExpiredLease.into()); }
+        reconcile(chamber,prepared).await?;
+        let finished=laravel::now();
+        let next=prepared.ongoing.then(||prepared.through.checked_add(7.minutes())).transpose()?;
+        let updated=db::query!("UPDATE deviation_work SET evaluated_generation={version},last_evaluated_at={finished},evaluated_through={prepared.through},
+            pending_from=NULL,leased_until=NULL,next_due_at={next},available_at={finished},last_error=NULL
+            WHERE chamber_id={chamber} AND lease_token={claim.lease_token} AND leased_until>{finished}").update().await?;
+        if updated!=1{return Err(ExpiredLease.into());}
         Ok(Outcome::Completed)
     }).await;
     match result {
         Err(error) if error.is::<ExpiredLease>() => Ok(Outcome::LostLease),
-        result => result,
+        other => other,
     }
 }
 
-async fn reconcile(
-    chamber: i64,
-    run: i64,
-    actor: i64,
-    stream_hashes: &Value,
-    desired: &[Episode],
-) -> laravel::Result<()> {
-    let old = db::query!(
-        "SELECT i.id,d.scope_key,d.starts_at,d.ends_at,d.threshold_at,d.details->>'mode' AS mode,d.details,
-        calculation.stream_sha256->>d.scope_key AS stream_hash FROM incidents i
-        JOIN LATERAL (SELECT fact_status,deviation_run_id,deviation_result_position FROM incident_revisions
-            WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
-        JOIN deviation_results d ON d.run_id = r.deviation_run_id AND d.position = r.deviation_result_position
-        JOIN deviation_runs calculation ON calculation.id = d.run_id
-        WHERE i.chamber_id = {chamber} AND r.fact_status <> 'superseded' ORDER BY i.id"
-    )
-    .select_as::<Existing>()
-    .await?;
-    for existing in &old {
-        incidents::lock(existing.id).await?;
+#[derive(db::FromRow)]
+struct Existing {
+    id: i64,
+    incident_id: Option<i64>,
+    scope_key: String,
+    starts_at: Timestamp,
+    threshold_at: Timestamp,
+    ends_at: Timestamp,
+    active: bool,
+    #[db(json)]
+    details: Value,
+}
+
+impl Existing {
+    async fn preserve(&self) -> laravel::Result<()> {
+        if self.incident_id.is_none() {
+            let now = laravel::now();
+            db::query!("INSERT INTO alert_corrections(alert_id,recorded_at,evidence) SELECT id,{now},to_jsonb(a) FROM alerts a WHERE id={self.id}").insert().await?;
+        }
+        Ok(())
     }
-    let matches: Vec<Vec<usize>> = desired
+
+    fn overlaps(&self, e: &Episode) -> bool {
+        let cumulative = e.mode == "cumulative";
+        let old = if cumulative { self.threshold_at } else { self.starts_at };
+        let new = if cumulative { e.threshold_at } else { e.starts_at };
+        self.scope_key == e.scope_key
+            && (self.threshold_at == e.threshold_at || (old < e.ends_at && new < self.ends_at))
+    }
+}
+
+async fn reconcile(chamber: i64, p: &Prepared) -> laravel::Result<()> {
+    let old=db::query!("SELECT id,incident_id,scope_key,starts_at,ends_at,threshold_at,active,details FROM alerts
+        WHERE chamber_id={chamber} AND NOT withdrawn AND ({p.frontier}::timestamptz IS NULL OR active OR ends_at>={p.frontier}) ORDER BY id").select_as::<Existing>().await?;
+    if p.episodes.is_empty() && old.is_empty() {
+        return Ok(());
+    }
+    let actor =
+        db::query!("SELECT id FROM actors WHERE kind='system' AND label='Condition evaluation' ORDER BY id LIMIT 1")
+            .scalar::<i64>()
+            .await?
+            .or_abort(500)?;
+    for id in old.iter().filter_map(|v| v.incident_id) {
+        incidents::lock(id).await?;
+    }
+    let mut degrees = vec![0; old.len()];
+    let matches: Vec<Vec<_>> = p
+        .episodes
         .iter()
-        .map(|episode| {
+        .map(|e| {
             old.iter()
                 .enumerate()
-                .filter(|(_, old)| {
-                    let old_start = if old.mode == "cumulative" {
-                        old.threshold_at
-                    } else {
-                        old.starts_at
-                    };
-                    let new_start = if episode.mode == "cumulative" {
-                        episode.threshold_at
-                    } else {
-                        episode.starts_at
-                    };
-                    old.scope_key == episode.scope_key
-                        && (old.threshold_at == episode.threshold_at
-                            || (old_start < episode.ends_at && new_start < old.ends_at))
+                .filter_map(|(i, v)| {
+                    if !v.overlaps(e) {
+                        return None;
+                    }
+                    degrees[i] += 1;
+                    Some(i)
                 })
-                .map(|(index, _)| index)
                 .collect()
         })
         .collect();
-    let degrees: Vec<_> = (0..old.len())
-        .map(|index| matches.iter().filter(|m| m.contains(&index)).count())
-        .collect();
-    let mut reused = Vec::new();
-    let mut created = Vec::new();
-    for (position, episode) in desired.iter().enumerate() {
-        let position_i32 = position as i32;
-        let reuse = matches[position]
-            .first()
-            .copied()
-            .filter(|index| matches[position].len() == 1 && degrees[*index] == 1);
-        let now = laravel::now();
-        let detection = format!("deviation:{run}:{position}");
-        let id = if let Some(index) = reuse {
-            reused.push(old[index].id);
-            old[index].id
-        } else {
-            db::query!("INSERT INTO incidents(category,origin,chamber_id,detection_key,scope_key,actor_id,recorded_at)
-                VALUES ('measured_deviation','automatic',{chamber},{detection},{episode.scope_key},{actor},{now}) RETURNING id")
-                .insert_returning_id().await?.or_abort(500)?
+    let mut reused = vec![false; old.len()];
+    for (episode, indices) in p.episodes.iter().zip(matches) {
+        let previous = match indices.as_slice() {
+            &[i] if degrees[i] == 1 && old[i].incident_id.is_some() == episode.open_incident => {
+                reused[i] = true;
+                Some(&old[i])
+            }
+            _ => None,
         };
-        if let Some(index) = reuse
-            && old[index].details == serde_json::to_value(episode)?
-            && stream_hashes[&episode.scope_key].as_str() == Some(old[index].stream_hash.as_str())
-        {
-            created.push(id);
+        let incident = store(chamber, actor, episode, previous).await?;
+        let Some(next) = incident.filter(|_| previous.is_none()) else {
             continue;
-        }
-        let previous = incidents::latest(id).await?;
-        let metric = if episode.metric == "temperature" {
-            "Temperatura"
-        } else {
-            "Humedad"
         };
-        let title = if episode.measured_microseconds == 0 {
-            format!("{metric}: falta de datos fuera del tiempo permitido")
-        } else {
-            format!("{metric} fuera de rango")
-        };
-        let snapshot = incidents::Snapshot {
-            title,
-            description:"Se ha alcanzado la duración permitida por la regla del plan natural del lote. La falta de datos cuenta como tiempo fuera de rango y se distingue de las mediciones. La evidencia conserva sensores, porciones, reglas y revisiones utilizadas.".into(),
-            occurred_on:episode.starts_at.in_tz(plan_stages::TIMEZONE)?.date(),
-            status:previous.as_ref().map_or_else(|| "open".into(),|p| p.snapshot.status.clone()),
-            fact_status:if episode.active { "active" } else { "ended" }.into(),
-            ended_on:if episode.active { None } else { Some(episode.ends_at.in_tz(plan_stages::TIMEZONE)?.date()) },
-            setpoint_history_id:None,
-            deviation_run_id:Some(run),deviation_result_position:Some(position_i32),lot_ids:vec![episode.lot_id],findings:vec![],
-            recalculation_run_id:Some(run),
-        };
-        incidents::append(id, actor, None, &snapshot).await?;
-        if matches[position].is_empty() {
-            let scope = &episode.scope_key;
+        if indices.is_empty() {
             let start = if episode.mode == "cumulative" {
                 episode.threshold_at
             } else {
                 episode.starts_at
             };
-            db::query!("INSERT INTO deviation_incident_links(run_id,previous_incident_id,next_incident_id,relation)
-                SELECT {run},i.id,{id},'recomputed' FROM incidents i
-                JOIN LATERAL(SELECT * FROM incident_revisions WHERE incident_id=i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
-                JOIN deviation_results d ON d.run_id=r.deviation_run_id AND d.position=r.deviation_result_position
-                WHERE i.chamber_id={chamber} AND i.id<>{id} AND r.fact_status='superseded' AND d.scope_key={scope}
-                AND (d.threshold_at={episode.threshold_at} OR
-                    (CASE WHEN d.details->>'mode'='cumulative' THEN d.threshold_at ELSE d.starts_at END < {episode.ends_at} AND {start}<d.ends_at))")
-                .insert().await?;
+            db::query!("INSERT INTO deviation_incident_links(previous_incident_id,next_incident_id,relation)
+                SELECT incident_id,{next},'recomputed' FROM alerts WHERE chamber_id={chamber} AND withdrawn AND incident_id IS NOT NULL
+                AND scope_key={episode.scope_key} AND (threshold_at={episode.threshold_at} OR
+                (CASE WHEN details->>'mode'='cumulative' THEN threshold_at ELSE starts_at END < {episode.ends_at} AND {start}<ends_at))").insert().await?;
         }
-        created.push(id);
-    }
-    for existing in &old {
-        if reused.contains(&existing.id) {
-            continue;
-        }
-        let mut snapshot = incidents::latest(existing.id).await?.or_abort(500)?.snapshot;
-        snapshot.fact_status = "superseded".into();
-        snapshot.ended_on = None;
-        snapshot.recalculation_run_id = Some(run);
-        incidents::append(existing.id, actor, None, &snapshot).await?;
-    }
-    for (position, indices) in matches.iter().enumerate() {
-        for index in indices {
-            let previous = old[*index].id;
-            let next = created[position];
-            if previous == next {
-                continue;
-            }
+        for &i in &indices {
+            let Some(prior) = old[i].incident_id else { continue };
             let relation = if indices.len() > 1 {
                 "merged"
-            } else if degrees[*index] > 1 {
+            } else if degrees[i] > 1 {
                 "split"
             } else {
                 "recomputed"
             };
-            db::query!(
-                "INSERT INTO deviation_incident_links(run_id,previous_incident_id,next_incident_id,relation)
-                VALUES ({run},{previous},{next},{relation})"
-            )
-            .insert()
-            .await?;
+            db::query!("INSERT INTO deviation_incident_links(previous_incident_id,next_incident_id,relation) VALUES ({prior},{next},{relation})").insert().await?;
+        }
+    }
+    for (existing, keep) in old.iter().zip(reused) {
+        if keep {
+            continue;
+        }
+        existing.preserve().await?;
+        db::query!("UPDATE alerts SET withdrawn=true,active=false,details=details || jsonb_build_object('active',false,'withdrawal_authority',{p.authority}::jsonb,'withdrawal_policy',{POLICY}::text) WHERE id={existing.id}").update().await?;
+        if let Some(id) = existing.incident_id {
+            let mut snapshot = incidents::latest(id).await?.or_abort(500)?.snapshot;
+            snapshot.fact_status = "superseded".into();
+            snapshot.ended_on = None;
+            snapshot.description =
+                "Hecho retirado al reevaluar los datos y las reglas aplicables. Se conserva la conclusión anterior."
+                    .into();
+            snapshot.recalculation_run_id = None;
+            incidents::append(id, actor, None, &snapshot).await?;
         }
     }
     Ok(())
 }
 
+async fn store(chamber: i64, actor: i64, e: &Episode, previous: Option<&Existing>) -> laravel::Result<Option<i64>> {
+    let details = json!(e);
+    let mut incident = previous.and_then(|v| v.incident_id);
+    if let Some(old) = previous {
+        if old.details == details {
+            return Ok(incident);
+        }
+        // The replay boundary is a lookup hint, not evidence about the confirmed period.
+        let mut published = old.details.clone();
+        published["replay_from"] = details["replay_from"].clone();
+        let progress = published == details
+            || (old.active
+                && e.active
+                && e.ends_at > old.ends_at
+                && old.starts_at == e.starts_at
+                && old.threshold_at == e.threshold_at
+                && e.previous_digest
+                    .as_deref()
+                    .is_some_and(|digest| old.details["exposure_digest"] == digest)
+                && old.details["rule"] == details["rule"]
+                && old.details["authority"] == details["authority"]
+                && (old.details["unknown_microseconds"] == 0) == (e.unknown_microseconds == 0)
+                && old.details["unknown_microseconds"]
+                    .as_i64()
+                    .is_some_and(|n| n <= e.unknown_microseconds)
+                && old.details["measured_microseconds"]
+                    .as_i64()
+                    .is_some_and(|n| n <= e.measured_microseconds));
+        if !progress {
+            old.preserve().await?;
+        }
+        db::query!("UPDATE alerts SET starts_at={e.starts_at},threshold_at={e.threshold_at},ends_at={e.ends_at},active={e.active},
+            policy_version={POLICY},details={details} WHERE id={old.id}").update().await?;
+        if progress {
+            return Ok(incident);
+        }
+    } else {
+        if e.open_incident {
+            let key = format!("alert:{}", laravel::str::uuid());
+            let category = match e.condition.as_str() {
+                "plan_outside" => "measured_deviation",
+                "missing" | "invalid" => "coverage_gap",
+                _ => "sensor_condition",
+            };
+            let now = laravel::now();
+            incident = Some(
+                db::query!(
+                    "INSERT INTO incidents(category,origin,chamber_id,detection_key,scope_key,actor_id,recorded_at)
+                VALUES ({category},'automatic',{chamber},{key},{e.scope_key},{actor},{now}) RETURNING id"
+                )
+                .insert_returning_id()
+                .await?
+                .or_abort(500)?,
+            );
+        }
+        db::query!("INSERT INTO alerts(incident_id,chamber_id,lot_id,sensor_id,scope_key,policy_version,severity,condition,starts_at,threshold_at,ends_at,active,details)
+            VALUES ({incident},{chamber},{e.lot_id},{e.sensor_id},{e.scope_key},{POLICY},{e.severity},{e.condition},{e.starts_at},{e.threshold_at},{e.ends_at},{e.active},{details})").insert().await?;
+    }
+    if let Some(id) = incident {
+        let status = incidents::latest(id)
+            .await?
+            .map_or_else(|| "open".into(), |v| v.snapshot.status);
+        incidents::append(
+            id,
+            actor,
+            None,
+            &incidents::Snapshot {
+                title: e.title.clone(),
+                description: if e.sensor_id.is_some() {
+                    "Se alcanzó el umbral configurado para el sensor de la cámara."
+                } else {
+                    "Se alcanzó el umbral medido del plan natural del lote."
+                }
+                .into(),
+                occurred_on: e.starts_at.in_tz(plan_stages::TIMEZONE)?.date(),
+                status,
+                fact_status: if e.active { "active" } else { "ended" }.into(),
+                ended_on: if e.active {
+                    None
+                } else {
+                    Some(e.ends_at.in_tz(plan_stages::TIMEZONE)?.date())
+                },
+                setpoint_history_id: None,
+                deviation_run_id: None,
+                deviation_result_position: None,
+                recalculation_run_id: None,
+                lot_ids: e.lot_id.into_iter().collect(),
+                findings: vec![],
+            },
+        )
+        .await?;
+    }
+    Ok(incident)
+}
+
 pub async fn run(limit: u32) -> laravel::Result<u32> {
     let mut completed = 0;
     for _ in 0..limit {
-        let Some(claim) = claim().await? else {
-            break;
-        };
+        let Some(claim) = claim().await? else { break };
         let result = async { publish(&claim, &prepare(&claim).await?).await }.await;
         match result {
             Ok(Outcome::Completed) => completed += 1,
             Ok(_) => (),
             Err(error) => {
-                tracing::error!(chamber_id = claim.chamber_id,%error,"Deviation evaluation failed");
+                tracing::error!(chamber_id=claim.chamber_id,%error,"Alert evaluation failed");
                 let retry_at = laravel::now().plus(1.minute());
-                db::query!("UPDATE deviation_work SET leased_until = NULL,available_at = {retry_at},last_error = 'evaluation_failed'
-                    WHERE chamber_id = {claim.chamber_id} AND lease_token = {claim.lease_token}").update().await?;
+                db::query!(
+                    "UPDATE deviation_work SET leased_until=NULL,available_at={retry_at},last_error='evaluation_failed'
+                    WHERE chamber_id={claim.chamber_id} AND lease_token={claim.lease_token}"
+                )
+                .update()
+                .await?;
             }
         }
     }
@@ -300,26 +349,8 @@ pub async fn run(limit: u32) -> laravel::Result<u32> {
 }
 
 pub async fn show(run: i64) -> laravel::Result<Value> {
-    db::query!("SELECT to_jsonb(r)-'actor_id' FROM deviation_runs r WHERE id = {run} AND sealed_at IS NOT NULL")
+    db::query!("SELECT to_jsonb(r)-'actor_id' FROM deviation_runs r WHERE id={run} AND sealed_at IS NOT NULL")
         .scalar::<Value>()
         .await?
         .or_abort(404)
-}
-
-#[derive(db::FromRow)]
-struct Previous {
-    id: i64,
-    content_sha256: String,
-}
-#[derive(db::FromRow)]
-struct Existing {
-    id: i64,
-    scope_key: String,
-    starts_at: Timestamp,
-    ends_at: Timestamp,
-    threshold_at: Timestamp,
-    mode: String,
-    #[db(json)]
-    details: Value,
-    stream_hash: String,
 }

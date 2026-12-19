@@ -124,6 +124,11 @@ class Runtime:
         )
         self.tasks.append(
             self.entry.async_create_background_task(
+                self.hass, self.quality_loop(), f"{DOMAIN} coverage"
+            )
+        )
+        self.tasks.append(
+            self.entry.async_create_background_task(
                 self.hass, self.statistics.run(), f"{DOMAIN} Recorder statistics"
             )
         )
@@ -149,6 +154,23 @@ class Runtime:
             except (OSError, sqlite3.Error, ValueError) as err:
                 self.storage_error = str(err)
             await asyncio.sleep(30)
+
+    async def quality_loop(self):
+        while not self.stopping:
+            try:
+                await self.recovery.review()
+                self.recovery_errors.pop("quality", None)
+            except (
+                TransportError,
+                KeyError,
+                RuntimeError,
+                OSError,
+                sqlite3.Error,
+                ValueError,
+                TypeError,
+            ) as err:
+                self.recovery_errors["quality"] = type(err).__name__
+            await asyncio.sleep(900)
 
     async def recovery_loop(self):
         while not self.stopping:
@@ -313,6 +335,7 @@ class Runtime:
                 "last_event_seen": dict(self.last_event_seen),
                 "dropped_this_session": self.total_lost,
                 "recovery_errors": dict(self.recovery_errors),
+                "outside_recorder_retention": self.recovery.expired,
                 "native_statistics": self.statistics.status(),
             }
         )

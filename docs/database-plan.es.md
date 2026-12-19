@@ -69,26 +69,27 @@
 
 ## Desviaciones e incidencias
 
-- Se usan provisionalmente **ocho horas continuas** fuera de los límites, configurables por plan, etapa y magnitud.
-- La elección definitiva de valores y criterio se deja para más adelante. El criterio podrá no basarse únicamente en tiempo; no desarrollar ahora criterios nuevos sin definición del usuario.
+- Una regla distingue condición, duración, gravedad (aviso o error), plazo de recuperación y apertura opcional de expediente. Se pueden definir varios escalones para la misma magnitud. La gravedad no determina por sí sola si se abre una incidencia.
+- Las reglas independientes de cámara se aplican por sensor asignado, incluso sin lotes. Permiten vigilar límites absolutos, ausencia de datos válidos y muestras inválidas. La publicación reemplaza el conjunto desde el siguiente corte de cinco minutos; un conjunto vacío lo desactiva.
 - Cada regla publicada conserva su configuración y versión. Si no se indican reglas, se usan ocho horas continuas para temperatura y humedad, sin margen adicional.
 - Las reglas configuradas pueden expresar tiempo continuo o tiempo acumulado en una ventana móvil. Los márgenes adicionales deben declararse expresamente.
 - El umbral se alcanza al completar la duración configurada. Se mide tiempo transcurrido real, incluidos los cambios de hora.
 - Se evalúa la media de cada intervalo completo de cinco minutos. Mínimo y máximo permiten consultar los picos, pero no atribuirles una duración desconocida. Los cálculos históricos anteriores conservan su política de cobertura original.
-- La falta de datos cuenta como tiempo fuera de rango y no reinicia el periodo continuo. Solo una lectura utilizable dentro del rango lo termina. La ausencia se distingue de una medición fuera de rango.
+- Un hueco interrumpe la continuidad demostrada y solo prolonga la exposición posible. En una ventana móvil se suman por separado el tiempo medido fuera y el desconocido. Si únicamente se alcanza el umbral posible y hay medición fuera, se emite un aviso de incertidumbre sin expediente. El silencio por sí solo no prueba una desviación física.
+- Una vez confirmado el hecho, la falta de datos no demuestra recuperación. Un plazo de recuperación positivo exige tiempo conforme ininterrumpido.
 - Todos los sensores asignados son necesarios. La media temporal se calcula por sensor; nunca se promedian sensores distintos ni se usa uno conforme para ocultar otro fuera de rango o sin datos.
 - La evaluación usa el plan natural de cada lote. Una consigna manual no sustituye ese requisito.
 - Una división dentro de una estancia continua no reinicia el contador. Una nueva regla/etapa o una estancia discontinua inicia su propio cómputo. Las porciones simultáneas no multiplican el tiempo transcurrido.
 - El sensor fijo pertenece a su cámara durante todo el histórico, independientemente de cuándo se registró. Se atribuyen al lote solo las ventanas de sus estancias conocidas. Si hay un traslado físico documentado del sensor se respetan los tramos de cada cámara.
 - El estado del hecho y la gestión humana son independientes. Recuperar las condiciones no cierra automáticamente el expediente humano.
-- Un recálculo puede retirar, dividir o unir hechos detectados. Conserva los cálculos anteriores y los enlaces entre resultados; no traslada automáticamente actuaciones entre expedientes.
-- Los cálculos conservan las versiones exactas de planes, movimientos, fichas, resúmenes y decisiones utilizadas. Un trabajo obsoleto no sustituye resultados más recientes.
+- Un recálculo puede retirar, dividir o unir hechos detectados. Se conservan las conclusiones anteriores, las revisiones significativas y los enlaces entre expedientes; no se trasladan automáticamente actuaciones.
+- Se guarda la evidencia compacta del episodio con su política, regla, ámbito y tiempos, sin duplicar la serie de mediciones en cada ejecución. La consulta de mediciones muestra las ventanas canónicas actuales del periodo. El archivo v1 conserva sus referencias originales. Un trabajo obsoleto no sustituye resultados más recientes.
 
 ## Mediciones y recuperación
 
-- El histórico y las nuevas mediciones se conservan en intervalos UTC de cinco minutos `[inicio, fin)`, por sensor: media aritmética de las muestras numéricas, mínimo, máximo y número de muestras; se distingue el número de muestras no utilizables. La frecuencia física de los sensores no cambia.
+- El histórico y las nuevas mediciones se conservan indefinidamente en intervalos UTC de cinco minutos `[inicio, fin)`, por sensor, incluso sin lotes: suma, recuento numérico y total, mínimo, máximo, instantes extremos y procedencia. La media aritmética se calcula con las muestras numéricas. La frecuencia física de los sensores no cambia.
 - Los resúmenes sustituyen el almacenamiento permanente de los reportes granulares: como máximo 288 intervalos por sensor y día UTC. Un intervalo vacío queda sin datos, nunca como cero ni como repetición del último valor. Los extremos temporales conservan el primer y último instante realmente observado.
-- La captura directa tiene prioridad por intervalo; Recorder completa intervalos sin captura directa. No se suman ambas vías ni se deducen equivalencias entre identidades por coincidencia de valor. Recorder solo aporta las filas que conserva y puede carecer de reportes repetidos sin cambio.
+- La captura directa utilizable tiene prioridad por intervalo; Recorder completa huecos o sustituye intervalos sin valores válidos. No se suman ambas vías ni se deducen equivalencias entre identidades por coincidencia de valor. Recorder solo aporta las filas que conserva y puede carecer de reportes repetidos sin cambio.
 - Las entregas contienen resúmenes completos, no incrementos. Un reintento no suma muestras; un resumen anterior no sustituye uno más reciente y una recuperación con menos muestras no reduce el resumen conservado.
 - Los cálculos ya emitidos conservan sus identificadores históricos, sin mantener los reportes individuales ni atribuir aquellos cálculos a medias que no utilizaron.
-- La evaluación usa las medias de intervalos completos. Un intervalo con muestras inválidas, contradictorias o una frontera que impida atribuir su media completa queda explícitamente sin cobertura utilizable. Se mantienen los umbrales de duración y la distinción entre ausencia y medición fuera de rango.
+- La evaluación usa las medias de intervalos completos. Se marcan las muestras inválidas sin descartar los valores válidos del intervalo. Sin valores utilizables o con una frontera que impida atribuir la media completa, el tiempo es desconocido. Las estadísticas nativas son auxiliares y no acreditan exposición.

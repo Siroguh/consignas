@@ -2,6 +2,8 @@
 
 import json
 import re
+import time
+from datetime import datetime
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -13,13 +15,15 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service import async_register_admin_service
 
-from .const import DOMAIN
+from .const import CONF_ENTITIES, DOMAIN
+from .recovery import SETTLE_SECONDS
+from .windows import SECONDS
 
 CONF_OPERATOR_TOKEN = "operator_token"
 CONF_OPERATOR_URL = "operator_url"
 PATH = re.compile(
     r"/(?:chambers|lots|lot-portions|lot-registrations|incidents|"
-    r"movements|sensors|plans|sources|deviation-runs)(?:/[a-z0-9-]+)*\Z"
+    r"movements|sensors|plans|sources|alerts|alert-conditions|deviation-runs)(?:/[a-z0-9-]+)*\Z"
 )
 
 
@@ -44,7 +48,12 @@ class OperatorClient:
         query = query or {}
         if any(not isinstance(k, str) or type(v) not in (str, int, bool) for k, v in query.items()):
             raise ServiceValidationError("Filtros no válidos.")
-        suffix = "?" + urlencode(query) if query else ""
+        suffix = (
+            "?"
+            + urlencode({k: str(v).lower() if isinstance(v, bool) else v for k, v in query.items()})
+            if query
+            else ""
+        )
         payload = json.dumps(data, ensure_ascii=False).encode() if data is not None else None
         if payload and len(payload) > 1_048_576:
             raise ServiceValidationError("El formulario es demasiado grande.")
@@ -90,6 +99,46 @@ class OperatorClient:
 
 
 def register(hass):
+    async def recover(call):
+        entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
+        if entry is None or entry.domain != DOMAIN or not getattr(entry, "runtime_data", None):
+            raise ServiceValidationError("Selecciona una conexión activa de Consignas.")
+        runtime = entry.runtime_data
+        if call.data["statistics"]:
+            runtime.statistics.requested.set()
+            return
+        entity = call.data.get("entity_id")
+        if entity not in entry.data[CONF_ENTITIES]:
+            raise ServiceValidationError("Selecciona un sensor de esta conexión.")
+        try:
+            a, b = (datetime.fromisoformat(call.data[k]) for k in ("from", "to"))
+            if not a.tzinfo or not b.tzinfo or a.timestamp() % SECONDS or b.timestamp() % SECONDS:
+                raise ValueError
+            start, end = int(a.timestamp()), int(b.timestamp())
+            if not start < end <= time.time() - SETTLE_SECONDS or end - start > 31 * 86400:
+                raise ValueError
+        except (KeyError, ValueError) as err:
+            raise ServiceValidationError(
+                "Usa fechas ISO con zona, múltiplos de cinco minutos y hasta 31 días cerrados."
+            ) from err
+        await runtime.disk(runtime.windows.request_period, entity, start, end)
+
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "recover",
+        recover,
+        schema=vol.Schema(
+            {
+                vol.Required("config_entry_id"): str,
+                vol.Optional("entity_id"): str,
+                vol.Optional("from"): str,
+                vol.Optional("to"): str,
+                vol.Optional("statistics", default=False): bool,
+            }
+        ),
+    )
+
     async def request(call):
         entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
         if entry is None or entry.domain != DOMAIN:

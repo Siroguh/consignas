@@ -344,49 +344,22 @@ function recent(events: Activity[]): Row[] {
         : [...rows.slice(0, 5), line('more-activity', 'Más actividad →', report('Actividad reciente', rows))];
 }
 
-type Evaluation = {
-    coverage: { intervals: { from: string; to: string }[] };
-    intervals: { coverage_interval: number; state: string }[];
-};
 type Climate = { color: Tile['color']; minutes?: number; missing?: boolean };
 
-async function climate(api: Api, room: Room, to: number, run: Request): Promise<Climate> {
-    const limits = room.state?.applied;
-    if (!limits) return { color: 'idle' };
-    if (!room.sensors.length) return { color: 'unknown' };
-    const measured = new Set<number>();
-    let missing = false,
-        currentMissing = false,
-        outside = false,
-        covered = false;
-    await Promise.all(
-        room.sensors.map(async (sensor) => {
-            const t = sensor.metric === 'temperature';
-            const result = await run(() =>
-                api.get<Evaluation>(`/sensors/${sensor.id}/deviations`, {
-                    from: new Date(to - 86400000).toISOString(),
-                    to: new Date(to).toISOString(),
-                    minimum: t ? limits.temperature_min : limits.humidity_min,
-                    maximum: t ? limits.temperature_max : limits.humidity_max,
-                }),
-            );
-            for (const entry of result.intervals) {
-                const window = result.coverage.intervals[entry.coverage_interval]!;
-                const latest = Date.parse(window.to) === to;
-                if (entry.state === 'measured_outside') {
-                    // Simultaneous deviations in the same five-minute window count once per chamber.
-                    measured.add(Date.parse(window.from));
-                    outside ||= latest;
-                } else if (entry.state === 'within_range') covered = true;
-                else {
-                    missing = true;
-                    currentMissing ||= latest;
-                }
-            }
-        }),
+async function climate(api: Api, room: Room, run: Request): Promise<Climate> {
+    const result = await run(() =>
+        api.get<{
+            status: Tile['color'];
+            outside_minutes_24h: number;
+            unknown_minutes_24h: number;
+            measured_minutes_24h: number;
+        }>(`/chambers/${room.id}/conditions`),
     );
-    if (!covered && !measured.size) return { color: 'unknown' };
-    return { color: outside ? 'outside' : currentMissing ? 'unknown' : 'normal', minutes: measured.size * 5, missing };
+    return {
+        color: result.status,
+        minutes: result.measured_minutes_24h ? result.outside_minutes_24h : undefined,
+        missing: result.unknown_minutes_24h > 0,
+    };
 }
 
 function heatmap(snapshot: Occupancy, states: Map<number, Climate>): Row[] {
@@ -424,7 +397,11 @@ function ranking(snapshot: Occupancy, states: Map<number, Climate>): Row[] {
         ? rows
         : [
               ...rows.slice(0, 3),
-              line('ranking', 'Todas las cámaras →', report('Fuera de rango medido · 24 h · consigna actual', rows)),
+              line(
+                  'ranking',
+                  'Todas las cámaras →',
+                  report('Fuera de rango medido · 24 h · consigna registrada', rows),
+              ),
           ];
 }
 
@@ -504,7 +481,7 @@ export async function home(api: Api): Promise<Sheet> {
         ];
         sheet.side = [
             ...heatmap(snapshot, states),
-            section('Fuera · 24 h · consigna actual'),
+            section('Fuera · 24 h · consigna registrada'),
             ...deviations,
             section('Favoritos · 6 h'),
             ...stars,
@@ -551,7 +528,7 @@ export async function home(api: Api): Promise<Sheet> {
                 .finally(update),
             Promise.all(
                 snapshot.chambers.map(async (c) => {
-                    const state = await climate(api, c, to, run).catch((): Climate => ({ color: 'unknown' }));
+                    const state = await climate(api, c, run).catch((): Climate => ({ color: 'unknown' }));
                     states.set(c.id, state);
                 }),
             ).then(() => {

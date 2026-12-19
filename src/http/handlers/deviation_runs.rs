@@ -33,8 +33,8 @@ pub async fn index(
         None
     };
     let work = db::query!(
-        "SELECT to_jsonb(w) || jsonb_build_object('pending_input_changes',w.evaluated_generation < g.generation)
-        FROM deviation_work w CROSS JOIN deviation_generation g WHERE w.chamber_id = {chamber.id}"
+        "SELECT to_jsonb(w) || jsonb_build_object('pending_input_changes',w.evaluated_generation < w.input_version)
+        FROM deviation_work w WHERE w.chamber_id = {chamber.id}"
     )
     .scalar::<Value>()
     .await?;

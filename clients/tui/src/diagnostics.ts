@@ -100,15 +100,16 @@ type Coverage = { covered_microseconds: number; missing_microseconds: number; in
 type Evaluation = {
     coverage: Coverage;
     intervals: { coverage_interval: number; state: string }[];
-    episodes: { from: string; to: string; threshold_reached_at: string | null; duration_microseconds: number }[];
+    episodes: { from: string; to: string; threshold_at: string; measured_microseconds: number }[];
+    uncertain: { from: string; to: string; unknown_microseconds: number }[];
     measured_outside_microseconds: number;
-    assumed_outside_microseconds: number;
+    unknown_microseconds: number;
     within_range_microseconds: number;
 };
 const states: Record<string, string> = {
     covered: 'Cubierto',
     missing: 'Sin cobertura',
-    missing_assumed_outside: 'Sin cobertura · fuera supuesto',
+    unknown: 'Sin datos suficientes',
     measured_outside: 'Fuera medido',
     within_range: 'En rango',
 };
@@ -121,12 +122,20 @@ function report(api: Api, sensor: Sensor, coverage: Coverage, evaluation?: Evalu
             rows.push({
                 ...line(
                     `episode:${i}`,
-                    `${stamp(e.from)} – ${stamp(e.to)} · ${hours(e.duration_microseconds)} · ${e.threshold_reached_at ? 'Umbral alcanzado' : 'Bajo el umbral'}`,
+                    `${stamp(e.from)} – ${stamp(e.to)} · ${hours(e.measured_microseconds)} fuera · Umbral ${stamp(e.threshold_at)}`,
                     inspect('Episodio', e),
                     details(api, e),
                 ),
-                warn: !!e.threshold_reached_at,
+                warn: true,
             });
+        for (const [i, e] of evaluation.uncertain.entries())
+            rows.push(
+                line(
+                    `uncertain:${i}`,
+                    `Posible · ${stamp(e.from)} – ${stamp(e.to)} · ${hours(e.unknown_microseconds)} sin datos`,
+                    inspect('Exposición incierta', e),
+                ),
+            );
     }
     rows.push(section('Intervalos · evidencia física'));
     const classes = new Map(evaluation?.intervals.map((i) => [i.coverage_interval, i.state]));
@@ -151,8 +160,8 @@ function report(api: Api, sensor: Sensor, coverage: Coverage, evaluation?: Evalu
             ? [
                   stat('En rango', hours(evaluation.within_range_microseconds)),
                   stat('Fuera medido', hours(evaluation.measured_outside_microseconds), { tone: 'danger' }),
-                  stat('Fuera supuesto', hours(evaluation.assumed_outside_microseconds), { tone: 'temperature' }),
-                  stat('Con umbral', evaluation.episodes.filter((e) => e.threshold_reached_at).length),
+                  stat('Desconocido', hours(evaluation.unknown_microseconds), { tone: 'temperature' }),
+                  stat('Con umbral', evaluation.episodes.length),
               ]
             : [
                   stat('Cubierto', hours(coverage.covered_microseconds)),
@@ -170,7 +179,8 @@ export function analysisKeys(sensor: Sensor, start: number, end: number) {
                 decimal(`${name} ${humidity ? '%' : '°C'}`, '', humidity ? 0 : undefined, humidity ? 100 : undefined);
             const min = bound('Mínimo'),
                 max = bound('Máximo'),
-                duration = decimal('Duración mínima · horas', '8', 0);
+                duration = decimal('Duración en horas · vacío: predeterminada', '', Number.MIN_VALUE);
+            duration.optional = true;
             return {
                 fields: mode === 'deviations' ? [from, to, min, max, duration] : [from, to],
                 page: () => {
@@ -179,7 +189,7 @@ export function analysisKeys(sensor: Sensor, start: number, end: number) {
                     if (b <= a || b > Date.now() || b - a > 31 * 86400000)
                         throw Error('Elige un periodo pasado de hasta 31 días.');
                     if (mode === 'windows') return { kind: 'windows', sensor, until: b, hours: (b - a) / 3600000 };
-                    if (mode === 'deviations' && (Number(min.value) > Number(max.value) || Number(duration.value) <= 0))
+                    if (mode === 'deviations' && Number(min.value) > Number(max.value))
                         throw Error('Revisa los límites y la duración positiva.');
                     const params = { from: from.value, to: to.value };
                     return explore(async (api) => {
@@ -189,7 +199,7 @@ export function analysisKeys(sensor: Sensor, start: number, end: number) {
                             ...params,
                             minimum: min.value,
                             maximum: max.value,
-                            duration_hours: duration.value,
+                            duration_hours: duration.value || undefined,
                         });
                         return report(api, sensor, result.coverage, result);
                     });
@@ -199,6 +209,11 @@ export function analysisKeys(sensor: Sensor, start: number, end: number) {
     return [
         key('t', 'Elegir periodo', range('windows')),
         key('c', 'Cobertura física', range('coverage')),
+        key(
+            'g',
+            'Huecos y muestras inválidas · 24 h',
+            documentPage('Calidad de captura', `/sensors/${sensor.id}/quality`),
+        ),
         key('a', 'Analizar desviaciones', range('deviations')),
         key('y', 'Diagnóstico e historial', sensorHistory(sensor)),
     ];

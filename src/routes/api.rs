@@ -24,6 +24,9 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::megabytes(1));
 
     route
+        .get("/ingestion/quality", ingestion_quality::index)
+        .middleware(Authenticate::via::<HomeAssistantToken>());
+    route
         .get("/ingestion/source", ingestion_sources::show)
         .middleware(Authenticate::via::<HomeAssistantToken>());
 
@@ -39,6 +42,15 @@ fn resources(route: &mut Router) {
     route.delete("/terminal-sessions/current", terminal_sessions::destroy);
     route.get("/operator", operator::show);
     route.get("/occupancy", occupancy::show);
+    route.get("/alert-conditions", alert_conditions::index);
+    route.get("/chambers/{chamber}/alert-rule-versions", alert_rule_versions::index);
+    route
+        .post("/chambers/{chamber}/alert-rule-versions", alert_rule_versions::store)
+        .middleware(LimitBody::megabytes(1));
+    route.get("/alerts", alerts::index);
+    route.get("/alerts/{alert}", alerts::show);
+    route.get("/alerts/{alert}/measurements", alert_measurements::index);
+    route.get("/chambers/{chamber}/conditions", chamber_conditions::show);
     route.get("/sensors/{sensor}/reading-windows", sensor_reading_windows::index);
     route.get("/lot-registrations", lot_registrations::index);
     route
@@ -177,6 +189,7 @@ fn resources(route: &mut Router) {
         .middleware(LimitBody::megabytes(1));
     route.get("/sensors/{sensor}/changes", sensor_changes::index);
     route.get("/sensors/{sensor}/coverage", sensor_coverage::show);
+    route.get("/sensors/{sensor}/quality", ingestion_quality::show);
     route.get("/sensors/{sensor}/deviations", sensor_deviations::show);
     route.get("/sensors/{sensor}/processing", sensor_processing::show);
     route.get("/sources", sources::index);

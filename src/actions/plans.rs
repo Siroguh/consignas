@@ -47,6 +47,8 @@ pub struct Step {
 #[derive(Clone, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviationRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<super::alert_rules::Response>,
     #[validate(one_of("temperature", "humidity"))]
     pub metric: String,
     #[validate(one_of("continuous", "cumulative"))]
@@ -62,10 +64,11 @@ fn default_duration() -> String {
     super::sensor_deviations::DEFAULT_DURATION_HOURS.into()
 }
 
-fn default_rules() -> Vec<DeviationRule> {
+pub(super) fn default_rules() -> Vec<DeviationRule> {
     ["temperature", "humidity"]
         .into_iter()
         .map(|metric| DeviationRule {
+            response: None,
             metric: metric.into(),
             mode: "continuous".into(),
             permitted_below: "0".into(),
@@ -233,11 +236,12 @@ async fn insert_steps(id: i64, steps: &[Step]) -> laravel::Result<()> {
             ).insert_returning_id().await?.or_abort(500)?;
         for (index, rule) in step.rules.iter().enumerate() {
             let position = (index + 1) as i32;
+            let response = rule.response.as_ref().map(serde_json::to_value).transpose()?;
             db::query!(
                 "INSERT INTO plan_deviation_rules(version_id, step_id, position, metric, mode,
-                        permitted_below, permitted_above, duration_hours, window_hours)
+                        permitted_below, permitted_above, duration_hours, window_hours, response)
                      VALUES ({id}, {step_id}, {position}, {rule.metric}, {rule.mode}, {rule.permitted_below}::numeric,
-                        {rule.permitted_above}::numeric, {rule.duration_hours}::numeric, {rule.window_hours}::numeric)"
+                         {rule.permitted_above}::numeric, {rule.duration_hours}::numeric, {rule.window_hours}::numeric, {response})"
             )
             .insert()
             .await?;
@@ -259,7 +263,7 @@ pub async fn snapshot(plan: i64, id: i64) -> laravel::Result<Value> {
                 'humidity_min', s.humidity_min::text, 'humidity_max', s.humidity_max::text,
                 'rules', (SELECT jsonb_agg(jsonb_build_object('id', r.id, 'position', r.position, 'metric', r.metric,
                     'mode', r.mode, 'permitted_below', r.permitted_below::text, 'permitted_above', r.permitted_above::text,
-                    'duration_hours', r.duration_hours::text, 'window_hours', r.window_hours::text) ORDER BY r.position)
+                    'duration_hours', r.duration_hours::text, 'window_hours', r.window_hours::text,'response',r.response) ORDER BY r.position)
                     FROM plan_deviation_rules r WHERE r.step_id = s.id)) ORDER BY s.position)
                 FROM plan_steps s WHERE s.version_id = v.id))
          FROM plan_versions v JOIN plans p ON p.id=v.plan_id
@@ -419,6 +423,9 @@ fn validate(input: &Publication) -> laravel::Result<()> {
 }
 
 fn validate_rule(rule: &DeviationRule, path: &str) -> laravel::Result<()> {
+    if let Some(response) = &rule.response {
+        response.validate()?;
+    }
     if !matches!(rule.metric.as_str(), "temperature" | "humidity") {
         invalid!(format!("{path}.metric") => "Choose temperature or humidity.");
     }

@@ -140,6 +140,30 @@ async fn newer_complete_windows_replace_rather_than_accumulate_and_stale_retries
 }
 
 #[laravel::test(app=configured)]
+async fn same_lane_replay_cannot_replace_a_newer_complete_invalid_window(app: Application) -> laravel::Result<()> {
+    setup(&app).await?;
+    let mut invalid = delivery(vec![window()]);
+    invalid["generated_at"] = json!("2026-12-10T11:05:00Z");
+    let w = &mut invalid["windows"][0];
+    w["numeric_count"] = json!(0);
+    w["value_sum"] = json!("0");
+    w["minimum"] = Value::Null;
+    w["maximum"] = Value::Null;
+    app.post(ENDPOINT).token(TOKEN).json(invalid).await.assert_ok();
+    app.post(ENDPOINT)
+        .token(TOKEN)
+        .json(delivery(vec![window()]))
+        .await
+        .assert_ok();
+    app.assert_database_has(
+        "sensor_reading_windows",
+        json!({"sample_count":3,"numeric_count":0,"revision":1}),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test(app=configured)]
 async fn coverage_keeps_empty_invalid_and_boundary_windows_distinct(app: Application) -> laravel::Result<()> {
     let (sensor, _, token) = setup(&app).await?;
     let mut invalid = window();
@@ -169,6 +193,23 @@ async fn coverage_keeps_empty_invalid_and_boundary_windows_distinct(app: Applica
     assert_eq!(body["intervals"][2]["reason"], "invalid_readings_in_window");
     assert!(body["intervals"][2]["numeric_value"].is_null());
     assert_eq!(body["covered_microseconds"], 300_000_000i64);
+    let period = "from=2026-12-10T10:00:00Z&to=2026-12-10T10:25:00Z";
+    let path = format!("/api/ingestion/quality?{period}");
+    app.get(&path).token(&token).await.assert_status(401);
+    let gaps = app.get(&path).token(TOKEN).await;
+    gaps.assert_ok()
+        .assert_json_count_at("data", 3)
+        .assert_json_path("data.1.reason", "invalid")
+        .assert_json_path("data.2.windows", 2);
+    app.get(format!("/api/sensors/{sensor}/quality?{period}"))
+        .token(&token)
+        .await
+        .assert_ok()
+        .assert_exact_json(gaps.json());
+    app.get("/api/ingestion/quality?to=2026-12-10T12:00:00Z")
+        .token(TOKEN)
+        .await
+        .assert_status(422);
     app.get(format!(
         "/api/sensors/{sensor}/coverage?from=2026-12-10T10:01:00Z&to=2026-12-10T10:05:00Z"
     ))
