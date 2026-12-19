@@ -1,3 +1,5 @@
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/schedule.rs"]
 mod schedule;
 #[path = "support/stock.rs"]
@@ -25,11 +27,11 @@ struct Setup {
     token: String,
 }
 
-async fn setup(app: &Application, hours: Option<&str>) -> laravel::Result<Setup> {
+async fn setup(app: &Application, hours: &str) -> laravel::Result<Setup> {
     setup_lot(app, hours, false).await
 }
 
-async fn setup_lot(app: &Application, hours: Option<&str>, transferred: bool) -> laravel::Result<Setup> {
+async fn setup_lot(app: &Application, hours: &str, transferred: bool) -> laravel::Result<Setup> {
     app.travel_to("2026-12-08T11:00:00Z".parse::<Timestamp>()?);
     app.freeze_time();
     let actor = db::query!("INSERT INTO actors(kind,label) VALUES ('person','Conditions operator') RETURNING id")
@@ -100,11 +102,7 @@ async fn setup_lot(app: &Application, hours: Option<&str>, transferred: bool) ->
         },
     )
     .await?;
-    let mut stage = json!({"name":"Final","duration_days":null,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"});
-    if let Some(hours) = hours {
-        stage["rules"] = json!([{"metric":"temperature","mode":"continuous","permitted_below":"0","permitted_above":"0","duration_hours":hours,"window_hours":null},
-            {"metric":"humidity","mode":"continuous","permitted_below":"0","permitted_above":"0","duration_hours":hours,"window_hours":null}]);
-    }
+    let stage = json!({"name":"Final","duration_days":null,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous(hours)});
     let response = app
         .post(format!("/api/plans/{}/versions", plan.id))
         .token(&token)
@@ -113,9 +111,6 @@ async fn setup_lot(app: &Application, hours: Option<&str>, transferred: bool) ->
         }))
         .await;
     response.assert_ok();
-    if hours.is_none() {
-        response.assert_json_path("steps.0.rules.0.duration_hours", "8");
-    }
     let version = response.json()["id"].as_i64().unwrap();
     if !transferred {
         for target in [chamber, other] {
@@ -213,92 +208,18 @@ async fn temperature_incident(s: &Setup) -> laravel::Result<Value> {
 }
 
 #[laravel::test]
-async fn archived_missing_data_case_preserves_the_original_decision_and_human_history(
-    app: Application,
-) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
-    let now = laravel::now();
-    let run=db::query!("INSERT INTO deviation_runs(chamber_id,generation,evaluated_through,recorded_at,actor_id,policy_version,content_sha256,stream_sha256,content,reference_count,result_count)
-        VALUES ({s.chamber},1,{now},{now},{s.actor},'legacy','legacy','{{}}','{{}}',0,1) RETURNING id").insert_returning_id().await?.unwrap();
-    let scope = format!("measured:{}:{}:1", s.chamber, s.lot);
-    let details = json!({"metric":"temperature","mode":"continuous","measured_microseconds":0,"assumed_microseconds":43_200_000_000_i64});
-    db::query!(
-        "INSERT INTO deviation_results(run_id,position,lot_id,scope_key,starts_at,ends_at,threshold_at,active,details)
-        VALUES ({run},0,{s.lot},{scope},'2026-12-07T23:00Z',{now},'2026-12-08T07:00Z',true,{details})"
-    )
-    .insert()
-    .await?;
-    db::query!("UPDATE deviation_runs SET sealed_at={now} WHERE id={run}")
-        .update()
-        .await?;
-    let id = db::query!(
-        "INSERT INTO incidents(category,origin,chamber_id,detection_key,scope_key,actor_id,recorded_at)
-        VALUES ('measured_deviation','automatic',{s.chamber},'legacy',{scope},{s.actor},{now}) RETURNING id"
-    )
-    .insert_returning_id()
-    .await?
-    .unwrap();
-    incidents::append(
-        id,
-        s.actor,
-        None,
-        &incidents::Snapshot {
-            title: "Sin lecturas".into(),
-            description: "Criterio anterior".into(),
-            occurred_on: "2026-12-08".parse()?,
-            status: "open".into(),
-            fact_status: "active".into(),
-            ended_on: None,
-            setpoint_history_id: None,
-            deviation_run_id: Some(run),
-            deviation_result_position: Some(0),
-            recalculation_run_id: Some(run),
-            lot_ids: vec![s.lot],
-            findings: vec![],
-        },
-    )
-    .await?;
-    incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
-    incidents::action(id, s.actor, str::uuid(), None, "Inspección original").await?;
-    let archive = detector::show(run).await?;
-    db::transaction(async |tx| {
-        tx.query(include_str!("../database/migrations/compact_legacy_alerts.sql"))
-            .statement()
-            .await?;
-        Ok(())
-    })
-    .await?;
-    process().await?;
-    let case = incidents::show(id).await?;
-    assert_eq!(case["data"]["fact_status"], "superseded");
-    assert_eq!(case["data"]["status"], "closed");
-    assert_eq!(case["data"]["deviation"]["details"]["legacy_run_id"], run);
-    assert_eq!(
-        incidents::actions(id, None, 10).await?["data"][0]["description"],
-        "Inspección original"
-    );
-    assert_eq!(
-        incidents::history(id, None, 10).await?["data"][2]["deviation_run_id"],
-        run
-    );
-    assert_eq!(detector::show(run).await?, archive);
-    app.assert_database_count("deviation_runs", 1).await;
-    Ok(())
-}
-
-#[laravel::test]
 async fn chamber_rules_escalate_recover_and_preserve_managed_sensor_incidents(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     schedule::set(s.chamber, s.actor, None).await?;
     let path = format!("/api/chambers/{}/alert-rule-versions", s.chamber);
     let rules = json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Vigilar sensor",
     "rules":[
         {"key":"early","metric":"temperature","condition":"above","maximum":"8","duration_minutes":5,
-            "response":{"severity":"warning","open_incident":false}},
+            "response":{"recovery_minutes":0,"severity":"warning","open_incident":false}},
         {"key":"persistent","sensor_id":s.temperature,"metric":"temperature","condition":"outside","minimum":"4","maximum":"8","duration_minutes":10,"window_minutes":15,
             "response":{"severity":"error","open_incident":true,"title":"Temperatura elevada","recovery_minutes":10}},
         {"key":"gap","metric":"humidity","condition":"missing","duration_minutes":10,
-            "response":{"severity":"error","open_incident":false}}
+            "response":{"recovery_minutes":0,"severity":"error","open_incident":false}}
     ]});
     for _ in 0..2 {
         app.post(&path)
@@ -418,7 +339,7 @@ async fn configure_408(
     levels: &[(i32, &str, bool)],
     recovery: i32,
 ) -> laravel::Result<(Setup, i64, Timestamp)> {
-    let s = setup(app, None).await?;
+    let s = setup(app, "8").await?;
     let chamber = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-408'")
         .scalar::<i64>()
         .await?
@@ -548,7 +469,7 @@ async fn later_heat_cannot_mask_a_correction_to_a_closed_case(app: Application) 
 
 #[laravel::test]
 async fn deleting_a_case_keeps_the_alert_without_a_broken_link(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     readings(&s, Some("9")).await?;
     process().await?;
     let case = temperature_incident(&s).await?;
@@ -576,7 +497,7 @@ async fn deleting_a_case_keeps_the_alert_without_a_broken_link(app: Application)
 async fn new_occupants_do_not_hide_a_deviation_but_changed_limits_make_it_unknown(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     let start = laravel::now().timestamp();
     app.travel(2.minutes());
     let placed = stock::place(
@@ -618,7 +539,7 @@ async fn new_occupants_do_not_hide_a_deviation_but_changed_limits_make_it_unknow
 
 #[laravel::test]
 async fn later_plan_publication_does_not_revise_an_ended_closed_case(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     readings(&s, Some("9")).await?;
     correct_temperature(&app, &s, 11, "6").await?;
     process().await?;
@@ -627,7 +548,7 @@ async fn later_plan_publication_does_not_revise_an_ended_closed_case(app: Applic
     let id = incident["id"].as_i64().unwrap();
     incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
     app.travel(10.minutes());
-    let version = publish_plan(&s,json!([{"name":"Next","duration_days":null,"temperature_min":"3","temperature_max":"5","humidity_min":"60","humidity_max":"80"}])).await?;
+    let version = publish_plan(&s,json!([{"name":"Next","duration_days":null,"temperature_min":"3","temperature_max":"5","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}])).await?;
     chamber_plans::activate(
         s.chamber,
         version,
@@ -838,7 +759,7 @@ async fn heat_with_gap_408(app: &Application) -> laravel::Result<(Setup, i64, Ti
 
 #[laravel::test]
 async fn empty_chamber_distinguishes_invalid_samples_from_missing_values(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     relocate_temperature_sensor(&s, s.other).await?;
     app.get("/api/alert-conditions")
         .token(&s.token)
@@ -846,15 +767,14 @@ async fn empty_chamber_distinguishes_invalid_samples_from_missing_values(app: Ap
         .assert_ok()
         .assert_json_path("measurement_minutes", 5)
         .assert_json_count_at("plan_rules", 2)
-        .assert_json_path("plan_rules.0.duration_hours", "8")
-        .assert_json_path("plan_response.open_incident", true)
+        .assert_json_path("plan_rules.0.response.open_incident", true)
         .assert_json_count_at("conditions", 5);
     let rules: Vec<_> = ["missing", "invalid"]
         .into_iter()
         .map(|condition| {
             json!({
                 "key":condition,"metric":"temperature","condition":condition,"duration_minutes":5,
-                "response":{"severity":"warning","open_incident":condition=="invalid"}
+                "response":{"recovery_minutes":0,"severity":"warning","open_incident":condition=="invalid"}
             })
         })
         .collect();
@@ -896,10 +816,10 @@ async fn empty_chamber_distinguishes_invalid_samples_from_missing_values(app: Ap
 async fn rule_publications_reject_invalid_ambiguous_stale_or_unauthorized_changes(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     let path = format!("/api/chambers/{}/alert-rule-versions", s.other);
     let (_, read) = api_tokens::issue(s.actor, "Read", false, false, false, 30).await?;
-    let rule = json!({"key":"quiet","metric":"temperature","condition":"missing","duration_minutes":15,"response":{"severity":"warning","open_incident":true}});
+    let rule = json!({"key":"quiet","metric":"temperature","condition":"missing","duration_minutes":15,"response":{"recovery_minutes":0,"severity":"warning","open_incident":true}});
     let body = json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Configurar","rules":[rule]});
     app.post(&path).token(&read).json(body.clone()).await.assert_status(403);
     for (field, value) in [
@@ -924,11 +844,11 @@ async fn rule_publications_reject_invalid_ambiguous_stale_or_unauthorized_change
 
 #[laravel::test]
 async fn plan_response_can_warn_without_opening_a_case(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     replace_plan(&s,json!([{"name":"Final","duration_days":null,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80",
         "rules":[{"metric":"temperature","mode":"continuous","permitted_below":"0","permitted_above":"0","duration_hours":"0.25",
-            "response":{"severity":"warning","open_incident":false,"title":"Revisar temperatura"}},
-            {"metric":"humidity","mode":"continuous","permitted_below":"0","permitted_above":"0","duration_hours":"2"}]}])).await?;
+            "response":{"recovery_minutes":0,"severity":"warning","open_incident":false,"title":"Revisar temperatura"}},
+            {"metric":"humidity","mode":"continuous","permitted_below":"0","permitted_above":"0","response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours":"2"}]}])).await?;
     readings(&s, Some("9")).await?;
     process().await?;
     app.get(format!("/api/alerts?lot_id={}", s.lot))
@@ -944,12 +864,12 @@ async fn plan_response_can_warn_without_opening_a_case(app: Application) -> lara
 
 #[laravel::test]
 async fn silence_is_unknown_and_late_measurements_confirm_one_compact_episode(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     readings(&s, None).await?;
     process().await?;
     app.assert_database_count("incidents", 0).await;
     app.get(format!(
-        "/api/sensors/{}/deviations?from=2026-12-07T23:00:00Z&to=2026-12-08T11:00:00Z&minimum=4&maximum=8",
+        "/api/sensors/{}/deviations?from=2026-12-07T23:00:00Z&to=2026-12-08T11:00:00Z&minimum=4&maximum=8&duration_hours=8",
         s.temperature
     ))
     .token(&s.token)
@@ -982,12 +902,6 @@ async fn silence_is_unknown_and_late_measurements_confirm_one_compact_episode(ap
         .assert_ok()
         .assert_json_path("active_alerts", 1)
         .assert_json_path("processing.pending_input_changes", false);
-    app.get(format!("/api/chambers/{}/deviation-runs?limit=1", s.chamber))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_count_at("data", 0)
-        .assert_json_path("processing.pending_input_changes", false);
     app.get(format!("/api/alerts/{alert}"))
         .token(&s.token)
         .await
@@ -1008,8 +922,6 @@ async fn silence_is_unknown_and_late_measurements_confirm_one_compact_episode(ap
     assert!(immutable.is_err());
     app.travel(2.minutes());
     process().await?;
-    app.assert_database_count("deviation_runs", 0).await;
-    app.assert_database_count("deviation_run_references", 0).await;
     app.assert_database_count("alerts", 1).await;
     assert_eq!(
         temperature_incident(&s).await?["deviation"]["details"]["measured_microseconds"],
@@ -1024,12 +936,12 @@ async fn silence_is_unknown_and_late_measurements_confirm_one_compact_episode(ap
 async fn full_replay_agrees_with_incremental_processing_after_downtime_and_late_corrections(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     replace_plan(&s,json!([{"name":"Final","duration_days":null,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80",
         "rules":[{"metric":"temperature","mode":"cumulative","permitted_below":"0","permitted_above":"0","duration_hours":"0.5","window_hours":"1",
             "response":{"severity":"warning","open_incident":false,"recovery_minutes":10}},
-            {"metric":"temperature","mode":"continuous","permitted_below":"0","permitted_above":"0","duration_hours":"2"},
-            {"metric":"humidity","mode":"continuous","permitted_below":"0","permitted_above":"0","duration_hours":"1"}]}])).await?;
+            {"metric":"temperature","mode":"continuous","permitted_below":"0","permitted_above":"0","response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours":"2"},
+            {"metric":"humidity","mode":"continuous","permitted_below":"0","permitted_above":"0","response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours":"1"}]}])).await?;
     readings(&s, Some("9")).await?;
     correct_temperature(&app, &s, 0, "6").await?;
     for at in [
@@ -1075,13 +987,12 @@ async fn full_replay_agrees_with_incremental_processing_after_downtime_and_late_
         process().await?;
         assert_eq!(evidence().await?, incremental);
     }
-    app.assert_database_count("deviation_runs", 0).await;
     Ok(())
 }
 
 #[laravel::test]
 async fn threshold_waits_for_the_grace_period_without_another_report(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     readings(&s, Some("9")).await?;
     app.travel_to("2026-12-08T07:01:59Z".parse::<Timestamp>()?);
     process().await?;
@@ -1096,7 +1007,7 @@ async fn threshold_waits_for_the_grace_period_without_another_report(app: Applic
 async fn recovery_keeps_the_same_incident_and_preserves_closed_management_and_actions(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, Some("2")).await?;
+    let s = setup(&app, "2").await?;
     readings(&s, Some("9")).await?;
     process().await?;
     let first = temperature_incident(&s).await?;
@@ -1128,7 +1039,7 @@ async fn recovery_keeps_the_same_incident_and_preserves_closed_management_and_ac
 
 #[laravel::test]
 async fn late_good_data_retracts_a_false_incident_without_erasing_its_history(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     readings(&s, Some("9")).await?;
     process().await?;
     let original = temperature_incident(&s).await?;
@@ -1149,7 +1060,7 @@ async fn late_good_data_retracts_a_false_incident_without_erasing_its_history(ap
 async fn corrected_data_can_split_and_merge_incidents_without_moving_human_actions(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, Some("2")).await?;
+    let s = setup(&app, "2").await?;
     readings(&s, Some("9")).await?;
     process().await?;
     let original = temperature_incident(&s).await?["id"].as_i64().unwrap();
@@ -1201,12 +1112,11 @@ async fn corrected_data_can_split_and_merge_incidents_without_moving_human_actio
 
 #[laravel::test]
 async fn stale_inputs_and_expired_or_replaced_leases_cannot_publish(app: Application) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     let claim = detector::claim().await?.unwrap();
     let prepared = detector::prepare(&claim).await?;
     readings(&s, Some("6")).await?;
     assert_eq!(detector::publish(&claim, &prepared).await?, detector::Outcome::Stale);
-    app.assert_database_count("deviation_runs", 0).await;
     let claim = detector::claim().await?.unwrap();
     let prepared = detector::prepare(&claim).await?;
     app.travel_to("2026-12-08T11:06:00Z".parse::<Timestamp>()?);
@@ -1216,7 +1126,6 @@ async fn stale_inputs_and_expired_or_replaced_leases_cannot_publish(app: Applica
         detector::publish(&claim, &prepared).await?,
         detector::Outcome::LostLease
     );
-    app.assert_database_count("deviation_runs", 0).await;
     let prepared = detector::prepare(&replacement).await?;
     assert_eq!(
         detector::publish(&replacement, &prepared).await?,
@@ -1259,7 +1168,7 @@ async fn destination_readings(s: &Setup) -> laravel::Result<()> {
 async fn movement_corrections_recalculate_both_chambers_and_finalization_ends_exposure(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, Some("2")).await?;
+    let s = setup(&app, "2").await?;
     readings(&s, Some("9")).await?;
     process().await?;
     app.travel_to("2026-12-09T12:00:00Z".parse::<Timestamp>()?);
@@ -1324,7 +1233,7 @@ async fn movement_corrections_recalculate_both_chambers_and_finalization_ends_ex
 async fn replaying_an_ancestor_recalculates_historical_stays_and_retracts_descendant_exposure(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, Some("2")).await?;
+    let s = setup(&app, "2").await?;
     app.travel_to("2026-12-11T12:00:00Z".parse::<Timestamp>()?);
     readings(&s, Some("9")).await?;
     destination_readings(&s).await?;
@@ -1440,15 +1349,14 @@ async fn publish_plan(s: &Setup, steps: Value) -> laravel::Result<i64> {
 async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_without_erasing_actions(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup_lot(&app, None, true).await?;
+    let s = setup_lot(&app, "8", true).await?;
     replace_plan(&s,json!([
-        {"name":"Young","duration_days":25,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
-        {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80"}
+        {"name":"Young","duration_days":25,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")},
+        {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}
     ])).await?;
     readings(&s, Some("6")).await?;
     process().await?;
     app.assert_database_count("incidents", 0).await;
-    app.assert_database_count("deviation_runs", 0).await;
     app.travel(2.minutes());
     let claim = detector::claim().await?.unwrap();
     let prepared = detector::prepare(&claim).await?;
@@ -1474,13 +1382,6 @@ async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_w
             .unwrap()
             .contains(&correction["lot_revision"]["revision_id"])
     );
-    let revision_id = correction["lot_revision"]["revision_id"].as_i64().unwrap();
-    let context = json!(app::actions::deviation_context::build(s.chamber, laravel::now().timestamp()).await?);
-    let streams = context["streams"].as_object().unwrap();
-    let portion = &streams.values().next().unwrap()["intervals"][0]["portions"][0];
-    assert_eq!(portion["created_on"], "2026-11-10");
-    assert_eq!(portion["lot_code"], "LOT-CONDITIONS");
-    assert_eq!(portion["lot_revision_id"], revision_id);
     incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
     incidents::action(id, s.actor, str::uuid(), None, "Se revisó la documentación de origen.").await?;
     app.patch(format!("/api/lots/{}/intake", s.lot))
@@ -1510,10 +1411,10 @@ async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_w
 async fn corrected_origin_recalculates_finished_lot_exposure_in_former_chambers(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup_lot(&app, None, true).await?;
+    let s = setup_lot(&app, "8", true).await?;
     replace_plan(&s,json!([
-        {"name":"Young","duration_days":25,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
-        {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80"}
+        {"name":"Young","duration_days":25,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")},
+        {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}
     ])).await?;
     app.travel_to("2026-12-09T12:00:00Z".parse::<Timestamp>()?);
     let start: Timestamp = "2026-12-07T23:00:00Z".parse()?;
@@ -1565,10 +1466,10 @@ async fn corrected_origin_recalculates_finished_lot_exposure_in_former_chambers(
 async fn cumulative_rules_use_an_exact_sliding_window_and_recover_when_the_old_bad_time_leaves(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     replace_plan(&s,json!([{"name":"Final","duration_days":null,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80",
-        "rules":[{"metric":"temperature","mode":"cumulative","permitted_below":"0","permitted_above":"0","duration_hours":"2","window_hours":"4"},
-            {"metric":"humidity","mode":"continuous","permitted_below":"0","permitted_above":"0","duration_hours":"8","window_hours":null}]}])).await?;
+        "rules":[{"metric":"temperature","mode":"cumulative","permitted_below":"0","permitted_above":"0","response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours":"2","window_hours":"4"},
+            {"metric":"humidity","mode":"continuous","permitted_below":"0","permitted_above":"0","response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours":"8","window_hours":null}]}])).await?;
     readings(&s, Some("6")).await?;
     correct_temperature(&app, &s, 0, "9").await?;
     correct_temperature(&app, &s, 2, "9").await?;
@@ -1588,10 +1489,10 @@ async fn cumulative_rules_use_an_exact_sliding_window_and_recover_when_the_old_b
 async fn each_lot_is_compared_to_its_natural_stage_instead_of_the_governing_lots_setpoint(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     replace_plan(&s,json!([
-        {"name":"Young","duration_days":5,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
-        {"name":"Older","duration_days":null,"temperature_min":"10","temperature_max":"14","humidity_min":"60","humidity_max":"80"}
+        {"name":"Young","duration_days":5,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")},
+        {"name":"Older","duration_days":null,"temperature_min":"10","temperature_max":"14","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}
     ])).await?;
     let young = stock::place(
         s.actor,
@@ -1621,7 +1522,7 @@ async fn each_lot_is_compared_to_its_natural_stage_instead_of_the_governing_lots
 async fn all_mapped_sensors_are_required_and_a_good_sensor_does_not_hide_a_missing_one(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     readings(&s, Some("6")).await?;
     let second = db::query!("INSERT INTO sensors(source_id,entity_key,metric,name) VALUES ({s.source},'sensor.second','temperature','Second position') RETURNING id")
         .insert_returning_id().await?.unwrap();
@@ -1647,7 +1548,7 @@ async fn all_mapped_sensors_are_required_and_a_good_sensor_does_not_hide_a_missi
     app.assert_database_count("incidents", 0).await;
     let context = app::actions::deviation_context::build(s.chamber, laravel::now().timestamp()).await?;
     let stream = context.streams.values().find(|v| v.metric == "temperature").unwrap();
-    assert_eq!(stream.intervals[0].samples.len(), 2);
+    assert_eq!(stream.intervals[0].mapping_revision_ids.len(), 2);
     assert!(
         stream
             .intervals
@@ -1665,7 +1566,7 @@ async fn all_mapped_sensors_are_required_and_a_good_sensor_does_not_hide_a_missi
 async fn fixed_sensor_windows_cover_the_stay_before_the_mapping_was_registered(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, Some("0.25")).await?;
+    let s = setup(&app, "0.25").await?;
     readings(&s, Some("12")).await?;
     sensor_mappings::publish(
         s.temperature,
@@ -1691,10 +1592,7 @@ async fn fixed_sensor_windows_cover_the_stay_before_the_mapping_was_registered(
     let scope = incident["scope_key"].as_str().unwrap();
     let intervals = context["streams"][scope]["intervals"].as_array().unwrap();
     assert_eq!(intervals[0]["state"], "measured_outside");
-    let sample = &intervals[0]["samples"][0];
-    assert!(sample["missing_reason"].is_null());
-    assert_eq!(sample["sensor_id"], s.temperature);
-    assert_eq!(sample["observation"]["summary"]["sample_count"], 1);
+    assert_eq!(intervals[0]["mapping_revision_ids"].as_array().unwrap().len(), 1);
     Ok(())
 }
 
@@ -1702,10 +1600,10 @@ async fn fixed_sensor_windows_cover_the_stay_before_the_mapping_was_registered(
 async fn natural_stage_changes_end_the_previous_rule_at_madrid_midnight_and_restart_its_successor(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     replace_plan(&s,json!([
-        {"name":"First","duration_days":8,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"},
-        {"name":"Final","duration_days":null,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"}
+        {"name":"First","duration_days":8,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")},
+        {"name":"Final","duration_days":null,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}
     ])).await?;
     readings(&s, Some("9")).await?;
     process().await?;
@@ -1742,7 +1640,7 @@ async fn natural_stage_changes_end_the_previous_rule_at_madrid_midnight_and_rest
 async fn withdrawing_mappings_or_plans_keeps_the_authority_for_absence_and_retractions(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     readings(&s, Some("9")).await?;
     process().await?;
     let incident = temperature_incident(&s).await?;
@@ -1780,7 +1678,7 @@ async fn withdrawing_mappings_or_plans_keeps_the_authority_for_absence_and_retra
 async fn retrospective_reappearances_link_previous_evidence_and_closed_incidents_flag_new_facts(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup(&app, None).await?;
+    let s = setup(&app, "8").await?;
     readings(&s, Some("9")).await?;
     process().await?;
     let original = temperature_incident(&s).await?;

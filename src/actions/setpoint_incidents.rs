@@ -128,9 +128,6 @@ pub async fn sync(
             fact_status: "active".into(),
             ended_on: None,
             setpoint_history_id: Some(history),
-            deviation_run_id: None,
-            deviation_result_position: None,
-            recalculation_run_id: None,
             lot_ids: lots,
             findings,
         };

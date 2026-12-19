@@ -1,3 +1,5 @@
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/stock.rs"]
 mod stock;
 use app::actions::{api_tokens, chamber_plans, chambers, plans};
@@ -448,7 +450,7 @@ async fn renaming_an_occupied_chamber_preserves_its_plan_reference_and_control(
     .await?;
     plans::publish(template.id, actor, &plans::Publication {
         command_id: str::uuid(), expected_revision: 0, title: "Initial".into(), reason: "Plan fixture".into(),
-        steps: serde_json::from_value(json!([{"name":"Storage", "duration_days":null, "temperature_min":"2", "temperature_max":"8", "humidity_min":"60", "humidity_max":"80"}]))?,
+        steps: serde_json::from_value(json!([{"name":"Storage", "duration_days":null, "temperature_min":"2", "temperature_max":"8", "humidity_min":"60", "humidity_max":"80","rules":rules::continuous("8")}]))?,
     }).await?;
     let owned = plans::copy_to_chamber(chamber.id, template.id, actor, str::uuid(), "Assign owned plan").await?;
     let today = app::actions::production_commands::today()?;

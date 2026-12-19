@@ -1,3 +1,5 @@
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/schedule.rs"]
 mod schedule;
 use app::actions::{api_tokens, lot_intakes, plans};
@@ -675,7 +677,7 @@ async fn intake_replay_uses_final_origin_before_reference_selection_and_preserve
             title: "Stable".into(),
             reason: "Test".into(),
             steps: serde_json::from_value(json!([{"name":"Stable","duration_days":null,
-            "temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"}]))?,
+            "temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}]))?,
         },
     )
     .await?;

@@ -1036,9 +1036,7 @@ abstract class Card extends HTMLElement {
                 plan: { id: number } | null;
                 current_version: { title: string; steps: Step[]; revision: number } | null;
             }>(path),
-            this.client.get<{ plan_rules: Data[]; plan_response: Data; max_duration_minutes: number }>(
-                '/alert-conditions',
-            ),
+            this.client.get<{ plan_rules: Data[]; max_duration_minutes: number }>('/alert-conditions'),
         ]);
         const f = element('form');
         f.innerHTML = `<label>Título<input name="title" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>`;
@@ -1053,19 +1051,16 @@ abstract class Card extends HTMLElement {
                 showLimits(box, step);
             }
             const rules = details('Reglas de alertas');
+            rules.open = true;
             const add = (r: Data) => {
                 const row = element('fieldset');
                 row.innerHTML = `<select aria-label="Magnitud" name="metric"><option value="temperature">Temperatura</option><option value="humidity">Humedad</option></select><select name="mode" aria-label="Modo"><option value="continuous">Continua</option><option value="cumulative">Acumulada</option></select><label>Tolerancia inferior<input name="permitted_below" required></label><label>Tolerancia superior<input name="permitted_above" required></label><label>Horas<input name="duration_hours" required></label><label>Ventana en horas (acumulada)<input name="window_hours"></label>`;
                 for (const field of row.querySelectorAll<HTMLInputElement>('[name]'))
                     field.value = String(r[field.name] ?? '');
-                responseFields(
-                    row,
-                    (r.response as Data | null) ?? defaults.plan_response,
-                    defaults.max_duration_minutes,
-                );
+                responseFields(row, r.response as Data, defaults.max_duration_minutes);
                 rules.append(row);
             };
-            for (const r of step?.rules ?? defaults.plan_rules) add(r);
+            for (const r of step ? step.rules : defaults.plan_rules) add(r);
             rules.append(button('Añadir regla', () => add(defaults.plan_rules[0])));
             box.append(
                 rules,
@@ -1228,7 +1223,7 @@ abstract class Card extends HTMLElement {
             element('p', `${alert.active ? 'Evaluada hasta' : 'Fin'}: ${this.time(alert.ends_at)}`),
             element(
                 'p',
-                `${alert.condition === 'missing' ? 'Sin datos válidos' : 'Condición observada'}: ${minutes(d.measured_microseconds)} min · Desconocido: ${minutes(d.unknown_microseconds ?? d.assumed_microseconds ?? 0)} min`,
+                `${alert.condition === 'missing' ? 'Sin datos válidos' : 'Condición observada'}: ${minutes(d.measured_microseconds)} min · Desconocido: ${minutes(d.unknown_microseconds)} min`,
             ),
         );
         if (alert.incident_id)

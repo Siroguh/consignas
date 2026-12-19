@@ -23,7 +23,7 @@ CONF_OPERATOR_TOKEN = "operator_token"
 CONF_OPERATOR_URL = "operator_url"
 PATH = re.compile(
     r"/(?:chambers|lots|lot-portions|lot-registrations|incidents|"
-    r"movements|sensors|plans|sources|alerts|alert-conditions|deviation-runs)(?:/[a-z0-9-]+)*\Z"
+    r"movements|sensors|plans|sources|alerts|alert-conditions)(?:/[a-z0-9-]+)*\Z"
 )
 
 

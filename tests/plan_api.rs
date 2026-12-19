@@ -20,11 +20,11 @@ fn registration() -> Value {
 fn publication(revision: i32) -> Value {
     let rules = json!([
         {"metric": "temperature", "mode": "continuous", "permitted_below": "0.5", "permitted_above": "1.25",
-            "duration_hours": "2", "window_hours": null},
+            "response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours": "2", "window_hours": null},
         {"metric": "humidity", "mode": "cumulative", "permitted_below": "3", "permitted_above": "5",
-            "duration_hours": "2.5", "window_hours": "8"},
+            "response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours": "2.5", "window_hours": "8"},
         {"metric": "temperature", "mode": "cumulative", "permitted_below": "0.5", "permitted_above": "1.25",
-            "duration_hours": "4", "window_hours": "12"}
+            "response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours": "4", "window_hours": "12"}
     ]);
     json!({"command_id": str::uuid(), "expected_revision": revision, "title": "Curación estándar", "reason": "Validated production schedule",
     "steps": [
@@ -176,43 +176,34 @@ async fn published_plans_preserve_exact_limits_all_rules_and_final_lot_condition
 }
 
 #[laravel::test]
-async fn eight_hour_defaults_can_be_replaced_by_explicit_rules_without_changing_previous_versions(
-    app: Application,
-) -> laravel::Result<()> {
+async fn publishing_requires_both_metrics_explicit_durations_and_responses(app: Application) -> laravel::Result<()> {
     let (_, token) = credential(false, true).await?;
     let id = create(&app, &token).await;
     let path = format!("/api/plans/{id}/versions");
-    let mut input = publication(0);
-    for step in input["steps"].as_array_mut().unwrap() {
-        step.as_object_mut().unwrap().remove("rules");
+    for (parent, key) in [
+        ("/steps/0", "rules"),
+        ("/steps/0/rules/0", "duration_hours"),
+        ("/steps/0/rules/0", "response"),
+        ("/steps/0/rules/0/response", "recovery_minutes"),
+    ] {
+        let mut input = publication(0);
+        input
+            .pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap();
+        app.post(&path).token(&token).json(input).await.assert_status(422);
     }
-    let original = app.post(&path).token(&token).json(input).await;
-    original.assert_ok();
-    for step in original.json()["steps"].as_array().unwrap() {
-        let rules = step["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 2);
-        for metric in ["temperature", "humidity"] {
-            let rule = rules.iter().find(|rule| rule["metric"] == metric).unwrap();
-            assert_eq!(rule["mode"], "continuous");
-            assert_eq!(rule["duration_hours"], "8");
-            assert_eq!(rule["permitted_below"], "0");
-            assert_eq!(rule["permitted_above"], "0");
-        }
-    }
+    app.assert_database_count("plan_versions", 0).await;
     app.post(&path)
         .token(&token)
-        .json(publication(1))
+        .json(publication(0))
         .await
         .assert_ok()
-        .assert_json_path("steps.0.rules.0.duration_hours", "2")
-        .assert_json_path("steps.0.rules.1.mode", "cumulative")
-        .assert_json_path("steps.0.rules.1.duration_hours", "2.5")
-        .assert_json_path("steps.0.rules.1.window_hours", "8");
-    app.get(format!("{path}/1"))
-        .token(&token)
-        .await
-        .assert_ok()
-        .assert_exact_json(original.json());
+        .assert_json_path("steps.0.rules.0.response.open_incident", true)
+        .assert_json_path("steps.0.rules.1.duration_hours", "2.5");
     Ok(())
 }
 

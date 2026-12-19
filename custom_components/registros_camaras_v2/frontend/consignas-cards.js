@@ -703,13 +703,15 @@ var O = class extends HTMLElement {
 		let o = s("div"), u = (e) => {
 			let t = s("fieldset");
 			t.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${S}`, e && (t.querySelector("input").value = e.name, t.querySelector("[name=days]").value = String(e.duration_days || ""), C(t, e));
-			let n = l("Reglas de alertas"), r = (e) => {
+			let n = l("Reglas de alertas");
+			n.open = !0;
+			let r = (e) => {
 				let t = s("fieldset");
 				t.innerHTML = "<select aria-label=\"Magnitud\" name=\"metric\"><option value=\"temperature\">Temperatura</option><option value=\"humidity\">Humedad</option></select><select name=\"mode\" aria-label=\"Modo\"><option value=\"continuous\">Continua</option><option value=\"cumulative\">Acumulada</option></select><label>Tolerancia inferior<input name=\"permitted_below\" required></label><label>Tolerancia superior<input name=\"permitted_above\" required></label><label>Horas<input name=\"duration_hours\" required></label><label>Ventana en horas (acumulada)<input name=\"window_hours\"></label>";
 				for (let n of t.querySelectorAll("[name]")) n.value = String(e[n.name] ?? "");
-				_(t, e.response ?? i.plan_response, i.max_duration_minutes), n.append(t);
+				_(t, e.response, i.max_duration_minutes), n.append(t);
 			};
-			for (let t of e?.rules ?? i.plan_rules) r(t);
+			for (let t of e ? e.rules : i.plan_rules) r(t);
 			n.append(c("Añadir regla", () => r(i.plan_rules[0]))), t.append(n, c("Quitar etapa", () => t.remove())), o.append(t);
 		};
 		r ? r.steps.forEach(u) : u(), a.append(o, c("Añadir etapa", () => u())), a.insertAdjacentHTML("beforeend", `${w}<button class="primary">Publicar versión</button>`), a.onsubmit = (e) => {
@@ -797,7 +799,7 @@ var O = class extends HTMLElement {
 	}
 	async alert(e, t) {
 		let n = s("div"), r = `/alerts/${e}`, [i, a] = await Promise.all([this.client.get(r), this.client.get(r + "/measurements", t ? { before: t } : {})]), o = i.details, l = (e) => (Number(e) / 6e7).toLocaleString("es-ES", { maximumFractionDigits: 2 });
-		n.append(s("h3", String(o.title)), s("p", `Inicio: ${this.time(i.starts_at)} · Umbral: ${this.time(i.threshold_at)}`), s("p", `${i.active ? "Evaluada hasta" : "Fin"}: ${this.time(i.ends_at)}`), s("p", `${i.condition === "missing" ? "Sin datos válidos" : "Condición observada"}: ${l(o.measured_microseconds)} min · Desconocido: ${l(o.unknown_microseconds ?? o.assumed_microseconds ?? 0)} min`)), i.incident_id && n.append(c("Ver incidencia", () => this.open(() => this.incident(i.incident_id)))), n.append(s("h3", "Mediciones actuales del periodo")), a.data.length || n.append(s("p", "Sin mediciones"));
+		n.append(s("h3", String(o.title)), s("p", `Inicio: ${this.time(i.starts_at)} · Umbral: ${this.time(i.threshold_at)}`), s("p", `${i.active ? "Evaluada hasta" : "Fin"}: ${this.time(i.ends_at)}`), s("p", `${i.condition === "missing" ? "Sin datos válidos" : "Condición observada"}: ${l(o.measured_microseconds)} min · Desconocido: ${l(o.unknown_microseconds)} min`)), i.incident_id && n.append(c("Ver incidencia", () => this.open(() => this.incident(i.incident_id)))), n.append(s("h3", "Mediciones actuales del periodo")), a.data.length || n.append(s("p", "Sin mediciones"));
 		for (let e of a.data) n.append(s("p", `#${e.sensor_id} · ${this.time(String(e.starts_at))} · ${e.mean ?? "—"} ${e.unit} · ${e.lane === "live" ? "Directa" : "Recorder"}`));
 		return a.next_before && n.append(c("Más mediciones", () => this.open(() => this.alert(e, a.next_before)))), n;
 	}

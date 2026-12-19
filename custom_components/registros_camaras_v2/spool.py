@@ -50,7 +50,8 @@ class Spool:
                     id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
                     kind TEXT NOT NULL, payload BLOB, digest TEXT NOT NULL,
                     state TEXT NOT NULL DEFAULT 'pending',
-                    error TEXT, next_attempt REAL NOT NULL DEFAULT 0
+                    error TEXT, next_attempt REAL NOT NULL DEFAULT 0,
+                    rejections INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(kind,state,id);
                 CREATE TABLE IF NOT EXISTS recorder_failures (
@@ -62,33 +63,6 @@ class Spool:
             if identity is not None and identity[0] != self.binding.identity():
                 raise ValueError("Pending custody belongs to a different destination or epoch")
             db.execute("BEGIN IMMEDIATE")
-            if not any(row[1] == "rejections" for row in db.execute("PRAGMA table_info(outbox)")):
-                db.execute("ALTER TABLE outbox ADD COLUMN rejections INTEGER NOT NULL DEFAULT 0")
-                db.execute(
-                    "UPDATE outbox SET state='pending',next_attempt=0 "
-                    "WHERE kind IN ('history_windows','live_windows') AND state='blocked'"
-                )
-            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='reports'").fetchone():
-                if (
-                    db.execute("SELECT 1 FROM reports LIMIT 1").fetchone()
-                    or db.execute(
-                        "SELECT 1 FROM batches WHERE state!='acknowledged' UNION ALL "
-                        "SELECT 1 FROM outbox WHERE kind='history_page' AND state!='acknowledged'"
-                    ).fetchone()
-                ):
-                    raise ValueError("Unconfirmed measurements in local storage")
-                db.execute(
-                    "DELETE FROM capture_events "
-                    "WHERE kind NOT IN ('capture_gap','unclean_shutdown') "
-                    "AND delivery_key IN (SELECT key FROM outbox WHERE state='acknowledged')"
-                )
-                db.execute("DELETE FROM outbox WHERE state='acknowledged'")
-                db.execute("ALTER TABLE outbox DROP COLUMN receipt")
-                db.execute("ALTER TABLE outbox DROP COLUMN acknowledged_at")
-                db.execute("DELETE FROM metadata WHERE key='window_policy'")
-                db.execute("DROP TABLE reports")
-                db.execute("DROP TABLE batches")
-                db.execute("DROP TABLE recovery_state")
             db.execute(
                 "INSERT OR IGNORE INTO metadata VALUES ('binding', ?)", (self.binding.identity(),)
             )

@@ -11,7 +11,6 @@ pub mod chamber_sensors;
 pub mod chamber_setpoint_history;
 pub mod chamber_setpoints;
 pub mod chambers;
-pub mod deviation_runs;
 pub mod incident_actions;
 pub mod incident_management;
 pub mod incident_revisions;
@@ -58,17 +57,12 @@ pub mod terminal_sessions;
 // Existing foreign keys require a value. Never associate an operation with the credential used to authorize it.
 const UNATTRIBUTED: i64 = -1;
 
-// Sealed receipts and their nested snapshots can predate anonymous operations.
+// Keep credential identity out of nested business records.
 fn record(mut data: serde_json::Value) -> laravel::http::Json<serde_json::Value> {
     fn redact(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(fields) => {
-                fields.retain(|key, _| {
-                    !matches!(
-                        key.as_str(),
-                        "actor_id" | "actor_name" | "updated_by" | "responsible_actor_id" | "change_responsible"
-                    )
-                });
+                fields.remove("actor_id");
                 fields.values_mut().for_each(redact);
             }
             serde_json::Value::Array(items) => items.iter_mut().for_each(redact),

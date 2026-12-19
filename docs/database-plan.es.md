@@ -71,7 +71,7 @@
 
 - Una regla distingue condición, duración, gravedad (aviso o error), plazo de recuperación y apertura opcional de expediente. Se pueden definir varios escalones para la misma magnitud. La gravedad no determina por sí sola si se abre una incidencia.
 - Las reglas independientes de cámara se aplican por sensor asignado, incluso sin lotes. Permiten vigilar límites absolutos, ausencia de datos válidos y muestras inválidas. La publicación reemplaza el conjunto desde el siguiente corte de cinco minutos; un conjunto vacío lo desactiva.
-- Cada regla publicada conserva su configuración y versión. Si no se indican reglas, se usan ocho horas continuas para temperatura y humedad, sin margen adicional.
+- Cada etapa requiere reglas para temperatura y humedad. Es obligatorio indicar duración y respuesta (`severity`, `open_incident`, `recovery_minutes` y, opcionalmente, `title`). Cada publicación conserva su configuración y versión.
 - Las reglas configuradas pueden expresar tiempo continuo o tiempo acumulado en una ventana móvil. Los márgenes adicionales deben declararse expresamente.
 - El umbral se alcanza al completar la duración configurada. Se mide tiempo transcurrido real, incluidos los cambios de hora.
 - Se evalúa la media de cada intervalo completo de cinco minutos. Mínimo y máximo permiten consultar los picos, pero no atribuirles una duración desconocida. Los cálculos históricos anteriores conservan su política de cobertura original.
@@ -83,7 +83,9 @@
 - El sensor fijo pertenece a su cámara durante todo el histórico, independientemente de cuándo se registró. Se atribuyen al lote solo las ventanas de sus estancias conocidas. Si hay un traslado físico documentado del sensor se respetan los tramos de cada cámara.
 - El estado del hecho y la gestión humana son independientes. Recuperar las condiciones no cierra automáticamente el expediente humano.
 - Un recálculo puede retirar, dividir o unir hechos detectados. Se conservan las conclusiones anteriores, las revisiones significativas y los enlaces entre expedientes; no se trasladan automáticamente actuaciones.
-- Se guarda la evidencia compacta del episodio con su política, regla, ámbito y tiempos, sin duplicar la serie de mediciones en cada ejecución. La consulta de mediciones muestra las ventanas canónicas actuales del periodo. El archivo v1 conserva sus referencias originales. Un trabajo obsoleto no sustituye resultados más recientes.
+- Se guarda la evidencia compacta del episodio con su política, regla, ámbito y tiempos. La consulta de mediciones muestra las ventanas canónicas actuales del periodo. El avance del reloj no genera revisiones por sí solo. Un trabajo obsoleto no sustituye resultados más recientes.
+- `GET /api/alert-conditions` ofrece las condiciones y plantillas de reglas. El cliente completa la duración antes de publicar. `GET /api/chambers/{id}/alert-rule-versions` muestra las versiones; `POST` recibe el conjunto completo, la revisión de partida y un UUID por cambio. Los reintentos envían el mismo cuerpo.
+- `GET /api/alerts` admite filtros por cámara, lote, sensor, gravedad, condición, actividad, retirada y periodo. `GET /api/alerts/{id}` identifica el expediente si lo hay; `/api/alerts/{id}/measurements` devuelve las mediciones del episodio.
 
 ## Mediciones y recuperación
 
@@ -91,5 +93,4 @@
 - Los resúmenes sustituyen el almacenamiento permanente de los reportes granulares: como máximo 288 intervalos por sensor y día UTC. Un intervalo vacío queda sin datos, nunca como cero ni como repetición del último valor. Los extremos temporales conservan el primer y último instante realmente observado.
 - La captura directa utilizable tiene prioridad por intervalo; Recorder completa huecos o sustituye intervalos sin valores válidos. No se suman ambas vías ni se deducen equivalencias entre identidades por coincidencia de valor. Recorder solo aporta las filas que conserva y puede carecer de reportes repetidos sin cambio.
 - Las entregas contienen resúmenes completos, no incrementos. Un reintento no suma muestras; un resumen anterior no sustituye uno más reciente y una recuperación con menos muestras no reduce el resumen conservado.
-- Los cálculos ya emitidos conservan sus identificadores históricos, sin mantener los reportes individuales ni atribuir aquellos cálculos a medias que no utilizaron.
 - La evaluación usa las medias de intervalos completos. Se marcan las muestras inválidas sin descartar los valores válidos del intervalo. Sin valores utilizables o con una frontera que impida atribuir la media completa, el tiempo es desconocido. Las estadísticas nativas son auxiliares y no acreditan exposición.

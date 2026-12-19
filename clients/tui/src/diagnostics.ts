@@ -179,8 +179,7 @@ export function analysisKeys(sensor: Sensor, start: number, end: number) {
                 decimal(`${name} ${humidity ? '%' : '°C'}`, '', humidity ? 0 : undefined, humidity ? 100 : undefined);
             const min = bound('Mínimo'),
                 max = bound('Máximo'),
-                duration = decimal('Duración en horas · vacío: predeterminada', '', Number.MIN_VALUE);
-            duration.optional = true;
+                duration = decimal('Duración en horas', '', Number.MIN_VALUE);
             return {
                 fields: mode === 'deviations' ? [from, to, min, max, duration] : [from, to],
                 page: () => {
@@ -199,7 +198,7 @@ export function analysisKeys(sensor: Sensor, start: number, end: number) {
                             ...params,
                             minimum: min.value,
                             maximum: max.value,
-                            duration_hours: duration.value || undefined,
+                            duration_hours: duration.value,
                         });
                         return report(api, sensor, result.coverage, result);
                     });

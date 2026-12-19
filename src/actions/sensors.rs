@@ -150,7 +150,7 @@ async fn replay(source: i64, command: Uuid, payload: &Value) -> laravel::Result<
     .select_one_as::<StoredCommand>()
     .await?;
     match stored {
-        Some(stored) if super::same_command(&stored.command_payload, payload) => Ok(Some(stored.after_state)),
+        Some(stored) if stored.command_payload == *payload => Ok(Some(stored.after_state)),
         Some(_) => Err(laravel::abort(409)),
         None => Ok(None),
     }

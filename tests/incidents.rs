@@ -1,6 +1,6 @@
 #[path = "support/stock.rs"]
 mod stock;
-use app::actions::{api_tokens, production_commands};
+use app::actions::api_tokens;
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -135,48 +135,6 @@ async fn command_ids_replay_original_receipts_even_across_midnight(app: Applicat
     app.assert_database_count("incidents", 1).await;
     app.post(&path).token(&s.token).json(note(s.lot)).await.assert_ok();
     app.assert_database_count("incidents", 2).await;
-    Ok(())
-}
-
-#[laravel::test]
-async fn replay_redacts_old_receipts_without_rewriting_history(app: Application) -> laravel::Result<()> {
-    let s = setup(&app).await?;
-    let incident = create(&app, &s).await;
-    let id = incident["id"].as_i64().unwrap();
-    let key = str::uuid();
-    let payload = json!({"actor_id":s.actor,"operation":"incident_status","incident_id":id,"status":"open",
-        "expected_revision":1,"change_responsible":false,"responsible_actor_id":null});
-    let command = production_commands::begin(
-        key,
-        s.actor,
-        "incident",
-        production_commands::today()?,
-        "Apertura",
-        &payload,
-    )
-    .await?;
-    let receipt = json!({"data":{"id":id,"actor_id":s.actor,"updated_by":s.actor,"responsible_actor_id":null,
-        "status":"open","details":[{"actor_name":"Operador","reason":"Apertura"}]}});
-    production_commands::seal(command, receipt.clone()).await?;
-
-    let path = format!("/api/incidents/{id}/management");
-    app.patch(&path)
-        .token(&s.token)
-        .json(json!({"command_id":key,"expected_revision":1,"status":"open"}))
-        .await
-        .assert_ok()
-        .assert_exact_json(json!({"data":{"id":id,"status":"open","details":[{"reason":"Apertura"}]}}));
-    app.patch(&path)
-        .token(&s.token)
-        .json(json!({"command_id":key,"expected_revision":1,"status":"closed"}))
-        .await
-        .assert_status(409);
-    assert_eq!(
-        db::query!("SELECT receipt FROM production_commands WHERE id={command}")
-            .scalar::<Value>()
-            .await?,
-        Some(receipt)
-    );
     Ok(())
 }
 

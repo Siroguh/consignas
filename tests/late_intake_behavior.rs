@@ -1,3 +1,5 @@
+#[path = "support/rules.rs"]
+mod rules;
 use app::actions::{
     chamber_control, chamber_plans, deviation_context, deviation_processing, lot_intakes, manual_setpoints,
     plan_stages, plans, production,
@@ -164,7 +166,7 @@ async fn administrative_registration_timing_preserves_pre_edit_plan_definition(
     for (plan, expected_revision) in [(timely_plan, 2), (late_plan, 2)] {
         let changed = plans::publish(plan,timely.actor,&plans::Publication {
             command_id:str::uuid(),expected_revision:1,title:"Changed conditions".into(),reason:"New requirement on December 5".into(),
-            steps:serde_json::from_value(json!([{"name":"Replacement","duration_days":null,"temperature_min":"20","temperature_max":"20","humidity_min":"80","humidity_max":"85"}]))?
+            steps:serde_json::from_value(json!([{"name":"Replacement","duration_days":null,"temperature_min":"20","temperature_max":"20","humidity_min":"80","humidity_max":"85","rules":rules::continuous("8")}]))?
         }).await?;
         assert_eq!(plans::snapshot(plan, changed).await?["revision"], expected_revision);
     }
@@ -195,14 +197,14 @@ async fn setup(app: &Application, activated: &str) -> laravel::Result<Setup> {
         .await?
         .unwrap();
     let steps = serde_json::from_value(json!([
-        {"name":"Paso 1","duration_days":15,"temperature_min":"1","temperature_max":"3","humidity_min":"80","humidity_max":"100"},
-        {"name":"Paso 2","duration_days":15,"temperature_min":"3","temperature_max":"3","humidity_min":"80","humidity_max":"85"},
-        {"name":"Paso 3","duration_days":15,"temperature_min":"3","temperature_max":"3","humidity_min":"75","humidity_max":"80"},
-        {"name":"Paso 4","duration_days":15,"temperature_min":"3","temperature_max":"3","humidity_min":"72","humidity_max":"77"},
-        {"name":"Paso 5","duration_days":30,"temperature_min":"4.5","temperature_max":"4.5","humidity_min":"70","humidity_max":"75"},
-        {"name":"Paso 6","duration_days":45,"temperature_min":"7","temperature_max":"7","humidity_min":"70","humidity_max":"75"},
-        {"name":"Paso 7","duration_days":30,"temperature_min":"10","temperature_max":"10","humidity_min":"70","humidity_max":"75"},
-        {"name":"Paso 8","duration_days":null,"temperature_min":"10","temperature_max":"10","humidity_min":"70","humidity_max":"75"}
+        {"name":"Paso 1","duration_days":15,"temperature_min":"1","temperature_max":"3","humidity_min":"80","humidity_max":"100","rules":rules::continuous("8")},
+        {"name":"Paso 2","duration_days":15,"temperature_min":"3","temperature_max":"3","humidity_min":"80","humidity_max":"85","rules":rules::continuous("8")},
+        {"name":"Paso 3","duration_days":15,"temperature_min":"3","temperature_max":"3","humidity_min":"75","humidity_max":"80","rules":rules::continuous("8")},
+        {"name":"Paso 4","duration_days":15,"temperature_min":"3","temperature_max":"3","humidity_min":"72","humidity_max":"77","rules":rules::continuous("8")},
+        {"name":"Paso 5","duration_days":30,"temperature_min":"4.5","temperature_max":"4.5","humidity_min":"70","humidity_max":"75","rules":rules::continuous("8")},
+        {"name":"Paso 6","duration_days":45,"temperature_min":"7","temperature_max":"7","humidity_min":"70","humidity_max":"75","rules":rules::continuous("8")},
+        {"name":"Paso 7","duration_days":30,"temperature_min":"10","temperature_max":"10","humidity_min":"70","humidity_max":"75","rules":rules::continuous("8")},
+        {"name":"Paso 8","duration_days":null,"temperature_min":"10","temperature_max":"10","humidity_min":"70","humidity_max":"75","rules":rules::continuous("8")}
     ]))?;
     let definition = plans::Publication {
         command_id: str::uuid(),

@@ -274,7 +274,7 @@ export const planKeys = (
                 }),
             ),
         );
-    if (chamber) keys.push(key('y', 'Plan histórico y evaluaciones', chamberHistory(chamber)));
+    if (chamber) keys.push(key('y', 'Historial de cámara', chamberHistory(chamber)));
     if (
         api.can('plans') &&
         (!chamber || api.chambers.some((c) => c.id === chamber && c.kind === 'chamber' && !c.archived_at))
@@ -410,7 +410,6 @@ function local(title: string, fields: Field[], apply: () => void, check?: () => 
 }
 type PlanDefaults = {
     plan_rules: Rule[];
-    plan_response: NonNullable<Rule['response']>;
     max_duration_minutes: number;
 };
 function stage(draft: Draft, defaults: PlanDefaults, index?: number) {
@@ -422,7 +421,7 @@ function stage(draft: Draft, defaults: PlanDefaults, index?: number) {
             position = positive('Posición', String((index ?? steps.length) + 1), false, steps.length + (old ? 0 : 1));
         const days = positive('Días · vacío hasta finalizar', String(old?.duration_days ?? ''), true, 2147483647),
             range = climate(old);
-        const rules = old?.rules ?? structuredClone(defaults.plan_rules);
+        const rules = old ? old.rules : structuredClone(defaults.plan_rules);
         return local(
             old ? 'Editar etapa' : 'Nueva etapa',
             [name, position, days, ...range.fields],
@@ -450,7 +449,7 @@ function rule(step: Step, defaults: PlanDefaults, index?: number) {
             step.rules.length + (old ? 0 : 1),
         );
         const initial = old ?? defaults.plan_rules[0]!;
-        const response = initial.response ?? defaults.plan_response;
+        const response = initial.response;
         const kind = select('Magnitud', { temperature: 'Temperatura', humidity: 'Humedad' }, initial.metric);
         const mode = select('Cómputo', { continuous: 'Continuo', cumulative: 'Acumulado' }, initial.mode);
         const below = decimal('Tolerancia inferior', initial.permitted_below, 0),
@@ -509,7 +508,7 @@ function remove(label: string, apply: () => void) {
     return edit('plans', () => local('Quitar del borrador', [select('Quitar', { yes: label })], apply));
 }
 const ruleText = (r: Rule) =>
-    `${metric(r.metric)}  −${r.permitted_below} / +${r.permitted_above} · ${r.duration_hours} h${r.window_hours ? ' en ' + r.window_hours + ' h' : ' continuas'} · ${r.response?.severity === 'warning' ? 'Aviso' : 'Error'}${r.response?.open_incident === false ? '' : ' con incidencia'}`;
+    `${metric(r.metric)}  −${r.permitted_below} / +${r.permitted_above} · ${r.duration_hours ? r.duration_hours + ' h' : 'indica duración'}${r.window_hours ? ' en ' + r.window_hours + ' h' : ' continuas'} · ${r.response.severity === 'warning' ? 'Aviso' : 'Error'}${r.response.open_incident === false ? '' : ' con incidencia'}`;
 const duration = (s: Step) => (s.duration_days ? `${s.duration_days} días` : 'Hasta finalizar');
 function publish(draft: Draft) {
     return edit('plans', (api) => {
@@ -522,6 +521,7 @@ function publish(draft: Draft) {
                 throw Error(`${s.name}: solo la última etapa debe quedar sin duración.`);
             if (s.rules.length > 100 || new Set(s.rules.map((r) => r.metric)).size !== 2)
                 throw Error(`${s.name}: se requieren reglas de temperatura y humedad (máximo 100).`);
+            if (s.rules.some((r) => !r.duration_hours)) throw Error(`${s.name}: indica la duración de cada regla.`);
             context.push(
                 section(`${i + 1} · ${s.name}`),
                 { label: duration(s), text: limits(s) },
@@ -550,7 +550,6 @@ export async function editor(api: Api, page: DraftPage): Promise<Sheet> {
         api.get<PlanDefaults>('/alert-conditions'),
     ]);
     const { steps, chamber, revision } = draft;
-    for (const step of steps) for (const r of step.rules) r.response ??= defaults.plan_response;
     const rows: Row[] = [];
     for (const [i, s] of steps.entries()) {
         const target = stage(draft, defaults, i);

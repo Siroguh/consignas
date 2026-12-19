@@ -31,6 +31,15 @@ const rooms = [
 ];
 const lot = { id: 7, code: 'L-7', created_on: '2026-10-15', initial_quantity: '555', revision: 2 };
 const limits = { temperature_min: '3', temperature_max: '7', humidity_min: '65', humidity_max: '75' };
+const rules = ['temperature', 'humidity'].map((metric) => ({
+    metric,
+    mode: 'continuous',
+    permitted_below: '0',
+    permitted_above: '0',
+    duration_hours: '0.5',
+    response: { severity: 'warning', open_incident: false, recovery_minutes: 10, title: 'Vigilar' },
+    window_hours: null,
+}));
 const paths: Record<string, Data> = {
     '/chambers': { data: rooms },
     '/lots': { data: [lot] },
@@ -70,15 +79,7 @@ const paths: Record<string, Data> = {
     },
     '/lot-registrations': { data: [] },
     '/alert-conditions': {
-        plan_rules: ['temperature', 'humidity'].map((metric) => ({
-            metric,
-            mode: 'continuous',
-            permitted_below: '0',
-            permitted_above: '0',
-            duration_hours: '0.5',
-            window_hours: null,
-        })),
-        plan_response: { severity: 'warning', open_incident: false, recovery_minutes: 10, title: 'Vigilar' },
+        plan_rules: rules.map((r) => ({ ...r, duration_hours: '' })),
         max_duration_minutes: 525600,
     },
     '/chambers/30/plan': {
@@ -87,9 +88,9 @@ const paths: Record<string, Data> = {
             title: 'Secado',
             revision: 3,
             steps: [
-                { id: 101, position: 1, name: 'Inicio', duration_days: 33, ...limits },
-                { id: 102, position: 2, name: 'Secado', duration_days: 35, ...limits },
-                { id: 103, position: 3, name: 'Final', duration_days: null, ...limits },
+                { id: 101, position: 1, name: 'Inicio', duration_days: 33, ...limits, rules },
+                { id: 102, position: 2, name: 'Secado', duration_days: 35, ...limits, rules },
+                { id: 103, position: 3, name: 'Final', duration_days: null, ...limits, rules },
             ],
         },
     },
@@ -336,7 +337,7 @@ test('Cámara automática: compara la consigna con el plan y permite ajustar y e
         response: { severity: 'warning', open_incident: false, recovery_minutes: 10, title: 'Vigilar' },
     });
 });
-test('La cámara ignora la cabecera antigua y no pide sensores ni históricos al reintentar', async () => {
+test('La cámara usa el nombre de la cámara y no pide sensores ni históricos al reintentar', async () => {
     const card = document.createElement('consignas-camera-card') as HTMLElement & {
         hass: Hass;
         setConfig(config: Data): void;

@@ -12,7 +12,6 @@ use super::{
 };
 
 pub const POLICY_VERSION: &str = "inclusive-continuous-unknown-v2";
-pub const DEFAULT_DURATION_HOURS: &str = "8";
 
 #[derive(Serialize)]
 pub struct Limits {

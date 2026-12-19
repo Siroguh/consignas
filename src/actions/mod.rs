@@ -30,19 +30,3 @@ pub mod sensor_deviations;
 pub mod sensor_mappings;
 pub mod sensors;
 pub mod setpoint_incidents;
-
-// Old sealed commands included the credential's actor and, for status changes, two optional assignment fields.
-fn same_command(stored: &serde_json::Value, requested: &serde_json::Value) -> bool {
-    if stored.get("actor_id").is_none() {
-        return stored == requested;
-    }
-    let serde_json::Value::Object(mut fields) = stored.clone() else {
-        return false;
-    };
-    fields.remove("actor_id");
-    if stored["operation"] == "incident_status" && stored["change_responsible"] == false {
-        fields.remove("change_responsible");
-        fields.remove("responsible_actor_id");
-    }
-    requested.as_object() == Some(&fields)
-}

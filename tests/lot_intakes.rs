@@ -1,3 +1,5 @@
+#[path = "support/rules.rs"]
+mod rules;
 use app::actions::{api_tokens, chamber_control, chamber_plans, chambers, lot_intakes};
 use laravel::{db, str, testing::prelude::*, time::Timestamp};
 use serde_json::Value;
@@ -320,8 +322,8 @@ async fn destination_uses_its_current_plan_and_retained_age_without_retroactive_
     app.post(format!("/api/plans/{plan}/versions")).token(&s.token).json(json!({
         "command_id":str::uuid(),"expected_revision":0,"title":"First","reason":"Test",
         "steps":[
-            {"name":"Young","duration_days":2,"temperature_min":"1","temperature_max":"3","humidity_min":"70","humidity_max":"80"},
-            {"name":"Mature","duration_days":null,"temperature_min":"10","temperature_max":"12","humidity_min":"70","humidity_max":"80"}
+            {"name":"Young","duration_days":2,"temperature_min":"1","temperature_max":"3","humidity_min":"70","humidity_max":"80","rules":rules::continuous("8")},
+            {"name":"Mature","duration_days":null,"temperature_min":"10","temperature_max":"12","humidity_min":"70","humidity_max":"80","rules":rules::continuous("8")}
         ]})).await.assert_ok();
     app.post(format!("/api/chambers/{}/plan", s.destination))
         .token(&s.token)

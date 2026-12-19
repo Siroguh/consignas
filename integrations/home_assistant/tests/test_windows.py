@@ -82,43 +82,6 @@ def test_decimal_means_invalid_values_and_utc_boundaries():
     assert len(windows) == 2
 
 
-def test_upgrade_only_discards_confirmed_deliveries_and_keeps_staged_windows(spool):
-    store = configured(spool)
-    start = int(time.time() // 300) * 300 - 600
-    store.append([item("a", "5", start + 1)])
-    store.stage_live(start + 302)
-    pending = spool.next_delivery("live_windows", time.time())
-    event = spool.next_delivery("capture_event", time.time())
-    with spool.connect() as db:
-        db.executescript("""
-            CREATE TABLE reports (id INTEGER PRIMARY KEY);
-            CREATE TABLE batches (state TEXT);
-            CREATE TABLE recovery_state (entity TEXT);
-            ALTER TABLE outbox ADD COLUMN receipt TEXT;
-            ALTER TABLE outbox ADD COLUMN acknowledged_at REAL;
-            INSERT INTO batches VALUES ('acknowledged');
-            INSERT INTO outbox(key,kind,state,digest)
-                VALUES ('old','history_page','pending','hash');
-        """)
-    with pytest.raises(ValueError, match="Unconfirmed"):
-        spool.open()
-    with spool.connect() as db:
-        db.execute("UPDATE outbox SET state='acknowledged' WHERE key='old'")
-        db.execute("INSERT INTO reports VALUES (1)")
-    with pytest.raises(ValueError, match="Unconfirmed"):
-        spool.open()
-    with spool.connect() as db:
-        assert db.execute("SELECT id FROM reports").fetchone()[0] == 1
-        db.execute("DELETE FROM reports")
-    spool.open()
-    assert spool.next_delivery("capture_event", time.time()) == event
-    assert spool.next_delivery("live_windows", time.time()) == pending
-    spool.acknowledge_delivery(pending, receipt(pending))
-    with spool.connect() as db:
-        assert not db.execute("SELECT 1 FROM outbox WHERE key='old'").fetchone()
-        assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='reports'").fetchone()
-
-
 def test_live_retry_and_restart_keep_exact_summary_and_bad_ack_keeps_custody(spool):
     start = int(time.time() // 300) * 300 - 600
     store = configured(spool)
@@ -307,25 +270,6 @@ async def test_empty_recorder_ranges_advance_without_inventing_zero(hass, record
     assert runtime.windows.checkpoint("sensor.temperature")["empty_windows"] == 72
     assert not await recovery.once("sensor.temperature")
     assert not runtime.spool.status()["recorder_failures"]
-
-
-def test_upgrade_retries_previously_blocked_history_only_once(spool):
-    store = configured(spool)
-    entity = "sensor.temperature"
-    checkpoint = {"from": 0, "to": 300, "completed": True}
-    store.save_history(entity, None, checkpoint, [json.loads(item("a", "3", 0)[1])], 302)
-    pending = spool.next_delivery("history_windows", 303)
-    with spool.connect() as db:
-        db.execute(
-            "UPDATE outbox SET state='blocked', error='http_422' WHERE key=?", (pending.key,)
-        )
-        db.execute("ALTER TABLE outbox DROP COLUMN rejections")
-    spool.open()
-    assert spool.next_delivery("history_windows", 304) == pending
-    spool.fail_delivery(pending, "http_422", None)
-    spool.open()
-    assert spool.next_delivery("history_windows", 305) is None
-    assert spool.status()["rejected_batches"][0]["rejections"] == 1
 
 
 async def test_failed_page_resumes_after_restart_without_double_counting(recorder_mock, runtime):

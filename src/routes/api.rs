@@ -74,8 +74,6 @@ fn resources(route: &mut Router) {
     route
         .patch("/lots/{lot}/history-knowledge", lot_history::update)
         .middleware(LimitBody::megabytes(1));
-    route.get("/deviation-runs/{run}", deviation_runs::show);
-    route.get("/chambers/{chamber}/deviation-runs", deviation_runs::index);
     route.get("/lots", lots::index);
     route.get("/lots/{lot}", lots::show);
     route

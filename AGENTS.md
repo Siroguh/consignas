@@ -26,6 +26,7 @@
 
 ## Conventions
 
+- Maintain one current contract across the server, OpenTUI and Home Assistant. Convert stored data once, upgrade the clients together and remove superseded formats, routes, defaults and implementations. Preserve measurements, business evidence and human decisions.
 - Document only stable decisions and agreed rules. Do not maintain progress reports, implementation inventories, edit histories, test-result logs, or summaries of the conversation in project documentation.
 - Verify application behavior with internal tests. Do not add dependency audits, external-service checks, infrastructure fault campaigns, or capacity experiments without an explicit request for that work.
 - Check the installed framework docs first. Never guess Laravel for Rust APIs from Laravel PHP or other Rust frameworks—use the `writing-laravel-rust-apps` skill to locate and read the exact Markdown docs for the installed `laravel-rust` version.

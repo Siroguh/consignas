@@ -38,8 +38,6 @@ pub struct Coverage {
     covered_microseconds: i64,
     missing_microseconds: i64,
     pub intervals: Vec<Interval>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub summary_ids: Vec<i64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -79,7 +77,6 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
     .await?;
     let mut intervals = vec![];
     let mut cursor = from;
-    let mut summary_ids = vec![];
     for row in rows {
         let start = row.starts_at.max(from);
         let end = row.ends_at.min(to);
@@ -98,7 +95,6 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
         item.unit = Some(row.unit.clone());
         item.observed_at = Some(row.first_observed_at);
         item.summary = Some(serde_json::to_value(&row)?);
-        summary_ids.push(row.id);
         intervals.push(item);
         cursor = end;
     }
@@ -128,7 +124,6 @@ pub async fn calculate(sensor: &Sensor, from: Timestamp, to: Timestamp) -> larav
         covered_microseconds,
         missing_microseconds,
         intervals,
-        summary_ids,
     })
 }
 

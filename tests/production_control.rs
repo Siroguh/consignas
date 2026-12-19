@@ -19,8 +19,8 @@ struct Setup {
 
 fn stages(final_min: &str) -> Vec<plans::Step> {
     let rules = json!([
-        {"metric":"temperature", "mode":"continuous", "permitted_below":"0", "permitted_above":"1", "duration_hours":"2", "window_hours":null},
-        {"metric":"humidity", "mode":"cumulative", "permitted_below":"2", "permitted_above":"2", "duration_hours":"2", "window_hours":"8"}
+        {"metric":"temperature", "mode":"continuous", "permitted_below":"0", "permitted_above":"1", "response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours":"2", "window_hours":null},
+        {"metric":"humidity", "mode":"cumulative", "permitted_below":"2", "permitted_above":"2", "response":{"severity":"error","open_incident":true,"recovery_minutes":0},"duration_hours":"2", "window_hours":"8"}
     ]);
     serde_json::from_value(json!([
         {"name":"First", "duration_days":10, "temperature_min":"4", "temperature_max":"8", "humidity_min":"60", "humidity_max":"80", "rules":rules},

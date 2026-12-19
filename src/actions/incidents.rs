@@ -24,9 +24,6 @@ pub struct Snapshot {
     pub fact_status: String,
     pub ended_on: Option<Date>,
     pub setpoint_history_id: Option<i64>,
-    pub deviation_run_id: Option<i64>,
-    pub deviation_result_position: Option<i32>,
-    pub recalculation_run_id: Option<i64>,
     pub lot_ids: Vec<i64>,
     pub findings: Vec<Finding>,
 }
@@ -83,9 +80,6 @@ pub async fn create(lot: i64, actor: i64, key: Uuid, note: &Note) -> laravel::Re
                 fact_status: "recorded".into(),
                 ended_on: None,
                 setpoint_history_id: None,
-                deviation_run_id: None,
-                deviation_result_position: None,
-                recalculation_run_id: None,
                 lot_ids: vec![lot],
                 findings: vec![],
             },
@@ -249,9 +243,9 @@ pub async fn append(id: i64, actor: i64, command: Option<i64>, snapshot: &Snapsh
     let target_count = snapshot.lot_ids.len() as i32;
     let finding_count = snapshot.findings.len() as i32;
     let revision_id = db::query!("INSERT INTO incident_revisions(incident_id,revision,previous_id,title,description,occurred_on,
-        status,fact_status,ended_on,actor_id,recorded_at,command_id,setpoint_history_id,target_count,finding_count,deviation_run_id,deviation_result_position,recalculation_run_id,deviation_evidence)
+        status,fact_status,ended_on,actor_id,recorded_at,command_id,setpoint_history_id,target_count,finding_count,deviation_evidence)
         VALUES ({id},{revision},{previous_id},{snapshot.title},{snapshot.description},{snapshot.occurred_on},{snapshot.status},
-            {snapshot.fact_status},{snapshot.ended_on},{actor},{now},{command},{snapshot.setpoint_history_id},{target_count},{finding_count},{snapshot.deviation_run_id},{snapshot.deviation_result_position},{snapshot.recalculation_run_id},
+            {snapshot.fact_status},{snapshot.ended_on},{actor},{now},{command},{snapshot.setpoint_history_id},{target_count},{finding_count},
             (SELECT to_jsonb(d) FROM alerts d WHERE d.incident_id={id})) RETURNING id")
         .insert_returning_id().await?.or_abort(500)?;
     for lot in &snapshot.lot_ids {
@@ -270,13 +264,13 @@ pub async fn append(id: i64, actor: i64, command: Option<i64>, snapshot: &Snapsh
 }
 
 pub async fn show(id: i64) -> laravel::Result<Value> {
-    let data = db::query!("SELECT (to_jsonb(i)-'actor_id') || (to_jsonb(r)-'id'-'actor_id'-'recorded_at'-'responsible_actor_id') || jsonb_build_object(
+    let data = db::query!("SELECT (to_jsonb(i)-'actor_id') || (to_jsonb(r)-'id'-'actor_id'-'recorded_at') || jsonb_build_object(
         'revision_id',r.id,'category_name',c.name,'updated_at',r.recorded_at,
         'new_evidence_since_closure',r.status='closed' AND EXISTS(SELECT 1 FROM incident_revisions managed
             WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
-            AND (managed.deviation_evidence IS DISTINCT FROM r.deviation_evidence OR managed.deviation_run_id IS DISTINCT FROM r.deviation_run_id OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)),
-        'deviation',COALESCE((SELECT to_jsonb(d) FROM alerts d WHERE d.incident_id=i.id),(SELECT to_jsonb(d) FROM deviation_results d WHERE d.run_id = r.deviation_run_id AND d.position = r.deviation_result_position)),
-        'recalculation_links',COALESCE((SELECT jsonb_agg(to_jsonb(link) ORDER BY link.run_id,link.previous_incident_id,link.next_incident_id)
+            AND (managed.deviation_evidence IS DISTINCT FROM r.deviation_evidence OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)),
+        'deviation',(SELECT to_jsonb(d) FROM alerts d WHERE d.incident_id=i.id),
+        'recalculation_links',COALESCE((SELECT jsonb_agg(to_jsonb(link) ORDER BY link.id,link.previous_incident_id,link.next_incident_id)
             FROM deviation_incident_links link WHERE link.previous_incident_id = i.id OR link.next_incident_id = i.id),'[]'::jsonb),
         'lots', COALESCE((SELECT jsonb_agg(jsonb_build_object('id',l.id,'code',l.code) ORDER BY l.id)
             FROM incident_lots t JOIN effective_lots l ON l.id = t.lot_id WHERE t.revision_id = r.id),'[]'::jsonb),
@@ -320,7 +314,7 @@ pub async fn list(criteria: impl Into<Criteria>, before: Option<i64>, limit: u32
         JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
         CROSS JOIN LATERAL (SELECT r.status='closed' AND EXISTS(SELECT 1 FROM incident_revisions managed
             WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
-            AND (managed.deviation_evidence IS DISTINCT FROM r.deviation_evidence OR managed.deviation_run_id IS DISTINCT FROM r.deviation_run_id OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)) AS new_evidence) e
+            AND (managed.deviation_evidence IS DISTINCT FROM r.deviation_evidence OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)) AS new_evidence) e
         WHERE ({fact_status}::text IS NULL OR r.fact_status={fact_status})
             AND NOT EXISTS(SELECT 1 FROM incident_deletions WHERE incident_id=i.id)
             AND ({chamber}::bigint IS NULL OR i.chamber_id={chamber})
@@ -338,7 +332,7 @@ pub async fn list(criteria: impl Into<Criteria>, before: Option<i64>, limit: u32
 pub async fn history(id: i64, before: Option<i32>, limit: u32) -> laravel::Result<Value> {
     show(id).await?;
     let take = i64::from(limit) + 1;
-    let mut rows = db::query!("SELECT (to_jsonb(r)-'responsible_actor_id'-'actor_id') || jsonb_build_object(
+    let mut rows = db::query!("SELECT (to_jsonb(r)-'actor_id') || jsonb_build_object(
         'lots',COALESCE((SELECT jsonb_agg(lot_id ORDER BY lot_id) FROM incident_lots WHERE revision_id = r.id),'[]'::jsonb),
         'findings',COALESCE((SELECT jsonb_agg(to_jsonb(f) ORDER BY portion_id) FROM incident_findings f WHERE revision_id = r.id),'[]'::jsonb))
         FROM incident_revisions r
