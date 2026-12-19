@@ -483,6 +483,37 @@ async fn lost_proof_replays_the_possible_exposure_before_the_gap(app: Applicatio
 }
 
 #[laravel::test]
+async fn correcting_only_the_lead_in_does_not_change_a_closed_confirmed_case(app: Application) -> laravel::Result<()> {
+    let (s, _, start) = configure_408(&app, &[(15, "error", true)], 0).await?;
+    app.travel_to(start.checked_add(37.minutes())?);
+    let mut measurements = vec![window("temperature", "4", start.checked_add(30.minutes())?)];
+    for m in [0, 5, 15, 20, 25] {
+        measurements.push(window("temperature", "7", start.checked_add(m.minutes())?));
+    }
+    receive(&s, measurements).await?;
+    process().await?;
+    let id = incidents::list(None, None, 10).await?["data"][0]["id"]
+        .as_i64()
+        .unwrap();
+    incidents::manage(id, s.actor, str::uuid(), 1, "closed").await?;
+    app.travel(1.seconds());
+    receive(
+        &s,
+        vec![
+            window("temperature", "4", start),
+            window("temperature", "4", start.checked_add(5.minutes())?),
+        ],
+    )
+    .await?;
+    process().await?;
+    let case = incidents::show(id).await?;
+    assert_eq!(case["data"]["revision"], 2);
+    assert_eq!(case["data"]["new_evidence_since_closure"], false);
+    assert_eq!(case["data"]["fact_status"], "ended");
+    Ok(())
+}
+
+#[laravel::test]
 async fn later_heat_cannot_mask_a_correction_to_a_closed_case(app: Application) -> laravel::Result<()> {
     let (s, _, start) = configure_408(&app, &[(10, "error", true)], 10).await?;
     app.travel_to(start.checked_add(17.minutes())?);

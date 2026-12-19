@@ -237,23 +237,27 @@ async fn store(chamber: i64, actor: i64, e: &Episode, previous: Option<&Existing
         if old.details == details {
             return Ok(incident);
         }
-        let progress = old.active
-            && e.active
-            && e.ends_at > old.ends_at
-            && old.starts_at == e.starts_at
-            && old.threshold_at == e.threshold_at
-            && e.previous_digest
-                .as_deref()
-                .is_some_and(|digest| old.details["exposure_digest"] == digest)
-            && old.details["rule"] == details["rule"]
-            && old.details["authority"] == details["authority"]
-            && (old.details["unknown_microseconds"] == 0) == (e.unknown_microseconds == 0)
-            && old.details["unknown_microseconds"]
-                .as_i64()
-                .is_some_and(|n| n <= e.unknown_microseconds)
-            && old.details["measured_microseconds"]
-                .as_i64()
-                .is_some_and(|n| n <= e.measured_microseconds);
+        // The replay boundary is a lookup hint, not evidence about the confirmed period.
+        let mut published = old.details.clone();
+        published["replay_from"] = details["replay_from"].clone();
+        let progress = published == details
+            || (old.active
+                && e.active
+                && e.ends_at > old.ends_at
+                && old.starts_at == e.starts_at
+                && old.threshold_at == e.threshold_at
+                && e.previous_digest
+                    .as_deref()
+                    .is_some_and(|digest| old.details["exposure_digest"] == digest)
+                && old.details["rule"] == details["rule"]
+                && old.details["authority"] == details["authority"]
+                && (old.details["unknown_microseconds"] == 0) == (e.unknown_microseconds == 0)
+                && old.details["unknown_microseconds"]
+                    .as_i64()
+                    .is_some_and(|n| n <= e.unknown_microseconds)
+                && old.details["measured_microseconds"]
+                    .as_i64()
+                    .is_some_and(|n| n <= e.measured_microseconds));
         if !progress {
             old.preserve().await?;
         }
