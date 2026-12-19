@@ -15,22 +15,10 @@ pub struct Response {
     #[validate(one_of("warning", "error"))]
     pub severity: String,
     pub open_incident: bool,
-    #[serde(default)]
     #[validate(min_value(0), max_value(525600))]
     pub recovery_minutes: i32,
     #[validate(max_length(255))]
     pub title: Option<String>,
-}
-
-impl Default for Response {
-    fn default() -> Self {
-        Self {
-            severity: "error".into(),
-            open_incident: true,
-            recovery_minutes: 0,
-            title: None,
-        }
-    }
 }
 
 impl Response {
@@ -73,7 +61,7 @@ pub fn catalogue() -> Value {
         {"key":"outside","limits":["minimum","maximum"]}, {"key":"missing","limits":[]}, {"key":"invalid","limits":[]}],
         "metrics":["temperature","humidity"],"severity":["warning","error"],"measurement_minutes":5,
         "max_duration_minutes":525600,"plan_condition":"plan_outside",
-        "plan_rules":super::plans::default_rules(),"plan_response":Response::default()})
+        "plan_rules":super::plans::rule_templates()})
 }
 
 pub struct Predicate {

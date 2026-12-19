@@ -6,7 +6,7 @@ import { editAction, editGaps, editLot, editMovement, incidentKeys, manualKeys }
 import type { Gap } from './commands';
 import type { Movement } from './corrections';
 import { registration, registrations, type BatchPage } from './registrations';
-import { chamberHistory, details, documentPage, explore, history, inspect, lotHistory, runPage, runs } from './history';
+import { chamberHistory, details, documentPage, explore, history, inspect, lotHistory } from './history';
 import { analysisKeys, sources, sensorHistory } from './diagnostics';
 
 export const madrid = 'Europe/Madrid';
@@ -90,20 +90,15 @@ type Incident = {
     occurred_on: string;
 };
 type Episode = {
-    id?: number;
-    run_id?: number;
-    condition?: string;
-    scope_key: string;
+    id: number;
+    condition: string;
     starts_at: string;
     ends_at: string;
     threshold_at: string;
     details: {
         metric: string;
         measured_microseconds: number;
-        assumed_microseconds?: number;
-        unknown_microseconds?: number;
-        first_interval: number;
-        last_interval: number;
+        unknown_microseconds: number;
     };
 };
 type Filter = 'Activos' | 'Abiertas' | 'Seguimiento' | 'Evidencia nueva' | 'Cerradas' | 'Todas';
@@ -147,7 +142,6 @@ export type Page =
           scope?: Scope;
           criteria?: { fact_status?: string; status?: string; new_evidence_since_closure?: boolean; label: string };
       }
-    | { kind: 'evidence'; episode: Episode }
     | { kind: 'text'; title: string; lines: Detail[] };
 export type Operation =
     | Search
@@ -261,7 +255,7 @@ export const lotKeys = (id: number, code: string) => [
     key('e', 'Editar lote', editLot(id)),
 ];
 const roomKeys = (id: number, name: string) => [
-    key('y', 'Historial y evaluaciones', chamberHistory(id)),
+    key('y', 'Historial de cámara', chamberHistory(id)),
     key('p', 'Plan', { kind: 'plan', id }),
     key('s', 'Consignas', { kind: 'setpoints', id }),
     key('i', 'Incidencias', cases({ chamber: id, label: name })),
@@ -919,7 +913,6 @@ async function room(api: Api, id: number): Promise<Sheet> {
         evaluation,
         line('alerts', 'Avisos y errores', alerts({ chamber: id, label: c.name })),
         line('rules', 'Reglas de cámara', chamberRules(id)),
-        line('archive', 'Archivo de evaluaciones v1', runs(id)),
         line('cases', 'Incidencias', cases({ chamber: id, label: c.name })),
         section(`Lotes · ${c.lots.length}`),
         ...(!c.lots.length ? [line('no-lots', 'Sin piezas en curso')] : []),
@@ -994,7 +987,7 @@ function planSheet(v: Version, name: string, keys: Shortcut[], state: State | nu
             field('Duración', duration),
             section('Consigna nominal'),
             ...ranges(step),
-            ...(step.rules ?? []).flatMap((r) => [
+            ...step.rules.flatMap((r) => [
                 section(`Desviación · ${metric(r.metric)}`),
                 field('Tolerancia', `−${r.permitted_below} / +${r.permitted_above}`),
                 field(
@@ -1008,7 +1001,7 @@ function planSheet(v: Version, name: string, keys: Shortcut[], state: State | nu
             cell(`${i === current ? '◆' : '○'} ${i + 1}  ${step.name}`, i === current ? 'accent' : 'lilac'),
             cell(duration, i === current ? 'accent' : undefined),
             ...climateCells(step),
-            cell(step.rules?.length ?? 0, 'humidity'),
+            cell(step.rules.length, 'humidity'),
         );
     });
     return {
@@ -1392,21 +1385,12 @@ async function incident(api: Api, id: number): Promise<Sheet> {
     }
     if (i.deviation) {
         const d = i.deviation;
-        const unknown = d.details.unknown_microseconds ?? d.details.assumed_microseconds ?? 0;
+        const unknown = d.details.unknown_microseconds;
         const total = Math.max(1, d.details.measured_microseconds + unknown);
         const mins = (n: number) => `${(n / 60000000).toLocaleString('es-ES', { maximumFractionDigits: 2 })} min`;
         rows.push(
             section('Alerta'),
-            line(
-                'evidence',
-                `${d.run_id ? 'Evaluación v1' : 'Evidencia'} #${d.run_id ?? d.id} · ${metric(d.details.metric)}`,
-                d.id
-                    ? inspect('Evidencia de la alerta', d)
-                    : {
-                          kind: 'evidence',
-                          episode: d,
-                      },
-            ),
+            line('evidence', `Evidencia #${d.id} · ${metric(d.details.metric)}`, inspect('Evidencia de la alerta', d)),
             ...fields([
                 field('Intervalo', `${stamp(d.starts_at)} – ${stamp(d.ends_at)}`),
                 field('Umbral', stamp(d.threshold_at)),
@@ -1416,12 +1400,7 @@ async function incident(api: Api, id: number): Promise<Sheet> {
                     d.details.measured_microseconds / total,
                     'danger',
                 ),
-                measure(
-                    d.details.assumed_microseconds === undefined ? 'Desconocido' : 'Supuesto v1',
-                    mins(unknown),
-                    unknown / total,
-                    'temperature',
-                ),
+                measure('Desconocido', mins(unknown), unknown / total, 'temperature'),
             ]),
         );
     }
@@ -1466,10 +1445,7 @@ async function incident(api: Api, id: number): Promise<Sheet> {
             ...(i.deviation
                 ? [
                       section('Cálculo histórico'),
-                      field(
-                          i.deviation.run_id ? 'Evaluación v1' : 'Alerta',
-                          `#${i.deviation.run_id ?? i.deviation.id}`,
-                      ),
+                      field('Alerta', `#${i.deviation.id}`),
                       field('Magnitud', metric(i.deviation.details.metric)),
                       field('Umbral', stamp(i.deviation.threshold_at)),
                   ]
@@ -1492,7 +1468,6 @@ async function incident(api: Api, id: number): Promise<Sheet> {
                 history('Actuaciones', `/incidents/${id}/actions`, { view: 'history' }),
             ),
             key('y', 'Ficha y vínculos de recálculo', inspect(`Incidencia #${id}`, i)),
-            ...(i.deviation?.run_id ? [key('d', 'Evaluación completa', runPage(i.deviation.run_id))] : []),
             ...(i.deviation?.id
                 ? [
                       key(
@@ -1503,72 +1478,6 @@ async function incident(api: Api, id: number): Promise<Sheet> {
                   ]
                 : []),
         ],
-    };
-}
-
-async function evidence(api: Api, d: Episode): Promise<Sheet> {
-    type Interval = {
-        from: string;
-        to: string;
-        state: string;
-        samples: {
-            sensor_id: number;
-            numeric_value: string | null;
-            missing_reason: string | null;
-            observation: { unit: string | null };
-        }[];
-    };
-    type Stream = { rule: { minimum: string; maximum: string }; intervals: Interval[] };
-    const run = await api.get<{ content: { context: { streams: Record<string, Stream> } } }>(
-        `/deviation-runs/${d.run_id}`,
-    );
-    const stream = run.content.context.streams[d.scope_key];
-    if (!stream) throw Error('El cálculo no contiene el intervalo solicitado.');
-    const intervals = stream.intervals.slice(d.details.first_interval, d.details.last_interval + 1);
-    const rows = intervals.map((v) => {
-        const label =
-            v.state === 'measured_outside'
-                ? 'Fuera de rango'
-                : v.state === 'within_range'
-                  ? 'En rango'
-                  : 'Sin cobertura';
-        const samples = v.samples.map((s) =>
-            field(
-                `#${s.sensor_id}`,
-                s.numeric_value == null ? 'Sin medición' : val(s.numeric_value) + ' ' + (s.observation.unit ?? ''),
-            ),
-        );
-        const title = `${stamp(v.from)}–${time(v.to)} · ${label}`;
-        return table(
-            line(v.from, title, inspect(title, v), [
-                section('Intervalo'),
-                field('Desde', stamp(v.from)),
-                field('Hasta', stamp(v.to)),
-                field('Estado', label),
-                section('Sensores'),
-                ...samples,
-            ]),
-            cell(`${stamp(v.from)}–${time(v.to)}`),
-            cell(
-                label,
-                v.state === 'measured_outside' ? 'danger' : v.state === 'within_range' ? 'accent' : 'temperature',
-            ),
-            cell(samples.map((s) => `${s.label} ${s.text}`).join(' · '), 'humidity'),
-        );
-    });
-    const byState = (label: string, test: (v: Interval) => boolean, tone: Tone) =>
-        stat(label, intervals.filter(test).length, { tone, jump: intervals.find(test)?.from });
-    return {
-        title: `▤ Evidencia #${d.run_id} · ${metric(d.details.metric)} ${stream.rule.minimum}–${stream.rule.maximum}`,
-        detailTitle: 'Intervalo histórico',
-        columns: [col('Intervalo', 22), col('Estado', 15), col('Mediciones')],
-        stats: [
-            stat('Intervalos', intervals.length, { jump: rows[0]?.id }),
-            byState('En rango', (v) => v.state === 'within_range', 'accent'),
-            byState('Fuera de rango', (v) => v.state === 'measured_outside', 'danger'),
-            byState('Sin cobertura', (v) => !['within_range', 'measured_outside'].includes(v.state), 'temperature'),
-        ],
-        rows,
     };
 }
 
@@ -1770,8 +1679,6 @@ export async function load(api: Api, page: Exclude<Page, { kind: 'home' }>): Pro
             return incidents(api, page);
         case 'incident':
             return incident(api, page.id);
-        case 'evidence':
-            return evidence(api, page.episode);
         case 'text':
             return { title: `▤ ${page.title}`, rows: fields(page.lines) };
     }

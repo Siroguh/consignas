@@ -64,7 +64,6 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
         ['y', 'Historial de cámara o diagnóstico de sensor'],
         ['t · c · a', 'En gráfica: periodo · cobertura · desviaciones'],
         ['o', 'Fuentes y procesamiento desde sensores'],
-        ['i', 'En evaluaciones: abrir por ID'],
         ['h', 'En consignas: intervenciones manuales'],
         ['v', 'Asignación fija en la lista de sensores'],
     ]);
@@ -95,7 +94,7 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
         ['f', 'Siguiente filtro'],
         ['g', 'Combinar hecho, gestión, evidencia, cámara y lote'],
         ['h · b · v', 'Revisiones · Actuaciones · Actuación elegida'],
-        ['y · d', 'Ficha completa · Evaluación de la desviación'],
+        ['y · d', 'Ficha completa · Mediciones de la alerta'],
         ['A · B · C', 'Activos · Abiertas · Seguimiento'],
         ['D · E · F', 'Evidencia nueva · Cerradas · Todas'],
         ['t', 'Cambiar estado de gestión'],

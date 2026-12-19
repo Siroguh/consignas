@@ -1,6 +1,6 @@
 import type { Api, Query } from './api';
-import { positive, query, select, text, type Field } from './operations';
-import { key, line, section, stamp, stat, type Detail, type Page, type Row, type Sheet, type Target } from './views';
+import { query, select, text, type Field } from './operations';
+import { line, section, stamp, stat, type Detail, type Page, type Row, type Sheet, type Target } from './views';
 
 type Entry = Record<string, unknown>;
 export const explore = (load: (api: Api) => Sheet | Promise<Sheet>): Page => ({ kind: 'explore', load });
@@ -82,19 +82,14 @@ const labels: Record<string, string> = {
     unit: 'Unidad',
     policy_version: 'Política',
     evaluated_through: 'Evaluado hasta',
-    reference_count: 'Referencias',
-    result_count: 'Resultados',
     last_error: 'Último error',
     pending_input_changes: 'Cambios pendientes',
-    streams: 'Series por lote y regla',
     episodes: 'Episodios',
-    evidence_references: 'Referencias de evidencia',
     rule: 'Regla',
     rules: 'Reglas',
     samples: 'Sensores',
     portions: 'Porciones',
     measured_outside_microseconds: 'Fuera medido',
-    assumed_outside_microseconds: 'Fuera supuesto',
     threshold_reached_at: 'Umbral alcanzado',
     duration_microseconds: 'Duración',
     assignment: 'Asignación',
@@ -112,18 +107,15 @@ const labels: Record<string, string> = {
     next_due_at: 'Próxima evaluación',
     attempts: 'Intentos',
     available_at: 'Disponible',
-    generation: 'Generación',
     evaluated_generation: 'Generación evaluada',
-    references: 'Referencias',
     authority: 'Revisiones utilizadas',
     unassigned: 'Sin asignar',
     ongoing: 'En curso',
     active: 'Activo',
     numeric_value: 'Valor',
     observation: 'Observación',
-    missing_reason: 'Motivo sin cobertura',
     measured_microseconds: 'Medido',
-    assumed_microseconds: 'Supuesto',
+    unknown_microseconds: 'Desconocido',
     threshold_at: 'Umbral alcanzado',
     window_microseconds: 'Ventana',
     threshold_microseconds: 'Umbral',
@@ -158,7 +150,6 @@ const terms: Record<string, string> = {
     cancelled: 'Anulado',
     corrected: 'Traslado',
     measured_outside: 'Fuera medido',
-    missing_assumed_outside: 'Sin cobertura · fuera supuesto',
     within_range: 'En rango',
     covered: 'Cubierto',
     missing: 'Sin cobertura',
@@ -332,93 +323,11 @@ export function instant(label: string, initial = '', optional = false, allowDay 
     };
     return f;
 }
-export function runPage(id: number): Page {
-    return explore(async (api) => {
-        type Stream = {
-            lot_id: number;
-            metric: string;
-            rule: { minimum: string; maximum: string; duration_microseconds: number };
-            intervals: Entry[];
-        };
-        const { content, ...run } = await api.get<
-            Entry & {
-                content: { context: { streams: Record<string, Stream>; references: unknown[] }; episodes: Entry[] };
-            }
-        >(`/deviation-runs/${id}`);
-        const { streams, ...context } = content.context;
-        const rows = [
-            line('run', `Evaluación #${id} · ${run.policy_version}`, inspect('Evaluación', run), details(api, run)),
-            line('context', 'Contexto y referencias', inspect('Contexto', context), details(api, context)),
-            section(`Episodios · ${content.episodes.length}`),
-            ...records(api, 'Episodio', content.episodes),
-            section('Series por lote y regla'),
-        ];
-        for (const [scope, stream] of Object.entries(streams)) {
-            const { rule } = stream;
-            const label = `Lote #${stream.lot_id} · ${value(api, 'metric', stream.metric)} · ${rule.minimum}–${rule.maximum} · ${hours(rule.duration_microseconds)}`;
-            rows.push(
-                line(`stream:${scope}`, label, inspect(label, stream), [
-                    { label: 'Serie', text: scope },
-                    ...details(api, rule),
-                    { label: 'Intervalos', text: String(stream.intervals.length) },
-                ]),
-            );
-        }
-        return {
-            title: `Evaluación #${id} · ${api.chamber(Number(run.chamber_id))}`,
-            rows,
-            stats: [
-                stat('Series', Object.keys(streams).length),
-                stat('Referencias', context.references.length),
-                stat('Episodios', content.episodes.length),
-            ],
-        };
-    });
-}
-export function runs(id: number, before?: number): Page {
-    return explore(async (api) => {
-        const { data, processing, next_before } = await api.get<{
-            data: (Entry & { id: number })[];
-            processing: Entry | null;
-            next_before: number | null;
-        }>(`/chambers/${id}/deviation-runs`, { before });
-        const status = processing?.last_error
-            ? 'Error de procesamiento'
-            : processing?.pending_input_changes
-              ? 'Cambios pendientes'
-              : processing
-                ? 'Procesamiento'
-                : 'Sin estado de procesamiento';
-        const rows = [
-            {
-                ...line('processing', status, inspect('Procesamiento', processing), details(api, processing ?? {})),
-                warn: !!processing?.last_error,
-            },
-            ...data.map((r) => line(String(r.id), summary(api, r), runPage(r.id), details(api, r))),
-        ];
-        if (next_before) rows.push(line('more', 'Anteriores →', runs(id, next_before)));
-        return {
-            title: `Archivo de evaluaciones v1 · ${api.chamber(id)}`,
-            rows,
-            keys: [
-                key(
-                    'i',
-                    'Abrir por ID',
-                    query('Evaluación', () => {
-                        const run = positive('ID de evaluación');
-                        return { fields: [run], page: () => runPage(Number(run.value)) };
-                    }),
-                ),
-            ],
-        };
-    });
-}
 export function chamberHistory(id: number): Page {
     const path = `/chambers/${id}`;
     return menu(`Historial · ubicación #${id}`, [
         ['Ficha de la ubicación', documentPage(`Ubicación #${id}`, path)],
         ['Consignas manuales y finalizaciones', history('Intervenciones manuales', `${path}/manual-setpoints`)],
-        ['Archivo de evaluaciones v1', runs(id)],
         [
             'Plan por fecha o instante',
             query('Plan histórico', () => {

@@ -58,7 +58,7 @@ pub async fn prepare(claim: &Claim) -> laravel::Result<Prepared> {
     let since = if let Some(at) = frontier {
         // Include the complete origin of every episode that can cross this cut.
         let start=db::query!("WITH horizons AS (
-            SELECT coalesce(r.window_hours,r.duration_hours)*60+coalesce((r.response->>'recovery_minutes')::numeric,0) AS minutes
+            SELECT coalesce(r.window_hours,r.duration_hours)*60+(r.response->>'recovery_minutes')::numeric AS minutes
             FROM plan_deviation_rules r JOIN chamber_plan_intervals i ON i.plan_version_id=r.version_id
             WHERE i.revision_id=(SELECT id FROM chamber_plan_revisions WHERE chamber_id={chamber} AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
             AND (i.ends_at IS NULL OR i.ends_at>={at})
@@ -223,7 +223,6 @@ async fn reconcile(chamber: i64, p: &Prepared) -> laravel::Result<()> {
             snapshot.description =
                 "Hecho retirado al reevaluar los datos y las reglas aplicables. Se conserva la conclusión anterior."
                     .into();
-            snapshot.recalculation_run_id = None;
             incidents::append(id, actor, None, &snapshot).await?;
         }
     }
@@ -313,9 +312,6 @@ async fn store(chamber: i64, actor: i64, e: &Episode, previous: Option<&Existing
                     Some(e.ends_at.in_tz(plan_stages::TIMEZONE)?.date())
                 },
                 setpoint_history_id: None,
-                deviation_run_id: None,
-                deviation_result_position: None,
-                recalculation_run_id: None,
                 lot_ids: e.lot_id.into_iter().collect(),
                 findings: vec![],
             },
@@ -346,11 +342,4 @@ pub async fn run(limit: u32) -> laravel::Result<u32> {
         }
     }
     Ok(completed)
-}
-
-pub async fn show(run: i64) -> laravel::Result<Value> {
-    db::query!("SELECT to_jsonb(r)-'actor_id' FROM deviation_runs r WHERE id={run} AND sealed_at IS NOT NULL")
-        .scalar::<Value>()
-        .await?
-        .or_abort(404)
 }

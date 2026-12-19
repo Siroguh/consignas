@@ -18,9 +18,6 @@ pub const POLICY: &str = "natural-plan-five-minute-unknown-v6";
 
 #[derive(Serialize)]
 pub struct Context {
-    pub policy_version: &'static str,
-    pub production_time_basis: &'static str,
-    pub sensor_policy: &'static str,
     pub authority: Authority,
     pub streams: BTreeMap<String, Stream>,
     pub unassigned: Vec<Value>,
@@ -43,8 +40,8 @@ impl Authority {
         let mut mappings = BTreeSet::new();
         let mut lots = BTreeSet::new();
         for interval in stream.intervals[start..].iter().take_while(|i| i.from < to) {
-            mappings.extend(interval.samples.iter().map(|s| s.mapping_revision_id));
-            lots.extend(interval.portions.iter().filter_map(|p| p.lot_revision_id));
+            mappings.extend(interval.mapping_revision_ids.iter().copied());
+            lots.extend(interval.lot_revision_id);
         }
         json!({"plan_version_id":stream.plan_version_id,"mapping_revision_ids":mappings,
             "movement_revision_ids":self.movements_by_lot.get(&stream.lot_id).map(Vec::as_slice).unwrap_or_default(),
@@ -79,13 +76,11 @@ pub struct Interval {
     pub from: Timestamp,
     pub to: Timestamp,
     pub state: State,
-    pub plan_revision_id: i64,
-    pub plan_interval_id: i64,
-    pub portions: Vec<Portion>,
-    pub samples: Vec<Sample>,
+    pub lot_revision_id: Option<i64>,
+    pub mapping_revision_ids: Vec<i64>,
 }
 
-#[derive(Clone, Serialize, db::FromRow)]
+#[derive(Serialize, db::FromRow)]
 pub struct Portion {
     pub id: i64,
     pub lot_id: i64,
@@ -94,27 +89,10 @@ pub struct Portion {
     pub lot_revision_id: Option<i64>,
     pub starts_on: Date,
     pub ends_on: Option<Date>,
-    pub quantity: String,
-    pub unit: String,
-    pub command_id: i64,
-    pub consumed_by: Option<i64>,
-    pub origin_revision_id: Option<i64>,
-    pub ending_revision_id: Option<i64>,
-}
-
-#[derive(Serialize)]
-pub struct Sample {
-    pub sensor_id: i64,
-    pub mapping_revision_id: i64,
-    pub mapping_interval_id: i64,
-    pub missing_reason: Option<String>,
-    pub numeric_value: Option<String>,
-    pub observation: sensor_coverage::Interval,
 }
 
 #[derive(db::FromRow)]
 struct Mapping {
-    id: i64,
     revision_id: i64,
     sensor_id: i64,
     metric: String,
@@ -147,8 +125,7 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
         .scalar::<Value>().await?.or_abort(500)?;
     let authority: Authority = serde_json::from_value(authority)?;
     let portions = db::query!(
-        "SELECT p.id,p.lot_id,l.created_on,l.code AS lot_code,l.revision_id AS lot_revision_id,p.starts_on,p.ends_on,p.quantity::text AS quantity,l.unit,p.command_id,
-            p.consumed_by,p.origin_revision_id,p.ending_revision_id
+        "SELECT p.id,p.lot_id,l.created_on,l.code AS lot_code,l.revision_id AS lot_revision_id,p.starts_on,p.ends_on
         FROM effective_portion_stays p JOIN effective_lots l ON l.id = p.lot_id
         JOIN production_commands c ON c.id = p.command_id
         WHERE p.chamber_id = {chamber} AND c.sealed_at IS NOT NULL
@@ -163,15 +140,12 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
     )
     .select_as::<HistoryKnowledge>()
     .await?;
-    let mappings = db::query!("SELECT i.id,i.revision_id,r.sensor_id,s.metric,i.starts_at,i.ends_at,i.certainty
+    let mappings = db::query!("SELECT i.revision_id,r.sensor_id,s.metric,i.starts_at,i.ends_at,i.certainty
         FROM sensors s JOIN LATERAL (SELECT id,sensor_id FROM sensor_mapping_revisions WHERE sensor_id = s.id
             AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
         JOIN sensor_mapping_intervals i ON i.revision_id = r.id WHERE i.chamber_id = {chamber} ORDER BY s.id,i.starts_at")
         .select_as::<Mapping>().await?;
     let mut result = Context {
-        policy_version: POLICY,
-        production_time_basis: "declared-day-midnight-Europe/Madrid",
-        sensor_policy: "all-mapped-sensors-required-five-minute-means",
         authority,
         streams: BTreeMap::new(),
         unassigned: vec![],
@@ -237,7 +211,6 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
             from = to;
             continue;
         };
-        let revision = assignment.revision_id.or_abort(500)?;
         let mut coverage = BTreeMap::new();
         for mapping in mappings
             .iter()
@@ -250,12 +223,8 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
         }
         let lots: BTreeSet<_> = present.iter().map(|p| p.lot_id).collect();
         for lot in lots {
-            let affected: Vec<_> = present
-                .iter()
-                .filter(|p| p.lot_id == lot)
-                .map(|p| (*p).clone())
-                .collect();
-            let stage = plan_stages::apply(version, affected[0].created_on, day).await?;
+            let affected = present.iter().find(|p| p.lot_id == lot).or_abort(500)?;
+            let stage = plan_stages::apply(version, affected.created_on, day).await?;
             let step = stage.definition["id"].as_i64().or_abort(500)?;
             let rules = stage.definition["rules"].as_array().or_abort(500)?;
             for definition in rules {
@@ -292,7 +261,7 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
                 let maximum: Decimal = stream.rule.maximum.parse()?;
                 for pair in boundaries.windows(2) {
                     let (start, end) = (pair[0], pair[1]);
-                    let mut samples = Vec::new();
+                    let mut mapping_revision_ids = Vec::new();
                     let mut states = Vec::new();
                     for mapping in selected
                         .iter()
@@ -300,7 +269,7 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
                     {
                         let source = &coverage[&mapping.sensor_id];
                         let index = source.intervals.partition_point(|i| i.to <= start);
-                        let observation = source.intervals.get(index).or_abort(500)?.clone();
+                        let observation = source.intervals.get(index).or_abort(500)?;
                         let reason = if mapping.certainty == "uncertain" {
                             Some("uncertain_mapping")
                         } else if mapping.starts_at.is_some_and(|at| observation.from < at)
@@ -311,30 +280,21 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
                             observation.reason
                         };
                         let numeric_value = if reason.is_none() {
-                            observation.numeric_value.clone()
+                            observation.numeric_value.as_deref()
                         } else {
                             None
                         };
-                        let value = numeric_value.as_deref().map(str::parse::<Decimal>).transpose()?;
+                        let value = numeric_value.map(str::parse::<Decimal>).transpose()?;
+                        mapping_revision_ids.push(mapping.revision_id);
                         states.push(State::classify(value.as_ref(), &minimum, &maximum));
-                        samples.push(Sample {
-                            sensor_id: mapping.sensor_id,
-                            mapping_revision_id: mapping.revision_id,
-                            mapping_interval_id: mapping.id,
-                            missing_reason: reason.map(str::to_owned),
-                            numeric_value,
-                            observation,
-                        });
                     }
                     let state = State::required(states.into_iter());
                     stream.intervals.push(Interval {
                         from: start,
                         to: end,
                         state,
-                        plan_revision_id: revision,
-                        plan_interval_id: assignment.interval_id.or_abort(500)?,
-                        portions: affected.clone(),
-                        samples,
+                        lot_revision_id: affected.lot_revision_id,
+                        mapping_revision_ids,
                     });
                 }
             }
@@ -382,8 +342,7 @@ fn rule(step: i64, stage: &Value, rule: &Value) -> laravel::Result<Rule> {
     let metric = rule["metric"].as_str().or_abort(500)?;
     let number = |value: &Value| -> laravel::Result<Decimal> { Ok(value.as_str().or_abort(500)?.parse()?) };
     Ok(Rule {
-        response: serde_json::from_value::<Option<super::alert_rules::Response>>(rule["response"].clone())?
-            .unwrap_or_default(),
+        response: serde_json::from_value(rule["response"].clone())?,
         id: rule["id"].as_i64().or_abort(500)?,
         step_id: step,
         mode: rule["mode"].as_str().or_abort(500)?.into(),

@@ -6,7 +6,7 @@ import { createTestRenderer } from '@opentui/core/testing';
 import { Api, type Query } from '../src/api';
 import { assign } from '../src/catalogue';
 import { analysisKeys } from '../src/diagnostics';
-import { lotHistory, runs } from '../src/history';
+import { lotHistory } from '../src/history';
 import { App } from '../src/index';
 import { Form, recovery } from '../src/operations';
 import { chamberRules, editor } from '../src/plans';
@@ -52,12 +52,12 @@ test('new stages use rules and response defaults supplied by the API', async () 
         permitted_below: '0',
         permitted_above: '0',
         duration_hours: '0.5',
+        response: { severity: 'warning', open_incident: false, recovery_minutes: 15, title: 'Revisar' },
         window_hours: null,
     }));
-    const plan_response = { severity: 'warning', open_incident: false, recovery_minutes: 15, title: 'Revisar' };
     const { api, writes } = client((path) => {
         expect(path).toBe('/alert-conditions');
-        return { plan_rules, plan_response, max_duration_minutes: 525600 };
+        return { plan_rules, max_duration_minutes: 525600 };
     }, true);
     Object.assign(api, { planDraft: () => undefined });
     const page = await editor(api, { kind: 'draft', chamber: 2 });
@@ -66,7 +66,7 @@ test('new stages use rules and response defaults supplied by the API', async () 
     const saved = await editor(api, { kind: 'draft', chamber: 2 });
     await submit(api, shortcut(saved, 'p'), 'Inicio', 'Alta');
     expect(writes[0]?.body).toMatchObject({
-        steps: [{ rules: plan_rules.map((r) => ({ ...r, response: plan_response })) }],
+        steps: [{ rules: plan_rules }],
     });
 });
 
@@ -810,27 +810,4 @@ test('custom deviations use read-only queries and separate measured and unknown 
     const report = await open(api, result.navigate);
     expect(report.stats?.slice(1, 3).map((s) => s.value)).toEqual(['1 h', '2 h']);
     expect(writes).toHaveLength(0);
-});
-
-test('automatic runs without incidents retain the original rules and evidence', async () => {
-    const stream = {
-        lot_id: 5,
-        rule: { minimum: '1', maximum: '5', duration_microseconds: 3600000000 },
-        metric: 'temperature',
-        intervals: [],
-    };
-    const { api } = client((path) =>
-        path === '/chambers/2/deviation-runs'
-            ? { data: [{ id: 4, result_count: 0 }], processing: { last_error: 'evaluation_failed' } }
-            : {
-                  chamber_id: 2,
-                  policy_version: 'p1',
-                  content: { context: { streams: { abc: stream }, references: [] }, episodes: [] },
-              },
-    );
-    const list = await open(api, runs(2));
-    expect(list.rows[0]!.warn).toBe(true);
-    const run = await open(api, list.rows[1]!.target!);
-    const evidence = await open(api, run.rows.find((r) => r.text.includes('Lote #5'))!.target!);
-    expect(evidence.rows.map((r) => r.id)).toContain('rule');
 });

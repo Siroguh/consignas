@@ -1,3 +1,5 @@
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/stock.rs"]
 mod stock;
 use app::actions::{api_tokens, chamber_plans, deviation_context};
@@ -6,8 +8,8 @@ use serde_json::Value;
 
 fn definition() -> Value {
     json!({"command_id":str::uuid(),"expected_revision":0,"title":"Versión 1","reason":"Definición inicial","steps":[
-        {"name":"Paso 1","duration_days":2,"temperature_min":"1","temperature_max":"3","humidity_min":"80","humidity_max":"100"},
-        {"name":"Paso 2","duration_days":null,"temperature_min":"10","temperature_max":"12","humidity_min":"70","humidity_max":"75"}
+        {"name":"Paso 1","duration_days":2,"temperature_min":"1","temperature_max":"3","humidity_min":"80","humidity_max":"100","rules":rules::continuous("8")},
+        {"name":"Paso 2","duration_days":null,"temperature_min":"10","temperature_max":"12","humidity_min":"70","humidity_max":"75","rules":rules::continuous("8")}
     ]})
 }
 

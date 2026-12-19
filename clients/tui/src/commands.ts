@@ -14,7 +14,7 @@ export type ReferenceChoice = { chamber_id: number; lot_id: number };
 type Note = { title: string; description: string; occurred_on: string };
 type Named = { name: string; code: string };
 export type Rule = {
-    response?: { severity: string; open_incident: boolean; recovery_minutes: number; title: string | null } | null;
+    response: { severity: string; open_incident: boolean; recovery_minutes: number; title: string | null };
     metric: string;
     mode: string;
     duration_hours: string;
@@ -32,7 +32,7 @@ export type SensorRule = {
     maximum: string | null;
     duration_minutes: number;
     window_minutes: number | null;
-    response: NonNullable<Rule['response']>;
+    response: Rule['response'];
 };
 export type Gap = { from: string; to: string };
 export type HistoricalMovement = {

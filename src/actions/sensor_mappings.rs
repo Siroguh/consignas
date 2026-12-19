@@ -48,7 +48,7 @@ pub async fn publish(sensor: i64, actor: i64, input: &Revision) -> laravel::Resu
         .select_one_as::<StoredCommand>()
         .await?
         {
-            if !super::same_command(&stored.command_payload, &payload) {
+            if stored.command_payload != payload {
                 return Err(laravel::abort(409));
             }
             return Ok(stored.id);

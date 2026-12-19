@@ -39,7 +39,6 @@ pub struct Step {
     pub humidity_min: String,
     pub humidity_max: String,
     #[validate(min_items(2), max_items(100))]
-    #[serde(default = "default_rules")]
     pub rules: Vec<DeviationRule>,
 }
 
@@ -47,33 +46,32 @@ pub struct Step {
 #[derive(Clone, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviationRule {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub response: Option<super::alert_rules::Response>,
+    pub response: super::alert_rules::Response,
     #[validate(one_of("temperature", "humidity"))]
     pub metric: String,
     #[validate(one_of("continuous", "cumulative"))]
     pub mode: String,
     pub permitted_below: String,
     pub permitted_above: String,
-    #[serde(default = "default_duration")]
     pub duration_hours: String,
     pub window_hours: Option<String>,
 }
 
-fn default_duration() -> String {
-    super::sensor_deviations::DEFAULT_DURATION_HOURS.into()
-}
-
-pub(super) fn default_rules() -> Vec<DeviationRule> {
+pub(super) fn rule_templates() -> Vec<DeviationRule> {
     ["temperature", "humidity"]
         .into_iter()
         .map(|metric| DeviationRule {
-            response: None,
+            response: super::alert_rules::Response {
+                severity: "error".into(),
+                open_incident: true,
+                recovery_minutes: 0,
+                title: None,
+            },
             metric: metric.into(),
             mode: "continuous".into(),
             permitted_below: "0".into(),
             permitted_above: "0".into(),
-            duration_hours: default_duration(),
+            duration_hours: String::new(),
             window_hours: None,
         })
         .collect()
@@ -111,7 +109,7 @@ async fn register_owned(actor: i64, input: &Registration, chamber: Option<i64>) 
             .first()
             .await?
             .or_abort(409)?;
-        if !super::same_command(&plan.command_payload, &payload) {
+        if plan.command_payload != payload {
             return Err(laravel::abort(409));
         }
         plan.name.clone_from(&input.name);
@@ -184,7 +182,7 @@ pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Res
         .select_one_as::<StoredCommand>()
         .await?
         {
-            if !super::same_command(&stored.command_payload, &payload) {
+            if stored.command_payload != payload {
                 return Err(laravel::abort(409));
             }
             return Ok(stored.id);
@@ -236,7 +234,7 @@ async fn insert_steps(id: i64, steps: &[Step]) -> laravel::Result<()> {
             ).insert_returning_id().await?.or_abort(500)?;
         for (index, rule) in step.rules.iter().enumerate() {
             let position = (index + 1) as i32;
-            let response = rule.response.as_ref().map(serde_json::to_value).transpose()?;
+            let response = serde_json::to_value(&rule.response)?;
             db::query!(
                 "INSERT INTO plan_deviation_rules(version_id, step_id, position, metric, mode,
                         permitted_below, permitted_above, duration_hours, window_hours, response)
@@ -340,7 +338,7 @@ async fn create_owned(
     db::transaction(async |_| {
         super::chamber_control::lock(chamber).await?;
         if let Some(stored)=db::query!("SELECT e.command_payload,e.receipt FROM plan_edits e JOIN plans p ON p.id=e.plan_id WHERE p.chamber_id={chamber} AND e.command_id={command}").select_one_as::<EditReceipt>().await? {
-            if !super::same_command(&stored.command_payload,payload) { return Err(laravel::abort(409)); }
+            if stored.command_payload != *payload { return Err(laravel::abort(409)); }
             return Ok(stored.receipt);
         }
         let room = crate::models::Chamber::find_or_fail(chamber).await?;
@@ -423,9 +421,7 @@ fn validate(input: &Publication) -> laravel::Result<()> {
 }
 
 fn validate_rule(rule: &DeviationRule, path: &str) -> laravel::Result<()> {
-    if let Some(response) = &rule.response {
-        response.validate()?;
-    }
+    rule.response.validate()?;
     if !matches!(rule.metric.as_str(), "temperature" | "humidity") {
         invalid!(format!("{path}.metric") => "Choose temperature or humidity.");
     }

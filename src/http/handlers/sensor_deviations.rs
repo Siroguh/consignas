@@ -12,7 +12,7 @@ pub struct Filters {
     #[validate(max_length(80))]
     maximum: String,
     #[validate(max_length(80))]
-    duration_hours: Option<String>,
+    duration_hours: String,
 }
 
 pub async fn show(
@@ -28,9 +28,7 @@ pub async fn show(
         Limits {
             minimum: filters.minimum,
             maximum: filters.maximum,
-            duration_hours: filters
-                .duration_hours
-                .unwrap_or_else(|| sensor_deviations::DEFAULT_DURATION_HOURS.into()),
+            duration_hours: filters.duration_hours,
         },
     )
     .await

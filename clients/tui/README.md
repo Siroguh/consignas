@@ -54,7 +54,7 @@ Elige una fila y pulsa `e` para editar cuando aparezca el atajo. En formularios 
 
 **Altas tardías.** `H` abre la lista y `a` crea un borrador en el servidor. En el alta, `h` abre revisiones. Puedes añadir movimientos parciales antes de completar la recepción. Sobre un movimiento, `d` edita datos parciales y origen, `i` inserta antes, `o` reordena y `x` retira. Al quitar el origen de una rama, elige otro antes de publicar. `b` abre la edición conjunta: cambia varias ramas, la recepción y las lagunas y pulsa `s` para guardar una sola revisión. Salir de la edición conjunta descarta los cambios locales. Cada posición confirmada requiere una laguna que termine en su fecha. `c` confirma la distribución prevista y `p` publica el lote.
 
-**Cámaras.** `p` abre el plan, `s` las consignas registradas, `c` aplica una consigna manual y `x` la retira. `y` consulta planes por día o instante, sensores por instante, ajustes manuales, cambios de catálogo y evaluaciones automáticas. En evaluaciones, `i` abre un cálculo por ID, incluso sin incidencias.
+**Cámaras.** `p` abre el plan, `s` las consignas registradas, `c` aplica una consigna manual y `x` la retira. `y` consulta planes por día o instante, sensores por instante, ajustes manuales y cambios de catálogo. La ficha de cámara muestra el estado de la evaluación y sus alertas.
 
 **Planes.** `P` abre la lista. `e` edita el plan seleccionado o retoma su borrador local. `h` abre el historial: entra en una versión y pulsa `e` para usar sus etapas y reglas como base. `a` crea una plantilla. Desde una cámara sin plan, `o` copia una definición. En el borrador, `a` añade una etapa, `d` añade una regla a la etapa, `x` quita la selección y `w` descarta el borrador. Deja sin duración solo la etapa final. `p` publica una versión nueva con la revisión de partida.
 
@@ -72,7 +72,7 @@ En la ficha del lote, `t` corrige las piezas iniciales. «Mantener recorrido» a
 
 **Sensores:** `g` sensores · `z` 6/24/72 h · `b` anterior · `d` siguiente · `v` ahora.
 
-En la gráfica, `t` elige hasta 31 días, `c` consulta cobertura física, `a` analiza desviaciones y `y` abre el diagnóstico. Los instantes se introducen en UTC o en formato ISO con zona; los días civiles son de Madrid. `Enter` abre el resumen original de cinco minutos. Las estadísticas recuperadas de Home Assistant no acreditan cobertura física. El análisis distingue tiempo fuera de rango medido y supuesto.
+En la gráfica, `t` elige hasta 31 días, `c` consulta cobertura física, `a` analiza desviaciones para los límites y la duración indicados e `y` abre el diagnóstico. Los instantes se introducen en UTC o en formato ISO con zona; los días civiles son de Madrid. `Enter` abre el resumen original de cinco minutos. Las estadísticas recuperadas de Home Assistant no acreditan cobertura física. El análisis distingue tiempo medido fuera de rango y tiempo desconocido.
 
 Las tarjetas con atajo se activan con clic o con `F5`–`F8`. `Tab` alterna entre paneles o abre el detalle a pantalla completa en terminales estrechas. En la búsqueda, `↑↓` recorre las coincidencias de la vista y `Enter` acepta la selección o el texto introducido.
 

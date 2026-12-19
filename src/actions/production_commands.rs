@@ -14,7 +14,7 @@ pub async fn replay(key: Uuid, payload: &Value) -> laravel::Result<Option<Value>
         .select_one_as::<Stored>()
         .await?;
     match stored {
-        Some(stored) if super::same_command(&stored.payload, payload) => Ok(Some(stored.receipt)),
+        Some(stored) if stored.payload == *payload => Ok(Some(stored.receipt)),
         Some(_) => Err(laravel::abort(409)),
         None => Ok(None),
     }

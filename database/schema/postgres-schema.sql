@@ -30,23 +30,36 @@ CREATE FUNCTION public.check_intake_revision() RETURNS trigger
 CREATE FUNCTION public.check_lot_revision() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
-        DECLARE correction lot_revisions; intake_date DATE;
+        DECLARE correction lot_revisions; intake_date date; previous_root bigint;
         BEGIN
             IF NEW.kind <> 'correct_lot' OR NEW.receipt IS NULL THEN RETURN NEW; END IF;
-            SELECT * INTO correction FROM lot_revisions WHERE command_id = NEW.id;
-            IF NOT FOUND THEN RAISE EXCEPTION 'Lot corrections require a complete revision' USING ERRCODE = '23514'; END IF;
-            SELECT received_on INTO intake_date FROM effective_lot_intakes WHERE lot_id = correction.lot_id;
+            SELECT * INTO STRICT correction FROM lot_revisions WHERE command_id=NEW.id;
+            SELECT received_on INTO intake_date FROM effective_lot_intakes WHERE lot_id=correction.lot_id;
             IF correction.created_on IS DISTINCT FROM intake_date OR correction.created_on > NEW.occurred_on
-                OR EXISTS(SELECT 1 FROM lot_portions WHERE command_id = NEW.id)
-                OR EXISTS(SELECT 1 FROM portion_consumptions WHERE command_id = NEW.id)
-                OR EXISTS(SELECT 1 FROM lot_revisions r JOIN production_commands c ON c.id = r.command_id
-                    WHERE r.id = correction.previous_id AND c.sealed_at IS NULL) THEN
-                RAISE EXCEPTION 'Lot corrections preserve reception, quantities and sealed predecessors' USING ERRCODE = '23514';
+                OR EXISTS(SELECT 1 FROM lot_revisions r JOIN production_commands c ON c.id=r.command_id
+                    WHERE r.id=correction.previous_id AND c.sealed_at IS NULL) THEN
+                RAISE EXCEPTION 'Invalid lot revision' USING ERRCODE='23514';
+            END IF;
+            IF correction.initial_quantity IS NULL THEN
+                IF EXISTS(SELECT 1 FROM lot_portions WHERE command_id=NEW.id)
+                    OR EXISTS(SELECT 1 FROM portion_consumptions WHERE command_id=NEW.id) THEN
+                    RAISE EXCEPTION 'Only quantity corrections can replace the intake portion' USING ERRCODE='23514';
+                END IF;
+            ELSE
+                SELECT id INTO STRICT previous_root FROM lot_portions WHERE lot_id=correction.lot_id
+                    AND parent_id IS NULL AND command_id<>NEW.id ORDER BY id DESC LIMIT 1;
+                IF (SELECT count(*) FROM lot_portions WHERE command_id=NEW.id)<>1
+                    OR NOT EXISTS(SELECT 1 FROM lot_portions p JOIN lot_intakes i ON i.lot_id=p.lot_id
+                        WHERE p.command_id=NEW.id AND p.lot_id=correction.lot_id AND p.chamber_id=i.chamber_id
+                        AND p.parent_id IS NULL AND p.quantity=correction.initial_quantity)
+                    OR EXISTS(SELECT 1 FROM portion_consumptions WHERE command_id=NEW.id AND portion_id<>previous_root)
+                    OR NOT EXISTS(SELECT 1 FROM portion_consumptions WHERE portion_id=previous_root) THEN
+                    RAISE EXCEPTION 'Quantity correction requires one replacement intake portion' USING ERRCODE='23514';
+                END IF;
             END IF;
             PERFORM validate_lot_route(correction.lot_id);
             RETURN NEW;
-        END;
-        $$;
+        END; $$;
 CREATE FUNCTION public.check_movement_correction() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -149,36 +162,6 @@ CREATE FUNCTION public.guard_chamber_plan_revision() RETURNS trigger
                 SELECT count(*) FROM chamber_plan_intervals WHERE revision_id = NEW.id
             ) THEN
                 RAISE EXCEPTION 'A chamber plan revision must contain all declared intervals' USING ERRCODE = '23514';
-            END IF;
-            RETURN NEW;
-        END;
-        $$;
-CREATE FUNCTION public.guard_deviation_child() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-        BEGIN
-            PERFORM 1 FROM deviation_runs WHERE id = NEW.run_id AND sealed_at IS NULL FOR UPDATE;
-            IF NOT FOUND THEN RAISE EXCEPTION 'Cannot extend sealed deviation evidence' USING ERRCODE = '23514'; END IF;
-            RETURN NEW;
-        END;
-        $$;
-CREATE FUNCTION public.guard_deviation_run() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-        BEGIN
-            IF TG_OP = 'INSERT' THEN
-                IF NEW.sealed_at IS NOT NULL OR (NEW.previous_id IS NOT NULL AND NOT EXISTS(
-                    SELECT 1 FROM deviation_runs WHERE id = NEW.previous_id AND sealed_at IS NOT NULL)) THEN
-                    RAISE EXCEPTION 'Build runs from sealed predecessors and seal after evidence' USING ERRCODE = '23514';
-                END IF;
-            ELSE
-                IF TG_OP = 'DELETE' OR OLD.sealed_at IS NOT NULL OR (to_jsonb(NEW)-'sealed_at') IS DISTINCT FROM (to_jsonb(OLD)-'sealed_at') THEN
-                    RAISE EXCEPTION 'Deviation runs are immutable' USING ERRCODE = '23514';
-                END IF;
-                IF NEW.sealed_at IS NOT NULL AND (NEW.reference_count <> (SELECT count(*) FROM deviation_run_references WHERE run_id = NEW.id)
-                    OR NEW.result_count <> (SELECT count(*) FROM deviation_results WHERE run_id = NEW.id)) THEN
-                    RAISE EXCEPTION 'Incomplete deviation evidence' USING ERRCODE = '23514';
-                END IF;
             END IF;
             RETURN NEW;
         END;
@@ -374,14 +357,6 @@ CREATE FUNCTION public.guard_setpoint_participant() RETURNS trigger
             RETURN NEW;
         END;
         $$;
-CREATE FUNCTION public.invalidate_deviations() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-        BEGIN
-            UPDATE deviation_generation SET generation = generation + 1 WHERE id = 1;
-            RETURN NULL;
-        END;
-        $$;
 CREATE FUNCTION public.protect_chamber_identity() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -437,22 +412,43 @@ CREATE FUNCTION public.reject_evidence_change() RETURNS trigger
                 USING ERRCODE = '23514';
         END;
         $$;
+CREATE FUNCTION public.request_evaluation(target bigint, since timestamp with time zone) RETURNS void
+    LANGUAGE sql
+    AS $$
+            INSERT INTO deviation_work(chamber_id,available_at,pending_from)
+            SELECT id,'epoch',since FROM chambers WHERE id=target AND kind<>'terminal'
+                AND (EXISTS (SELECT 1 FROM lot_portions WHERE chamber_id=target)
+                    OR EXISTS (SELECT 1 FROM alert_rule_versions WHERE chamber_id=target))
+            ON CONFLICT(chamber_id) DO UPDATE SET input_version=deviation_work.input_version+1,
+                pending_from=least(deviation_work.pending_from,excluded.pending_from),available_at='epoch'
+        $$;
+CREATE FUNCTION public.request_route_evaluations() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+        DECLARE lot bigint;
+        BEGIN
+            IF TG_TABLE_NAME='chamber_plan_revisions' THEN
+                PERFORM request_evaluation(NEW.chamber_id,'epoch');
+            ELSIF TG_TABLE_NAME='sensor_mapping_revisions' THEN
+                PERFORM request_evaluation(target,'epoch') FROM (
+                    SELECT DISTINCT i.chamber_id AS target FROM sensor_mapping_revisions r
+                    JOIN sensor_mapping_intervals i ON i.revision_id=r.id WHERE r.sensor_id=NEW.sensor_id ORDER BY 1) chambers;
+            ELSE
+                IF TG_TABLE_NAME='portion_consumptions' THEN
+                    SELECT lot_id INTO lot FROM lot_portions WHERE id=NEW.portion_id;
+                ELSE lot:=NEW.lot_id;
+                END IF;
+                PERFORM request_evaluation(target,'epoch') FROM (
+                    SELECT DISTINCT chamber_id AS target FROM lot_portions WHERE lot_id=lot ORDER BY 1) chambers;
+            END IF;
+            RETURN NULL;
+        END $$;
 CREATE FUNCTION public.require_chamber_plan_sealed() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
         BEGIN
             IF EXISTS (SELECT 1 FROM chamber_plan_revisions WHERE id = NEW.id AND sealed_at IS NULL) THEN
                 RAISE EXCEPTION 'Cannot commit an unfinished chamber plan' USING ERRCODE = '23514';
-            END IF;
-            RETURN NULL;
-        END;
-        $$;
-CREATE FUNCTION public.require_deviation_sealed() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-        BEGIN
-            IF EXISTS(SELECT 1 FROM deviation_runs WHERE id = NEW.id AND sealed_at IS NULL) THEN
-                RAISE EXCEPTION 'Cannot commit incomplete deviation runs' USING ERRCODE = '23514';
             END IF;
             RETURN NULL;
         END;
@@ -567,55 +563,47 @@ CREATE FUNCTION public.validate_lot_intake(lot bigint) RETURNS void
     AS $$
         DECLARE intake effective_lot_intakes; movement effective_movements;
         BEGIN
-            SELECT * INTO intake FROM effective_lot_intakes WHERE lot_id = lot;
+            SELECT * INTO intake FROM effective_lot_intakes WHERE lot_id=lot;
             IF NOT FOUND THEN RETURN; END IF;
-            IF NOT EXISTS(SELECT 1 FROM chambers WHERE id = intake.chamber_id AND code = 'villarroya-01-01-102')
-                OR NOT EXISTS(SELECT 1 FROM chambers WHERE id = intake.destination_id AND kind = 'chamber')
-                OR intake.destination_id = intake.chamber_id
-                OR intake.received_on IS DISTINCT FROM (SELECT created_on FROM effective_lots WHERE id = lot) THEN
-                RAISE EXCEPTION 'A managed intake preserves its initial date, chamber 102 and processing destination' USING ERRCODE = '23514';
+            IF NOT EXISTS(SELECT 1 FROM chambers WHERE id=intake.chamber_id AND code='villarroya-01-01-102')
+                OR NOT EXISTS(SELECT 1 FROM chambers WHERE id=intake.destination_id AND kind='chamber')
+                OR intake.destination_id=intake.chamber_id
+                OR intake.received_on IS DISTINCT FROM (SELECT created_on FROM effective_lots WHERE id=lot) THEN
+                RAISE EXCEPTION 'Invalid intake origin or destination' USING ERRCODE='23514';
             END IF;
-            SELECT m.* INTO movement FROM lot_intake_transfers t
-                JOIN effective_movements m ON m.movement_id = t.command_id WHERE t.lot_id = lot;
-            IF FOUND AND (
-                movement.lot_id <> lot
-                OR NOT EXISTS(SELECT 1 FROM lot_portions p WHERE p.id = movement.input_portion_id
-                    AND p.command_id = intake.command_id AND p.chamber_id = intake.chamber_id AND p.parent_id IS NULL)
-                OR (movement.status = 'corrected' AND (movement.occurred_on IS DISTINCT FROM intake.due_on
+            SELECT m.* INTO movement FROM lot_intake_transfers t JOIN effective_movements m ON m.movement_id=t.command_id WHERE t.lot_id=lot;
+            IF FOUND AND (movement.lot_id<>lot OR NOT EXISTS(SELECT 1 FROM effective_portions p
+                    WHERE p.id=movement.input_portion_id AND p.lot_id=lot AND p.chamber_id=intake.chamber_id AND p.parent_id IS NULL)
+                OR (movement.status='corrected' AND (movement.occurred_on IS DISTINCT FROM intake.due_on
                     OR movement.destination_id IS DISTINCT FROM intake.destination_id
-                    OR movement.quantity IS DISTINCT FROM (SELECT initial_quantity FROM lots WHERE id = lot)))
-                OR (movement.status = 'cancelled' AND movement.occurred_on <> intake.received_on)
-            ) THEN
-                RAISE EXCEPTION 'The managed transition must follow the complete intake and its derived date' USING ERRCODE = '23514';
+                    OR movement.quantity IS DISTINCT FROM (SELECT initial_quantity FROM effective_lots WHERE id=lot)))
+                OR (movement.status='cancelled' AND movement.occurred_on<>intake.received_on)) THEN
+                RAISE EXCEPTION 'Managed transfer must follow the full effective intake' USING ERRCODE='23514';
             END IF;
             PERFORM validate_lot_route(lot);
-        END;
-        $$;
+        END; $$;
 CREATE FUNCTION public.validate_lot_route(lot bigint) RETURNS void
     LANGUAGE plpgsql
     AS $$
         BEGIN
-            IF EXISTS (SELECT 1 FROM effective_movements m
-                LEFT JOIN effective_portions p ON p.id = m.input_portion_id
-                LEFT JOIN chambers c ON c.id = p.chamber_id
-                WHERE m.lot_id = lot AND (p.id IS NULL OR p.lot_id <> lot OR m.occurred_on < p.starts_on
-                    OR c.kind = 'terminal' OR (m.status = 'corrected' AND (m.destination_id = p.chamber_id OR m.quantity > p.quantity))))
-                OR EXISTS (SELECT input_portion_id FROM effective_movements WHERE lot_id = lot GROUP BY input_portion_id HAVING count(*) > 1) THEN
-                RAISE EXCEPTION 'Effective movements require coherent, unique inputs and chronology' USING ERRCODE = '23514';
+            IF EXISTS (SELECT 1 FROM effective_movements m LEFT JOIN effective_portions p ON p.id=m.input_portion_id
+                LEFT JOIN chambers c ON c.id=p.chamber_id WHERE m.lot_id=lot AND (p.id IS NULL OR p.lot_id<>lot
+                    OR m.occurred_on<p.starts_on OR c.kind='terminal' OR (m.status='corrected' AND (m.destination_id=p.chamber_id OR m.quantity>p.quantity))))
+                OR EXISTS(SELECT input_portion_id FROM effective_movements WHERE lot_id=lot GROUP BY input_portion_id HAVING count(*)>1) THEN
+                RAISE EXCEPTION 'Effective movements require coherent, unique inputs and chronology' USING ERRCODE='23514';
             END IF;
-            IF EXISTS (SELECT 1 FROM effective_movements m JOIN lot_portions p ON p.command_id = m.command_id
-                WHERE m.lot_id = lot AND (p.parent_id IS DISTINCT FROM m.input_portion_id OR p.id <= m.input_portion_id OR p.lot_id <> lot)) THEN
-                RAISE EXCEPTION 'Effective provenance must remain acyclic and within the lot' USING ERRCODE = '23514';
+            IF EXISTS (SELECT 1 FROM effective_movements m JOIN lot_portions p ON p.command_id=m.command_id
+                WHERE m.lot_id=lot AND (p.parent_id IS DISTINCT FROM m.input_portion_id OR p.id<=m.input_portion_id OR p.lot_id<>lot)) THEN
+                RAISE EXCEPTION 'Effective provenance must remain acyclic and within the lot' USING ERRCODE='23514';
             END IF;
-            IF EXISTS (SELECT 1 FROM lot_portions p WHERE p.lot_id = lot AND
-                (NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id = p.id)) IS DISTINCT FROM
-                (EXISTS(SELECT 1 FROM effective_portion_stays s WHERE s.id = p.id AND s.ends_on IS NULL)))
-                OR (SELECT initial_quantity FROM lots WHERE id = lot) IS DISTINCT FROM
-                   (SELECT sum(quantity) FROM effective_portion_stays WHERE lot_id = lot AND ends_on IS NULL) THEN
-                RAISE EXCEPTION 'Current leaves must exactly conserve the effective lot route' USING ERRCODE = '23514';
+            IF EXISTS(SELECT 1 FROM lot_portions p WHERE p.lot_id=lot AND
+                (NOT EXISTS(SELECT 1 FROM portion_consumptions x WHERE x.portion_id=p.id)) IS DISTINCT FROM
+                (EXISTS(SELECT 1 FROM effective_portion_stays s WHERE s.id=p.id AND s.ends_on IS NULL)))
+                OR (SELECT initial_quantity FROM effective_lots WHERE id=lot) IS DISTINCT FROM
+                    (SELECT sum(quantity) FROM effective_portion_stays WHERE lot_id=lot AND ends_on IS NULL) THEN
+                RAISE EXCEPTION 'Current leaves must exactly conserve the effective lot route' USING ERRCODE='23514';
             END IF;
-        END;
-        $$;
+        END; $$;
 SET default_tablespace = '';
 SET default_table_access_method = heap;
 CREATE TABLE public.actors (
@@ -630,6 +618,70 @@ CREATE TABLE public.actors (
 );
 ALTER TABLE public.actors ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
     SEQUENCE NAME public.actors_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+CREATE TABLE public.alert_corrections (
+    id bigint NOT NULL,
+    alert_id bigint NOT NULL,
+    recorded_at timestamp with time zone NOT NULL,
+    evidence jsonb NOT NULL
+);
+ALTER TABLE public.alert_corrections ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.alert_corrections_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+CREATE TABLE public.alert_rule_versions (
+    id bigint NOT NULL,
+    chamber_id bigint NOT NULL,
+    actor_id bigint NOT NULL,
+    revision integer NOT NULL,
+    command_id uuid NOT NULL,
+    reason text NOT NULL,
+    recorded_at timestamp with time zone NOT NULL,
+    effective_at timestamp with time zone NOT NULL,
+    rules jsonb NOT NULL,
+    CONSTRAINT alert_rule_versions_reason_check CHECK ((btrim(reason) <> ''::text)),
+    CONSTRAINT alert_rule_versions_revision_check CHECK ((revision > 0)),
+    CONSTRAINT alert_rule_versions_rules_check CHECK ((jsonb_typeof(rules) = 'array'::text))
+);
+ALTER TABLE public.alert_rule_versions ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.alert_rule_versions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+CREATE TABLE public.alerts (
+    id bigint NOT NULL,
+    incident_id bigint,
+    chamber_id bigint NOT NULL,
+    lot_id bigint,
+    sensor_id bigint,
+    severity text DEFAULT 'error'::text NOT NULL,
+    condition text DEFAULT 'plan_outside'::text NOT NULL,
+    scope_key text NOT NULL,
+    policy_version text NOT NULL,
+    starts_at timestamp with time zone NOT NULL,
+    threshold_at timestamp with time zone NOT NULL,
+    ends_at timestamp with time zone NOT NULL,
+    active boolean NOT NULL,
+    withdrawn boolean DEFAULT false NOT NULL,
+    details jsonb NOT NULL,
+    CONSTRAINT alerts_check CHECK ((num_nonnulls(lot_id, sensor_id) = 1)),
+    CONSTRAINT alerts_check1 CHECK (((starts_at <= threshold_at) AND (threshold_at <= ends_at))),
+    CONSTRAINT alerts_severity_check CHECK ((severity = ANY (ARRAY['warning'::text, 'error'::text])))
+);
+ALTER TABLE public.alerts ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.alerts_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -830,72 +882,16 @@ ALTER TABLE public.chambers ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY
     NO MAXVALUE
     CACHE 1
 );
-CREATE TABLE public.deviation_generation (
-    id integer NOT NULL,
-    generation bigint DEFAULT 0 NOT NULL,
-    CONSTRAINT deviation_generation_id_check CHECK ((id = 1))
-);
 CREATE TABLE public.deviation_incident_links (
-    run_id bigint NOT NULL,
     previous_incident_id bigint NOT NULL,
     next_incident_id bigint NOT NULL,
     relation text NOT NULL,
+    id bigint NOT NULL,
     CONSTRAINT deviation_incident_links_check CHECK ((previous_incident_id <> next_incident_id)),
     CONSTRAINT deviation_incident_links_relation_check CHECK ((relation = ANY (ARRAY['split'::text, 'merged'::text, 'recomputed'::text])))
 );
-CREATE TABLE public.deviation_results (
-    run_id bigint NOT NULL,
-    "position" integer NOT NULL,
-    lot_id bigint NOT NULL,
-    scope_key text NOT NULL,
-    starts_at timestamp(6) with time zone NOT NULL,
-    ends_at timestamp(6) with time zone NOT NULL,
-    threshold_at timestamp(6) with time zone NOT NULL,
-    active boolean NOT NULL,
-    details jsonb NOT NULL,
-    CONSTRAINT deviation_results_check CHECK ((ends_at > starts_at)),
-    CONSTRAINT deviation_results_check1 CHECK (((threshold_at >= starts_at) AND (threshold_at <= ends_at))),
-    CONSTRAINT deviation_results_details_check CHECK ((jsonb_typeof(details) = 'object'::text)),
-    CONSTRAINT deviation_results_position_check CHECK (("position" >= 0))
-);
-CREATE TABLE public.deviation_run_references (
-    run_id bigint NOT NULL,
-    ordinal integer NOT NULL,
-    portion_id bigint,
-    plan_revision_id bigint,
-    step_id bigint,
-    rule_id bigint,
-    mapping_revision_id bigint,
-    movement_revision_id bigint,
-    production_command_id bigint,
-    lot_revision_id bigint,
-    summary_id bigint,
-    compacted_evidence jsonb,
-    CONSTRAINT deviation_run_references_check CHECK ((num_nonnulls(portion_id, plan_revision_id, step_id, rule_id, mapping_revision_id, movement_revision_id, production_command_id, lot_revision_id, summary_id, compacted_evidence) = 1)),
-    CONSTRAINT deviation_run_references_ordinal_check CHECK ((ordinal >= 0))
-);
-CREATE TABLE public.deviation_runs (
-    id bigint NOT NULL,
-    chamber_id bigint NOT NULL,
-    previous_id bigint,
-    generation bigint NOT NULL,
-    evaluated_through timestamp(6) with time zone NOT NULL,
-    recorded_at timestamp(6) with time zone NOT NULL,
-    actor_id bigint NOT NULL,
-    policy_version text NOT NULL,
-    content_sha256 text NOT NULL,
-    stream_sha256 jsonb NOT NULL,
-    content jsonb NOT NULL,
-    reference_count integer NOT NULL,
-    result_count integer NOT NULL,
-    sealed_at timestamp(6) with time zone,
-    CONSTRAINT deviation_runs_content_check CHECK ((jsonb_typeof(content) = 'object'::text)),
-    CONSTRAINT deviation_runs_reference_count_check CHECK ((reference_count >= 0)),
-    CONSTRAINT deviation_runs_result_count_check CHECK ((result_count >= 0)),
-    CONSTRAINT deviation_runs_stream_sha256_check CHECK ((jsonb_typeof(stream_sha256) = 'object'::text))
-);
-ALTER TABLE public.deviation_runs ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-    SEQUENCE NAME public.deviation_runs_id_seq
+ALTER TABLE public.deviation_incident_links ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.deviation_incident_links_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -911,7 +907,10 @@ CREATE TABLE public.deviation_work (
     lease_token bigint DEFAULT 0 NOT NULL,
     leased_until timestamp(6) with time zone,
     attempts bigint DEFAULT 0 NOT NULL,
-    last_error text
+    last_error text,
+    input_version bigint DEFAULT 0 NOT NULL,
+    evaluated_through timestamp with time zone,
+    pending_from timestamp with time zone
 );
 CREATE TABLE public.lot_intake_revisions (
     id bigint NOT NULL,
@@ -970,9 +969,11 @@ CREATE TABLE public.lot_revisions (
     command_id bigint NOT NULL,
     code text NOT NULL,
     created_on date NOT NULL,
+    initial_quantity numeric,
     CONSTRAINT lot_revisions_check CHECK ((((revision = 1) AND (previous_id IS NULL)) OR ((revision > 1) AND (previous_id IS NOT NULL)))),
     CONSTRAINT lot_revisions_code_check CHECK (((btrim(code) <> ''::text) AND (length(code) <= 255))),
     CONSTRAINT lot_revisions_created_on_check CHECK (((created_on >= '0001-01-01'::date) AND (created_on <= '9999-12-31'::date))),
+    CONSTRAINT lot_revisions_initial_quantity_check CHECK (((initial_quantity > (0)::numeric) AND (initial_quantity < 'Infinity'::numeric) AND (initial_quantity = trunc(initial_quantity)))),
     CONSTRAINT lot_revisions_revision_check CHECK ((revision > 0))
 );
 CREATE TABLE public.lots (
@@ -994,11 +995,12 @@ CREATE VIEW public.effective_lots AS
     COALESCE(r.code, l.code) AS code,
     COALESCE(r.created_on, l.created_on) AS created_on,
     l.unit,
-    l.initial_quantity,
+    COALESCE(q.initial_quantity, l.initial_quantity) AS initial_quantity,
     l.command_id,
     r.id AS revision_id,
-    COALESCE(r.revision, 0) AS revision
-   FROM (public.lots l
+    COALESCE(r.revision, 0) AS revision,
+    COALESCE(q.command_id, l.command_id) AS root_command_id
+   FROM ((public.lots l
      LEFT JOIN LATERAL ( SELECT lot_revisions.id,
             lot_revisions.lot_id,
             lot_revisions.revision,
@@ -1006,11 +1008,18 @@ CREATE VIEW public.effective_lots AS
             lot_revisions.previous_revision,
             lot_revisions.command_id,
             lot_revisions.code,
-            lot_revisions.created_on
+            lot_revisions.created_on,
+            lot_revisions.initial_quantity
            FROM public.lot_revisions
           WHERE (lot_revisions.lot_id = l.id)
           ORDER BY lot_revisions.revision DESC
-         LIMIT 1) r ON (true));
+         LIMIT 1) r ON (true))
+     LEFT JOIN LATERAL ( SELECT lot_revisions.initial_quantity,
+            lot_revisions.command_id
+           FROM public.lot_revisions
+          WHERE ((lot_revisions.lot_id = l.id) AND (lot_revisions.initial_quantity IS NOT NULL))
+          ORDER BY lot_revisions.revision DESC
+         LIMIT 1) q ON (true));
 CREATE TABLE public.lot_portions (
     id bigint NOT NULL,
     lot_id bigint NOT NULL,
@@ -1099,6 +1108,59 @@ CREATE VIEW public.effective_movements AS
           ORDER BY movement_revisions.revision DESC
          LIMIT 1) r ON (true))
   WHERE (m.kind = 'move'::text);
+CREATE TABLE public.plan_edits (
+    id bigint NOT NULL,
+    plan_id bigint NOT NULL,
+    version_id bigint,
+    command_id uuid NOT NULL,
+    command_payload jsonb NOT NULL,
+    actor_id bigint NOT NULL,
+    recorded_at timestamp(6) with time zone NOT NULL,
+    reason text NOT NULL,
+    before_content jsonb NOT NULL,
+    receipt jsonb NOT NULL,
+    template_name text,
+    name_revision integer,
+    CONSTRAINT plan_edits_check CHECK ((((version_id IS NULL) = (template_name IS NOT NULL)) AND ((template_name IS NULL) = (name_revision IS NULL)))),
+    CONSTRAINT plan_edits_name_revision_check CHECK ((name_revision > 0)),
+    CONSTRAINT plan_edits_reason_check CHECK ((btrim(reason) <> ''::text)),
+    CONSTRAINT plan_edits_template_name_check CHECK (((length(btrim(template_name)) >= 1) AND (length(btrim(template_name)) <= 255)))
+);
+CREATE TABLE public.plans (
+    id bigint NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    created_at timestamp(6) with time zone NOT NULL,
+    actor_id bigint NOT NULL,
+    reason text NOT NULL,
+    command_id uuid NOT NULL,
+    command_payload jsonb NOT NULL,
+    archived_at timestamp(6) with time zone,
+    chamber_id bigint,
+    CONSTRAINT plans_code_check CHECK ((btrim(code) <> ''::text)),
+    CONSTRAINT plans_command_payload_check CHECK ((jsonb_typeof(command_payload) = 'object'::text)),
+    CONSTRAINT plans_name_check CHECK ((btrim(name) <> ''::text)),
+    CONSTRAINT plans_reason_check CHECK ((btrim(reason) <> ''::text))
+);
+CREATE VIEW public.effective_plans AS
+ SELECT p.id,
+    p.code,
+    COALESCE(e.template_name, p.name) AS name,
+    p.created_at,
+    p.actor_id,
+    p.reason,
+    p.command_id,
+    p.command_payload,
+    p.archived_at,
+    p.chamber_id,
+    COALESCE(e.name_revision, 0) AS name_revision
+   FROM (public.plans p
+     LEFT JOIN LATERAL ( SELECT plan_edits.template_name,
+            plan_edits.name_revision
+           FROM public.plan_edits
+          WHERE ((plan_edits.plan_id = p.id) AND (plan_edits.name_revision IS NOT NULL))
+          ORDER BY plan_edits.name_revision DESC
+         LIMIT 1) e ON (true));
 CREATE VIEW public.effective_portions AS
  SELECT p.id,
     p.lot_id,
@@ -1107,15 +1169,17 @@ CREATE VIEW public.effective_portions AS
     p.parent_id,
     p.command_id,
         CASE
-            WHEN (c.kind = 'receive'::text) THEN COALESCE(i.received_on, c.occurred_on)
+            WHEN (p.parent_id IS NULL) THEN COALESCE(i.received_on, original.occurred_on)
             ELSE c.occurred_on
         END AS starts_on,
     m.revision_id AS origin_revision_id
-   FROM (((public.lot_portions p
+   FROM (((((public.lot_portions p
      JOIN public.production_commands c ON ((c.id = p.command_id)))
+     JOIN public.effective_lots l ON ((l.id = p.lot_id)))
+     JOIN public.production_commands original ON ((original.id = l.command_id)))
      LEFT JOIN public.effective_movements m ON ((m.command_id = p.command_id)))
      LEFT JOIN public.effective_lot_intakes i ON ((i.lot_id = p.lot_id)))
-  WHERE ((c.kind = 'receive'::text) OR (m.movement_id IS NOT NULL));
+  WHERE ((p.command_id = l.root_command_id) OR (m.movement_id IS NOT NULL));
 CREATE VIEW public.effective_portion_stays AS
  SELECT p.id,
     p.lot_id,
@@ -1174,6 +1238,10 @@ CREATE TABLE public.incident_categories (
     name text NOT NULL,
     automatic boolean NOT NULL
 );
+CREATE TABLE public.incident_deletions (
+    incident_id bigint NOT NULL,
+    command_id bigint NOT NULL
+);
 CREATE TABLE public.incident_findings (
     revision_id bigint NOT NULL,
     lot_id bigint NOT NULL,
@@ -1202,7 +1270,6 @@ CREATE TABLE public.incident_revisions (
     status text NOT NULL,
     fact_status text NOT NULL,
     ended_on date,
-    responsible_actor_id bigint,
     actor_id bigint NOT NULL,
     recorded_at timestamp(6) with time zone NOT NULL,
     command_id bigint,
@@ -1210,19 +1277,16 @@ CREATE TABLE public.incident_revisions (
     target_count integer NOT NULL,
     finding_count integer NOT NULL,
     sealed_at timestamp(6) with time zone,
-    deviation_run_id bigint,
-    deviation_result_position integer,
-    recalculation_run_id bigint,
-    CONSTRAINT incident_deviation_pair CHECK (((deviation_run_id IS NULL) = (deviation_result_position IS NULL))),
+    deviation_evidence jsonb,
     CONSTRAINT incident_revisions_check CHECK ((ended_on >= occurred_on)),
     CONSTRAINT incident_revisions_check1 CHECK (((fact_status = 'ended'::text) = (ended_on IS NOT NULL))),
     CONSTRAINT incident_revisions_check2 CHECK ((((revision = 1) AND (previous_id IS NULL)) OR ((revision > 1) AND (previous_id IS NOT NULL)))),
+    CONSTRAINT incident_revisions_check3 CHECK (((target_count > 0) OR ((target_count = 0) AND ((deviation_evidence ->> 'sensor_id'::text) IS NOT NULL)))),
     CONSTRAINT incident_revisions_description_check CHECK (((btrim(description) <> ''::text) AND (length(description) <= 10000))),
     CONSTRAINT incident_revisions_fact_status_check CHECK ((fact_status = ANY (ARRAY['recorded'::text, 'active'::text, 'ended'::text, 'unknown'::text, 'superseded'::text]))),
     CONSTRAINT incident_revisions_finding_count_check CHECK ((finding_count >= 0)),
     CONSTRAINT incident_revisions_revision_check CHECK ((revision > 0)),
     CONSTRAINT incident_revisions_status_check CHECK ((status = ANY (ARRAY['open'::text, 'following'::text, 'closed'::text]))),
-    CONSTRAINT incident_revisions_target_count_check CHECK ((target_count > 0)),
     CONSTRAINT incident_revisions_title_check CHECK (((btrim(title) <> ''::text) AND (length(title) <= 255)))
 );
 ALTER TABLE public.incident_revisions ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
@@ -1452,6 +1516,7 @@ CREATE TABLE public.plan_deviation_rules (
     permitted_above numeric NOT NULL,
     duration_hours numeric NOT NULL,
     window_hours numeric,
+    response jsonb NOT NULL,
     CONSTRAINT plan_deviation_rules_check CHECK ((((mode = 'continuous'::text) AND (window_hours IS NULL)) OR ((mode = 'cumulative'::text) AND (window_hours IS NOT NULL) AND (window_hours >= duration_hours)))),
     CONSTRAINT plan_deviation_rules_duration_hours_check CHECK ((duration_hours > (0)::numeric)),
     CONSTRAINT plan_deviation_rules_duration_hours_check1 CHECK ((duration_hours <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric]))),
@@ -1462,7 +1527,8 @@ CREATE TABLE public.plan_deviation_rules (
     CONSTRAINT plan_deviation_rules_permitted_below_check CHECK ((permitted_below >= (0)::numeric)),
     CONSTRAINT plan_deviation_rules_permitted_below_check1 CHECK ((permitted_below <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric]))),
     CONSTRAINT plan_deviation_rules_position_check CHECK (("position" > 0)),
-    CONSTRAINT plan_deviation_rules_window_hours_check CHECK ((window_hours <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric])))
+    CONSTRAINT plan_deviation_rules_window_hours_check CHECK ((window_hours <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric]))),
+    CONSTRAINT plan_rule_response CHECK (((jsonb_typeof(response) = 'object'::text) AND (response ?& ARRAY['severity'::text, 'open_incident'::text, 'recovery_minutes'::text]) AND ((response ->> 'severity'::text) = ANY (ARRAY['warning'::text, 'error'::text])) AND (jsonb_typeof((response -> 'severity'::text)) = 'string'::text) AND (jsonb_typeof((response -> 'open_incident'::text)) = 'boolean'::text) AND (jsonb_typeof((response -> 'recovery_minutes'::text)) = 'number'::text) AND ((((response ->> 'recovery_minutes'::text))::numeric >= (0)::numeric) AND (((response ->> 'recovery_minutes'::text))::numeric <= (525600)::numeric)) AND (((response ->> 'recovery_minutes'::text))::numeric = trunc(((response ->> 'recovery_minutes'::text))::numeric))))
 );
 ALTER TABLE public.plan_deviation_rules ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
     SEQUENCE NAME public.plan_deviation_rules_id_seq
@@ -1471,19 +1537,6 @@ ALTER TABLE public.plan_deviation_rules ALTER COLUMN id ADD GENERATED BY DEFAULT
     NO MINVALUE
     NO MAXVALUE
     CACHE 1
-);
-CREATE TABLE public.plan_edits (
-    id bigint NOT NULL,
-    plan_id bigint NOT NULL,
-    version_id bigint NOT NULL,
-    command_id uuid NOT NULL,
-    command_payload jsonb NOT NULL,
-    actor_id bigint NOT NULL,
-    recorded_at timestamp(6) with time zone NOT NULL,
-    reason text NOT NULL,
-    before_content jsonb NOT NULL,
-    receipt jsonb NOT NULL,
-    CONSTRAINT plan_edits_reason_check CHECK ((btrim(reason) <> ''::text))
 );
 ALTER TABLE public.plan_edits ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
     SEQUENCE NAME public.plan_edits_id_seq
@@ -1561,22 +1614,6 @@ ALTER TABLE public.plan_versions ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDE
     NO MAXVALUE
     CACHE 1
 );
-CREATE TABLE public.plans (
-    id bigint NOT NULL,
-    code text NOT NULL,
-    name text NOT NULL,
-    created_at timestamp(6) with time zone NOT NULL,
-    actor_id bigint NOT NULL,
-    reason text NOT NULL,
-    command_id uuid NOT NULL,
-    command_payload jsonb NOT NULL,
-    archived_at timestamp(6) with time zone,
-    chamber_id bigint,
-    CONSTRAINT plans_code_check CHECK ((btrim(code) <> ''::text)),
-    CONSTRAINT plans_command_payload_check CHECK ((jsonb_typeof(command_payload) = 'object'::text)),
-    CONSTRAINT plans_name_check CHECK ((btrim(name) <> ''::text)),
-    CONSTRAINT plans_reason_check CHECK ((btrim(reason) <> ''::text))
-);
 ALTER TABLE public.plans ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
     SEQUENCE NAME public.plans_id_seq
     START WITH 1
@@ -1622,53 +1659,21 @@ ALTER TABLE public.sensor_changes ALTER COLUMN id ADD GENERATED BY DEFAULT AS ID
     NO MAXVALUE
     CACHE 1
 );
-CREATE TABLE public.sensor_mapping_intervals (
-    id bigint NOT NULL,
-    revision_id bigint NOT NULL,
-    chamber_id bigint NOT NULL,
-    starts_at timestamp(6) with time zone,
-    ends_at timestamp(6) with time zone,
-    "position" integer NOT NULL,
-    certainty text NOT NULL,
-    evidence_note text NOT NULL,
-    CONSTRAINT sensor_mapping_intervals_certainty_check CHECK ((certainty = ANY (ARRAY['recorded'::text, 'confirmed'::text, 'uncertain'::text]))),
-    CONSTRAINT sensor_mapping_intervals_check CHECK ((isfinite(ends_at) AND (ends_at > starts_at))),
-    CONSTRAINT sensor_mapping_intervals_evidence_note_check CHECK ((btrim(evidence_note) <> ''::text)),
-    CONSTRAINT sensor_mapping_intervals_position_check CHECK (("position" > 0)),
-    CONSTRAINT sensor_mapping_intervals_starts_at_check CHECK (isfinite(starts_at))
-);
-ALTER TABLE public.sensor_mapping_intervals ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-    SEQUENCE NAME public.sensor_mapping_intervals_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
-CREATE TABLE public.sensor_mapping_revisions (
-    id bigint NOT NULL,
+CREATE TABLE public.sensor_native_statistics (
     sensor_id bigint NOT NULL,
-    revision integer NOT NULL,
-    previous_id bigint,
-    previous_revision integer GENERATED ALWAYS AS ((revision - 1)) STORED,
-    command_id uuid NOT NULL,
-    command_payload jsonb NOT NULL,
-    actor_id bigint NOT NULL,
-    recorded_at timestamp(6) with time zone NOT NULL,
-    reason text NOT NULL,
-    sealed_at timestamp(6) with time zone,
-    CONSTRAINT sensor_mapping_revisions_check CHECK ((((revision = 1) AND (previous_id IS NULL)) OR ((revision > 1) AND (previous_id IS NOT NULL)))),
-    CONSTRAINT sensor_mapping_revisions_command_payload_check CHECK ((jsonb_typeof(command_payload) = 'object'::text)),
-    CONSTRAINT sensor_mapping_revisions_reason_check CHECK ((btrim(reason) <> ''::text)),
-    CONSTRAINT sensor_mapping_revisions_revision_check CHECK ((revision > 0))
-);
-ALTER TABLE public.sensor_mapping_revisions ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-    SEQUENCE NAME public.sensor_mapping_revisions_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
+    starts_at timestamp with time zone NOT NULL,
+    source_epoch_id bigint NOT NULL,
+    mean numeric NOT NULL,
+    minimum numeric,
+    maximum numeric,
+    unit text NOT NULL,
+    generated_at timestamp with time zone NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    payload_sha256 bytea NOT NULL,
+    CONSTRAINT sensor_native_statistics_check CHECK (((starts_at + '00:05:00'::interval) <= generated_at)),
+    CONSTRAINT sensor_native_statistics_check1 CHECK (((minimum IS NULL) OR (maximum IS NULL) OR (minimum <= maximum))),
+    CONSTRAINT sensor_native_statistics_starts_at_check CHECK ((starts_at = date_bin('00:05:00'::interval, starts_at, '1970-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT sensor_native_statistics_unit_check CHECK ((unit = ANY (ARRAY['°C'::text, '%'::text])))
 );
 CREATE TABLE public.sensor_reading_windows (
     id bigint NOT NULL,
@@ -1734,6 +1739,100 @@ CREATE VIEW public.sensor_reading_window_values AS
     s.metric
    FROM (public.sensor_reading_windows w
      JOIN public.sensors s ON ((s.id = w.sensor_id)));
+CREATE VIEW public.sensor_historical_windows AS
+ SELECT w.id,
+    w.sensor_id,
+    w.starts_at,
+    w.sample_count,
+    w.numeric_count,
+    w.value_sum,
+    w.minimum,
+    w.maximum,
+    w.first_observed_at,
+    w.last_observed_at,
+    w.lane,
+    w.generated_at,
+    w.revision,
+    w.ends_at,
+    w.mean,
+    w.invalid_count,
+    w.unit,
+    w.source_id,
+    w.metric
+   FROM public.sensor_reading_window_values w
+UNION ALL
+ SELECT NULL::bigint AS id,
+    n.sensor_id,
+    n.starts_at,
+    NULL::bigint AS sample_count,
+    NULL::bigint AS numeric_count,
+    NULL::numeric AS value_sum,
+    n.minimum,
+    n.maximum,
+    NULL::timestamp with time zone AS first_observed_at,
+    NULL::timestamp with time zone AS last_observed_at,
+    'ha_statistics'::text AS lane,
+    n.generated_at,
+    (1)::bigint AS revision,
+    (n.starts_at + '00:05:00'::interval) AS ends_at,
+    n.mean,
+    NULL::bigint AS invalid_count,
+    n.unit,
+    s.source_id,
+    s.metric
+   FROM (public.sensor_native_statistics n
+     JOIN public.sensors s ON ((s.id = n.sensor_id)))
+  WHERE (NOT (EXISTS ( SELECT 1
+           FROM public.sensor_reading_windows w
+          WHERE ((w.sensor_id = n.sensor_id) AND (w.starts_at = n.starts_at)))));
+CREATE TABLE public.sensor_mapping_intervals (
+    id bigint NOT NULL,
+    revision_id bigint NOT NULL,
+    chamber_id bigint NOT NULL,
+    starts_at timestamp(6) with time zone,
+    ends_at timestamp(6) with time zone,
+    "position" integer NOT NULL,
+    certainty text NOT NULL,
+    evidence_note text NOT NULL,
+    CONSTRAINT sensor_mapping_intervals_certainty_check CHECK ((certainty = ANY (ARRAY['recorded'::text, 'confirmed'::text, 'uncertain'::text]))),
+    CONSTRAINT sensor_mapping_intervals_check CHECK ((isfinite(ends_at) AND (ends_at > starts_at))),
+    CONSTRAINT sensor_mapping_intervals_evidence_note_check CHECK ((btrim(evidence_note) <> ''::text)),
+    CONSTRAINT sensor_mapping_intervals_position_check CHECK (("position" > 0)),
+    CONSTRAINT sensor_mapping_intervals_starts_at_check CHECK (isfinite(starts_at))
+);
+ALTER TABLE public.sensor_mapping_intervals ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
+    SEQUENCE NAME public.sensor_mapping_intervals_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+CREATE TABLE public.sensor_mapping_revisions (
+    id bigint NOT NULL,
+    sensor_id bigint NOT NULL,
+    revision integer NOT NULL,
+    previous_id bigint,
+    previous_revision integer GENERATED ALWAYS AS ((revision - 1)) STORED,
+    command_id uuid NOT NULL,
+    command_payload jsonb NOT NULL,
+    actor_id bigint NOT NULL,
+    recorded_at timestamp(6) with time zone NOT NULL,
+    reason text NOT NULL,
+    sealed_at timestamp(6) with time zone,
+    CONSTRAINT sensor_mapping_revisions_check CHECK ((((revision = 1) AND (previous_id IS NULL)) OR ((revision > 1) AND (previous_id IS NOT NULL)))),
+    CONSTRAINT sensor_mapping_revisions_command_payload_check CHECK ((jsonb_typeof(command_payload) = 'object'::text)),
+    CONSTRAINT sensor_mapping_revisions_reason_check CHECK ((btrim(reason) <> ''::text)),
+    CONSTRAINT sensor_mapping_revisions_revision_check CHECK ((revision > 0))
+);
+ALTER TABLE public.sensor_mapping_revisions ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
+    SEQUENCE NAME public.sensor_mapping_revisions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
 ALTER TABLE public.sensor_reading_windows ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
     SEQUENCE NAME public.sensor_reading_windows_id_seq
     START WITH 1
@@ -1786,6 +1885,18 @@ ALTER TABLE ONLY public.jobs ALTER COLUMN id SET DEFAULT nextval('public.jobs_id
 ALTER TABLE ONLY public.migrations ALTER COLUMN id SET DEFAULT nextval('public.migrations_id_seq'::regclass);
 ALTER TABLE ONLY public.actors
     ADD CONSTRAINT actors_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.alert_corrections
+    ADD CONSTRAINT alert_corrections_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.alert_rule_versions
+    ADD CONSTRAINT alert_rule_versions_chamber_id_revision_key UNIQUE (chamber_id, revision);
+ALTER TABLE ONLY public.alert_rule_versions
+    ADD CONSTRAINT alert_rule_versions_command_id_key UNIQUE (command_id);
+ALTER TABLE ONLY public.alert_rule_versions
+    ADD CONSTRAINT alert_rule_versions_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_incident_id_key UNIQUE (incident_id);
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.api_tokens
     ADD CONSTRAINT api_tokens_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.api_tokens
@@ -1832,20 +1943,8 @@ ALTER TABLE ONLY public.chambers
     ADD CONSTRAINT chambers_code_key UNIQUE (code);
 ALTER TABLE ONLY public.chambers
     ADD CONSTRAINT chambers_pkey PRIMARY KEY (id);
-ALTER TABLE ONLY public.deviation_generation
-    ADD CONSTRAINT deviation_generation_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.deviation_incident_links
-    ADD CONSTRAINT deviation_incident_links_pkey PRIMARY KEY (run_id, previous_incident_id, next_incident_id);
-ALTER TABLE ONLY public.deviation_results
-    ADD CONSTRAINT deviation_results_pkey PRIMARY KEY (run_id, "position");
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_pkey PRIMARY KEY (run_id, ordinal);
-ALTER TABLE ONLY public.deviation_runs
-    ADD CONSTRAINT deviation_runs_id_chamber_id_key UNIQUE (id, chamber_id);
-ALTER TABLE ONLY public.deviation_runs
-    ADD CONSTRAINT deviation_runs_pkey PRIMARY KEY (id);
-ALTER TABLE ONLY public.deviation_runs
-    ADD CONSTRAINT deviation_runs_previous_id_key UNIQUE (previous_id);
+    ADD CONSTRAINT deviation_incident_links_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.deviation_work
     ADD CONSTRAINT deviation_work_pkey PRIMARY KEY (chamber_id);
 ALTER TABLE ONLY public.failed_jobs
@@ -1866,6 +1965,10 @@ ALTER TABLE ONLY public.incident_categories
     ADD CONSTRAINT incident_categories_code_automatic_key UNIQUE (code, automatic);
 ALTER TABLE ONLY public.incident_categories
     ADD CONSTRAINT incident_categories_pkey PRIMARY KEY (code);
+ALTER TABLE ONLY public.incident_deletions
+    ADD CONSTRAINT incident_deletions_command_id_key UNIQUE (command_id);
+ALTER TABLE ONLY public.incident_deletions
+    ADD CONSTRAINT incident_deletions_pkey PRIMARY KEY (incident_id);
 ALTER TABLE ONLY public.incident_findings
     ADD CONSTRAINT incident_findings_pkey PRIMARY KEY (revision_id, portion_id);
 ALTER TABLE ONLY public.incident_lots
@@ -1978,6 +2081,8 @@ ALTER TABLE ONLY public.plan_edits
     ADD CONSTRAINT plan_edits_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.plan_edits
     ADD CONSTRAINT plan_edits_plan_id_command_id_key UNIQUE (plan_id, command_id);
+ALTER TABLE ONLY public.plan_edits
+    ADD CONSTRAINT plan_edits_plan_id_name_revision_key UNIQUE (plan_id, name_revision);
 ALTER TABLE ONLY public.plan_steps
     ADD CONSTRAINT plan_steps_id_version_id_key UNIQUE (id, version_id);
 ALTER TABLE ONLY public.plan_steps
@@ -2028,6 +2133,8 @@ ALTER TABLE ONLY public.sensor_mapping_revisions
     ADD CONSTRAINT sensor_mapping_revisions_sensor_id_command_id_key UNIQUE (sensor_id, command_id);
 ALTER TABLE ONLY public.sensor_mapping_revisions
     ADD CONSTRAINT sensor_mapping_revisions_sensor_id_revision_key UNIQUE (sensor_id, revision);
+ALTER TABLE ONLY public.sensor_native_statistics
+    ADD CONSTRAINT sensor_native_statistics_pkey PRIMARY KEY (sensor_id, starts_at);
 ALTER TABLE ONLY public.sensor_reading_windows
     ADD CONSTRAINT sensor_reading_windows_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.sensor_reading_windows
@@ -2049,6 +2156,10 @@ ALTER TABLE ONLY public.sources
 ALTER TABLE ONLY public.sources
     ADD CONSTRAINT sources_pkey PRIMARY KEY (id);
 CREATE INDEX actors_source ON public.actors USING btree (source_id) WHERE (source_id IS NOT NULL);
+CREATE INDEX alert_corrections_by_alert ON public.alert_corrections USING btree (alert_id, id);
+CREATE INDEX alerts_chamber ON public.alerts USING btree (chamber_id, ends_at) WHERE (NOT withdrawn);
+CREATE INDEX alerts_lot ON public.alerts USING btree (lot_id, id);
+CREATE INDEX alerts_sensor ON public.alerts USING btree (sensor_id, id) WHERE (sensor_id IS NOT NULL);
 CREATE INDEX api_tokens_actor ON public.api_tokens USING btree (actor_id);
 CREATE INDEX cache_expiration_index ON public.cache USING btree (expiration);
 CREATE INDEX cache_locks_expiration_index ON public.cache_locks USING btree (expiration);
@@ -2057,8 +2168,6 @@ CREATE INDEX capture_events_source ON public.capture_events USING btree (source_
 CREATE INDEX chamber_plan_intervals_version ON public.chamber_plan_intervals USING btree (plan_version_id);
 CREATE INDEX chamber_setpoint_lots_lot ON public.chamber_setpoint_lots USING btree (lot_id, history_id);
 CREATE UNIQUE INDEX chambers_single_terminal ON public.chambers USING btree (kind) WHERE (kind = 'terminal'::text);
-CREATE INDEX deviation_runs_chamber ON public.deviation_runs USING btree (chamber_id, id);
-CREATE UNIQUE INDEX deviation_runs_first ON public.deviation_runs USING btree (chamber_id) WHERE (previous_id IS NULL);
 CREATE INDEX failed_jobs_connection_queue_failed_at_index ON public.failed_jobs USING btree (connection, queue, failed_at);
 CREATE INDEX incident_lots_lot ON public.incident_lots USING btree (lot_id, revision_id);
 CREATE INDEX incidents_chamber ON public.incidents USING btree (chamber_id, id);
@@ -2076,6 +2185,8 @@ CREATE INDEX portion_consumptions_command ON public.portion_consumptions USING b
 CREATE INDEX sensor_mapping_intervals_chamber ON public.sensor_mapping_intervals USING btree (chamber_id, starts_at);
 CREATE TRIGGER actors_immutable BEFORE DELETE OR UPDATE ON public.actors FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER actors_no_truncate BEFORE TRUNCATE ON public.actors FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
+CREATE TRIGGER alert_corrections_immutable BEFORE DELETE OR UPDATE ON public.alert_corrections FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
+CREATE TRIGGER alert_rules_immutable BEFORE DELETE OR UPDATE ON public.alert_rule_versions FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER capture_events_immutable BEFORE DELETE OR UPDATE ON public.capture_events FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER capture_events_no_truncate BEFORE TRUNCATE ON public.capture_events FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER chamber_changes_immutable BEFORE DELETE OR UPDATE ON public.chamber_changes FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
@@ -2092,29 +2203,23 @@ CREATE TRIGGER chambers_no_truncate BEFORE TRUNCATE ON public.chambers FOR EACH 
 CREATE TRIGGER consumptions_guard BEFORE INSERT ON public.portion_consumptions FOR EACH ROW EXECUTE FUNCTION public.guard_production_child();
 CREATE TRIGGER consumptions_immutable BEFORE DELETE OR UPDATE ON public.portion_consumptions FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER consumptions_no_truncate BEFORE TRUNCATE ON public.portion_consumptions FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
-CREATE TRIGGER deviation_links_guard BEFORE INSERT ON public.deviation_incident_links FOR EACH ROW EXECUTE FUNCTION public.guard_deviation_child();
 CREATE TRIGGER deviation_links_immutable BEFORE DELETE OR UPDATE ON public.deviation_incident_links FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER deviation_links_no_truncate BEFORE TRUNCATE ON public.deviation_incident_links FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
-CREATE TRIGGER deviation_references_guard BEFORE INSERT ON public.deviation_run_references FOR EACH ROW EXECUTE FUNCTION public.guard_deviation_child();
-CREATE TRIGGER deviation_references_immutable BEFORE DELETE OR UPDATE ON public.deviation_run_references FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
-CREATE TRIGGER deviation_references_no_truncate BEFORE TRUNCATE ON public.deviation_run_references FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
-CREATE TRIGGER deviation_results_guard BEFORE INSERT ON public.deviation_results FOR EACH ROW EXECUTE FUNCTION public.guard_deviation_child();
-CREATE TRIGGER deviation_results_immutable BEFORE DELETE OR UPDATE ON public.deviation_results FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
-CREATE TRIGGER deviation_results_no_truncate BEFORE TRUNCATE ON public.deviation_results FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
-CREATE CONSTRAINT TRIGGER deviation_run_complete AFTER INSERT ON public.deviation_runs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.require_deviation_sealed();
-CREATE TRIGGER deviation_run_guard BEFORE INSERT OR DELETE OR UPDATE ON public.deviation_runs FOR EACH ROW EXECUTE FUNCTION public.guard_deviation_run();
-CREATE TRIGGER deviation_runs_no_truncate BEFORE TRUNCATE ON public.deviation_runs FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER deviation_work_guard BEFORE DELETE OR UPDATE ON public.deviation_work FOR EACH ROW EXECUTE FUNCTION public.guard_deviation_work();
 CREATE TRIGGER deviation_work_no_truncate BEFORE TRUNCATE ON public.deviation_work FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
-CREATE TRIGGER deviations_consumptions AFTER INSERT ON public.portion_consumptions FOR EACH STATEMENT EXECUTE FUNCTION public.invalidate_deviations();
-CREATE TRIGGER deviations_lots AFTER INSERT ON public.lot_revisions FOR EACH STATEMENT EXECUTE FUNCTION public.invalidate_deviations();
-CREATE TRIGGER deviations_mapping AFTER UPDATE OF sealed_at ON public.sensor_mapping_revisions FOR EACH STATEMENT EXECUTE FUNCTION public.invalidate_deviations();
-CREATE TRIGGER deviations_plans AFTER UPDATE OF sealed_at ON public.chamber_plan_revisions FOR EACH STATEMENT EXECUTE FUNCTION public.invalidate_deviations();
-CREATE TRIGGER deviations_portions AFTER INSERT ON public.lot_portions FOR EACH STATEMENT EXECUTE FUNCTION public.invalidate_deviations();
+CREATE TRIGGER deviations_consumptions AFTER INSERT ON public.portion_consumptions FOR EACH ROW EXECUTE FUNCTION public.request_route_evaluations();
+CREATE TRIGGER deviations_history AFTER INSERT ON public.lot_history_revisions FOR EACH ROW EXECUTE FUNCTION public.request_route_evaluations();
+CREATE TRIGGER deviations_lots AFTER INSERT ON public.lot_revisions FOR EACH ROW EXECUTE FUNCTION public.request_route_evaluations();
+CREATE TRIGGER deviations_mapping AFTER UPDATE OF sealed_at ON public.sensor_mapping_revisions FOR EACH ROW EXECUTE FUNCTION public.request_route_evaluations();
+CREATE TRIGGER deviations_plans AFTER UPDATE OF sealed_at ON public.chamber_plan_revisions FOR EACH ROW EXECUTE FUNCTION public.request_route_evaluations();
+CREATE TRIGGER deviations_portions AFTER INSERT ON public.lot_portions FOR EACH ROW EXECUTE FUNCTION public.request_route_evaluations();
 CREATE TRIGGER incident_actions_guard BEFORE INSERT ON public.incident_action_revisions FOR EACH ROW EXECUTE FUNCTION public.guard_production_child();
 CREATE TRIGGER incident_actions_immutable BEFORE DELETE OR UPDATE ON public.incident_action_revisions FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER incident_actions_no_truncate BEFORE TRUNCATE ON public.incident_action_revisions FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
 CREATE CONSTRAINT TRIGGER incident_complete AFTER INSERT ON public.incidents DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.require_incident_sealed();
+CREATE TRIGGER incident_deletions_guard BEFORE INSERT ON public.incident_deletions FOR EACH ROW EXECUTE FUNCTION public.guard_production_child();
+CREATE TRIGGER incident_deletions_immutable BEFORE DELETE OR UPDATE ON public.incident_deletions FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
+CREATE TRIGGER incident_deletions_no_truncate BEFORE TRUNCATE ON public.incident_deletions FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER incident_findings_guard BEFORE INSERT ON public.incident_findings FOR EACH ROW EXECUTE FUNCTION public.guard_incident_child();
 CREATE TRIGGER incident_findings_immutable BEFORE DELETE OR UPDATE ON public.incident_findings FOR EACH ROW EXECUTE FUNCTION public.reject_evidence_change();
 CREATE TRIGGER incident_findings_no_truncate BEFORE TRUNCATE ON public.incident_findings FOR EACH STATEMENT EXECUTE FUNCTION public.reject_evidence_change();
@@ -2208,6 +2313,20 @@ CREATE TRIGGER source_epochs_no_truncate BEFORE TRUNCATE ON public.source_epochs
 CREATE TRIGGER source_identity BEFORE UPDATE ON public.sources FOR EACH ROW EXECUTE FUNCTION public.protect_source_identity();
 ALTER TABLE ONLY public.actors
     ADD CONSTRAINT actors_source_id_fkey FOREIGN KEY (source_id) REFERENCES public.sources(id) ON DELETE RESTRICT;
+ALTER TABLE ONLY public.alert_corrections
+    ADD CONSTRAINT alert_corrections_alert_id_fkey FOREIGN KEY (alert_id) REFERENCES public.alerts(id);
+ALTER TABLE ONLY public.alert_rule_versions
+    ADD CONSTRAINT alert_rule_versions_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.actors(id);
+ALTER TABLE ONLY public.alert_rule_versions
+    ADD CONSTRAINT alert_rule_versions_chamber_id_fkey FOREIGN KEY (chamber_id) REFERENCES public.chambers(id);
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_chamber_id_fkey FOREIGN KEY (chamber_id) REFERENCES public.chambers(id);
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.incidents(id);
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_lot_id_fkey FOREIGN KEY (lot_id) REFERENCES public.lots(id);
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_sensor_id_fkey FOREIGN KEY (sensor_id) REFERENCES public.sensors(id);
 ALTER TABLE ONLY public.api_tokens
     ADD CONSTRAINT api_tokens_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.actors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.capture_events
@@ -2250,38 +2369,6 @@ ALTER TABLE ONLY public.deviation_incident_links
     ADD CONSTRAINT deviation_incident_links_next_incident_id_fkey FOREIGN KEY (next_incident_id) REFERENCES public.incidents(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.deviation_incident_links
     ADD CONSTRAINT deviation_incident_links_previous_incident_id_fkey FOREIGN KEY (previous_incident_id) REFERENCES public.incidents(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_incident_links
-    ADD CONSTRAINT deviation_incident_links_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.deviation_runs(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_results
-    ADD CONSTRAINT deviation_results_lot_id_fkey FOREIGN KEY (lot_id) REFERENCES public.lots(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_results
-    ADD CONSTRAINT deviation_results_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.deviation_runs(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_lot_revision_id_fkey FOREIGN KEY (lot_revision_id) REFERENCES public.lot_revisions(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_mapping_revision_id_fkey FOREIGN KEY (mapping_revision_id) REFERENCES public.sensor_mapping_revisions(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_movement_revision_id_fkey FOREIGN KEY (movement_revision_id) REFERENCES public.movement_revisions(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_plan_revision_id_fkey FOREIGN KEY (plan_revision_id) REFERENCES public.chamber_plan_revisions(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_portion_id_fkey FOREIGN KEY (portion_id) REFERENCES public.lot_portions(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_production_command_id_fkey FOREIGN KEY (production_command_id) REFERENCES public.production_commands(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_rule_id_fkey FOREIGN KEY (rule_id) REFERENCES public.plan_deviation_rules(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.deviation_runs(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_step_id_fkey FOREIGN KEY (step_id) REFERENCES public.plan_steps(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_run_references
-    ADD CONSTRAINT deviation_run_references_summary_id_fkey FOREIGN KEY (summary_id) REFERENCES public.sensor_reading_windows(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_runs
-    ADD CONSTRAINT deviation_runs_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.actors(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_runs
-    ADD CONSTRAINT deviation_runs_chamber_id_fkey FOREIGN KEY (chamber_id) REFERENCES public.chambers(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.deviation_runs
-    ADD CONSTRAINT deviation_runs_previous_id_chamber_id_fkey FOREIGN KEY (previous_id, chamber_id) REFERENCES public.deviation_runs(id, chamber_id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.deviation_work
     ADD CONSTRAINT deviation_work_chamber_id_fkey FOREIGN KEY (chamber_id) REFERENCES public.chambers(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.incident_action_revisions
@@ -2292,8 +2379,10 @@ ALTER TABLE ONLY public.incident_action_revisions
     ADD CONSTRAINT incident_action_revisions_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.incidents(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.incident_action_revisions
     ADD CONSTRAINT incident_action_revisions_previous_id_incident_id_action_i_fkey FOREIGN KEY (previous_id, incident_id, action_id, previous_revision) REFERENCES public.incident_action_revisions(id, incident_id, action_id, revision) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.incident_revisions
-    ADD CONSTRAINT incident_deviation_result FOREIGN KEY (deviation_run_id, deviation_result_position) REFERENCES public.deviation_results(run_id, "position") ON DELETE RESTRICT;
+ALTER TABLE ONLY public.incident_deletions
+    ADD CONSTRAINT incident_deletions_command_id_fkey FOREIGN KEY (command_id) REFERENCES public.production_commands(id);
+ALTER TABLE ONLY public.incident_deletions
+    ADD CONSTRAINT incident_deletions_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.incidents(id);
 ALTER TABLE ONLY public.incident_findings
     ADD CONSTRAINT incident_findings_portion_id_lot_id_fkey FOREIGN KEY (portion_id, lot_id) REFERENCES public.lot_portions(id, lot_id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.incident_findings
@@ -2314,10 +2403,6 @@ ALTER TABLE ONLY public.incident_revisions
     ADD CONSTRAINT incident_revisions_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.incidents(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.incident_revisions
     ADD CONSTRAINT incident_revisions_previous_id_incident_id_previous_revisi_fkey FOREIGN KEY (previous_id, incident_id, previous_revision) REFERENCES public.incident_revisions(id, incident_id, revision) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.incident_revisions
-    ADD CONSTRAINT incident_revisions_recalculation_run_id_fkey FOREIGN KEY (recalculation_run_id) REFERENCES public.deviation_runs(id) ON DELETE RESTRICT;
-ALTER TABLE ONLY public.incident_revisions
-    ADD CONSTRAINT incident_revisions_responsible_actor_id_fkey FOREIGN KEY (responsible_actor_id) REFERENCES public.actors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.incident_revisions
     ADD CONSTRAINT incident_revisions_setpoint_history_id_fkey FOREIGN KEY (setpoint_history_id) REFERENCES public.chamber_setpoint_history(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.incidents
@@ -2460,6 +2545,10 @@ ALTER TABLE ONLY public.sensor_mapping_revisions
     ADD CONSTRAINT sensor_mapping_revisions_previous_id_sensor_id_previous_re_fkey FOREIGN KEY (previous_id, sensor_id, previous_revision) REFERENCES public.sensor_mapping_revisions(id, sensor_id, revision) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.sensor_mapping_revisions
     ADD CONSTRAINT sensor_mapping_revisions_sensor_id_fkey FOREIGN KEY (sensor_id) REFERENCES public.sensors(id) ON DELETE RESTRICT;
+ALTER TABLE ONLY public.sensor_native_statistics
+    ADD CONSTRAINT sensor_native_statistics_sensor_id_fkey FOREIGN KEY (sensor_id) REFERENCES public.sensors(id);
+ALTER TABLE ONLY public.sensor_native_statistics
+    ADD CONSTRAINT sensor_native_statistics_source_epoch_id_fkey FOREIGN KEY (source_epoch_id) REFERENCES public.source_epochs(id);
 ALTER TABLE ONLY public.sensor_reading_windows
     ADD CONSTRAINT sensor_reading_windows_sensor_id_fkey FOREIGN KEY (sensor_id) REFERENCES public.sensors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.sensors
@@ -2468,17 +2557,17 @@ ALTER TABLE ONLY public.chamber_setpoint_lots
     ADD CONSTRAINT setpoint_lot_revision FOREIGN KEY (lot_revision_id, lot_id) REFERENCES public.lot_revisions(id, lot_id) ON DELETE RESTRICT;
 ALTER TABLE ONLY public.source_epochs
     ADD CONSTRAINT source_epochs_source_id_fkey FOREIGN KEY (source_id) REFERENCES public.sources(id) ON DELETE RESTRICT;
-
 -- Reference data for an empty installation.
 SET LOCAL search_path = public;
 INSERT INTO actors(kind,label) VALUES ('system','Production scheduling'), ('system','Condition evaluation');
-INSERT INTO deviation_generation(id) VALUES (1);
+INSERT INTO actors(id, kind, label) VALUES (-1, 'system', 'Sin atribución');
 INSERT INTO incident_categories VALUES
     ('observation','Observación de producción',false),
     ('manual_setpoint','Consigna manual fuera de plan',true),
     ('setpoint_mismatch','Consigna incompatible con la edad',true),
     ('measured_deviation','Desviación medida',true),
-    ('coverage_gap','Falta de cobertura',true);
+    ('coverage_gap','Falta de cobertura',true),
+    ('sensor_condition','Condición de sensor',true);
 WITH catalog(code, name, archived, kind) AS (VALUES
     ('villarroya-01-01-1', 'ALMACÉN GENERAL', false, 'storage'),
     ('villarroya-01-01-101', '101 Recepcion', false, 'chamber'),
@@ -2523,42 +2612,5 @@ INSERT INTO chambers (code, name, kind, archived_at)
 SELECT code, name, kind, CASE WHEN archived THEN CURRENT_TIMESTAMP ELSE NULL END
 FROM catalog;
 
-COPY public.migrations (id, migration, batch) FROM stdin;
-1	0001_01_01_000000_create_users_table	1
-2	0001_01_01_000001_create_cache_table	1
-3	0001_01_01_000002_create_jobs_table	1
-4	2026_12_08_000611_create_ingestion_catalogues	1
-5	2026_12_08_000613_create_ingestion_receipts	1
-6	2026_12_08_000615_create_history_recovery	1
-7	2026_12_08_125959_create_observation_versions	1
-8	2026_12_08_131415_create_sensor_mapping_revisions	1
-9	2026_12_08_131744_seed_chamber_catalogue	1
-10	2026_12_08_134329_create_api_tokens	1
-11	2026_12_08_135739_create_sensor_changes	1
-12	2026_12_08_142233_create_plan_versions	1
-13	2026_12_08_145701_create_chamber_plan_revisions	1
-14	2026_12_08_151008_create_production_control	1
-15	2026_12_08_153359_extend_production_corrections	1
-16	2026_12_08_170541_create_incidents	1
-17	2026_12_08_175817_create_deviation_evaluations	1
-18	2026_12_08_183349_extend_recovery_publication	1
-19	2026_12_08_193601_extend_movement_replay	1
-20	2026_12_08_200705_create_lot_revisions	1
-21	2026_12_08_210018_extend_observation_corrections	1
-22	2026_12_08_221927_enforce_piece_quantities	1
-23	2026_12_09_010000_add_operator_permissions_to_users	1
-24	2026_12_09_212210_allow_unused_plan_edits	1
-25	2026_12_09_220000_create_chamber_changes	1
-26	2026_12_09_230000_protect_chamber_plan_ownership	1
-27	2026_12_10_000000_create_lot_intakes	1
-28	2026_12_10_000001_extend_intake_corrections	1
-29	2026_12_10_000002_create_historical_registrations	1
-30	2026_12_10_000003_create_sensor_reading_windows	1
-31	2026_12_11_000847_index_deviation_evidence_references	1
-32	2026_12_12_000001_complete_compacted_ingestion_work	1
-33	2026_12_12_000002_resolve_fixed_sensors	1
-34	2026_12_12_000003_compact_legacy_deliveries	1
-35	2026_12_12_000004_keep_only_measurement_windows	1
-\.
-SELECT pg_catalog.setval('public.migrations_id_seq', 35, true);
+INSERT INTO migrations(migration,batch) VALUES ('2026_12_19_000000_production_schema',1);
 COMMIT;

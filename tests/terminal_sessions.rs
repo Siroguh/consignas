@@ -1,3 +1,5 @@
+#[path = "support/rules.rs"]
+mod rules;
 #[path = "support/stock.rs"]
 mod stock;
 use app::actions::{api_tokens, production_commands};
@@ -136,7 +138,7 @@ async fn terminal_login_has_full_access_without_a_local_account_and_expires_with
         .json(json!({
             "command_id": laravel::str::uuid(), "title": "Curing", "reason": "Initial plan",
             "steps": [{"name": "Final", "duration_days": null, "temperature_min": "8", "temperature_max": "12",
-                "humidity_min": "60", "humidity_max": "75"}]
+                "humidity_min": "60", "humidity_max": "75","rules":rules::continuous("8")}]
         }))
         .await
         .assert_ok();
