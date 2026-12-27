@@ -1,3 +1,5 @@
+#[path = "../database/migrations/2026_12_27_100000_setpoint_effective_time.rs"]
+mod effective_time;
 #[path = "support/schedule.rs"]
 mod schedule;
 #[path = "support/stock.rs"]
@@ -131,6 +133,490 @@ async fn apply(app: &Application, s: &Setup) -> Value {
 fn movement(destination: i64, quantity: &str) -> Value {
     json!({"command_id":str::uuid(), "destination_id":destination, "quantity":quantity,
         "occurred_on":"2026-12-08", "reason":"Move portion"})
+}
+
+#[laravel::test]
+async fn late_manual_has_the_same_calendar_limits_and_incident_as_an_on_time_manual(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    stock::place(
+        s.actor,
+        s.other,
+        "SECOND",
+        "10",
+        "2026-12-01".parse()?,
+        "2026-12-08".parse()?,
+    )
+    .await?;
+    app.travel_to("2026-12-08T23:00:00Z".parse::<Timestamp>()?);
+    apply(&app, &s).await;
+    app.travel(2.days().hours(5));
+    current(&app, &s, s.chamber).await;
+    app.travel(5.days());
+    let before = current(&app, &s, s.other).await;
+    let mut body = manual(before["revision"].as_i64().unwrap(), "17");
+    body["starts_on"] = json!("2026-12-09");
+    let path = format!("/api/chambers/{}/manual-setpoints", s.other);
+    let saved = app.post(&path).token(&s.token).json(body.clone()).await;
+    saved.assert_ok().assert_json_path("state", before["state"].clone());
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(saved.json());
+    body["starts_on"] = json!("2026-12-10");
+    app.post(&path).token(&s.token).json(body).await.assert_status(409);
+    let mut summaries = vec![];
+    for chamber in [s.chamber, s.other] {
+        let summary=db::query!("SELECT jsonb_build_object('start',m.starts_at,'end',e.effective_at,'cause',e.cause,'step',m.step_id,
+            'nominal',m.nominal,'applied',m.limits,'status',r.fact_status,'management',r.status,'occurred',r.occurred_on,
+            'ended',r.ended_on,'expected',f.expected_limits,'actual',f.applied_limits,'quantity',l.quantity,
+            'restored',(SELECT effective_at FROM effective_setpoint_history WHERE id=r.setpoint_history_id))
+            FROM manual_setpoints m JOIN effective_manual_endings e ON e.manual_id=m.id JOIN incidents i ON i.manual_id=m.id
+            JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id=i.id ORDER BY revision DESC LIMIT 1) r ON true
+            JOIN incident_findings f ON f.revision_id=r.id JOIN chamber_setpoint_lots l ON l.history_id=f.setpoint_history_id AND l.lot_id=f.lot_id
+            WHERE m.chamber_id={chamber}").scalar::<Value>().await?.unwrap();
+        assert_eq!(summary["occurred"], "2026-12-09");
+        assert_eq!(summary["ended"], "2026-12-11");
+        assert_eq!(summary["status"], "ended");
+        assert_eq!(summary["cause"], "stage_changed");
+        assert_eq!(summary["restored"], summary["end"]);
+        summaries.push(summary);
+    }
+    assert_eq!(summaries[0], summaries[1]);
+    let late = app.get(&path).token(&s.token).await.json();
+    assert!(
+        late["data"][0]["recorded_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-12-16")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn late_manual_follows_split_portions_and_ends_when_the_chamber_empties(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let mut portion = lot["portion_id"].clone();
+    for (date, quantity) in [("2026-12-10", "4"), ("2026-12-12", "6")] {
+        app.travel(2.days());
+        let mut body = movement(s.terminal, quantity);
+        body["occurred_on"] = json!(date);
+        let moved = app
+            .post(format!("/api/lot-portions/{portion}/movements"))
+            .token(&s.token)
+            .json(body)
+            .await;
+        moved.assert_ok();
+        portion = moved.json()["remainder_portion_id"].clone();
+    }
+    app.travel(3.days());
+    let empty = current(&app, &s, s.chamber).await;
+    let path = format!("/api/chambers/{}/manual-setpoints", s.chamber);
+    let mut body = manual(empty["revision"].as_i64().unwrap(), "17");
+    body["starts_on"] = json!("2026-12-09");
+    app.post(&path)
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("state.mode", "empty");
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.ending.cause", "empty")
+        .assert_json_path("data.0.ending.effective_on", "2026-12-12");
+    let quantities = db::query!(
+        "SELECT l.quantity::text FROM effective_setpoint_history h JOIN chamber_setpoint_lots l ON l.history_id=h.id
+        WHERE h.chamber_id={s.chamber} AND h.snapshot->>'mode'='manual' ORDER BY h.effective_at"
+    )
+    .select_as::<String>()
+    .await?;
+    assert_eq!(quantities, ["10", "6"]);
+    let findings = db::query!(
+        "SELECT p.quantity::text FROM incident_findings f JOIN incident_revisions r ON r.id=f.revision_id
+        JOIN lot_portions p ON p.id=f.portion_id WHERE r.fact_status='active' ORDER BY r.revision"
+    )
+    .select_as::<String>()
+    .await?;
+    assert_eq!(findings, quantities);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_late_withdrawal_shortens_an_ended_manual_without_moving_the_later_one_or_its_case(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let first = apply(&app, &s).await;
+    let id = app.get("/api/incidents").token(&s.token).await.json()["data"][0]["id"]
+        .as_i64()
+        .unwrap();
+    app.patch(format!("/api/incidents/{id}/management"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"status":"closed"}))
+        .await
+        .assert_ok();
+    app.travel(4.days());
+    let second = apply(&app, &s).await;
+    app.travel(2.days());
+    let body = json!({"command_id":str::uuid(),"expected_revision":second["revision"],"manual_id":first["state"]["active_manual_id"],"ends_on":"2026-12-10","reason":"Return to plan"});
+    let path = format!("/api/chambers/{}/manual-setpoint-withdrawals", s.chamber);
+    let saved = app.post(&path).token(&s.token).json(body.clone()).await;
+    saved.assert_ok().assert_json_path("state", second["state"].clone());
+    app.post(&path)
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_exact_json(saved.json());
+    app.get(format!("/api/incidents/{id}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.status", "closed")
+        .assert_json_path("data.new_evidence_since_closure", true)
+        .assert_json_path("data.ended_on", "2026-12-10");
+    app.assert_database_count("incidents", 2).await;
+    app.assert_database_count("manual_setpoint_endings", 2).await;
+    let list = format!("/api/chambers/{}/manual-setpoints", s.chamber);
+    app.get(&list)
+        .token(&s.token)
+        .await
+        .assert_json_path("data.1.ending.cause", "withdrawn")
+        .assert_json_path("data.1.ending.effective_on", "2026-12-10");
+    let mut backfill = manual(saved.json()["revision"].as_i64().unwrap(), "18");
+    backfill["starts_on"] = json!("2026-12-11");
+    app.post(&list)
+        .token(&s.token)
+        .json(backfill)
+        .await
+        .assert_ok()
+        .assert_json_path("state", second["state"].clone());
+    let active = second["state"]["active_manual_id"].as_i64().unwrap();
+    app.get(format!("{list}?limit=1"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.id", active)
+        .assert_json_path("next_before", active);
+    app.get(format!("{list}?limit=1&before={active}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.starts_on", "2026-12-11")
+        .assert_json_path("data.0.ending.cause", "replaced")
+        .assert_json_path("data.0.ending.effective_on", "2026-12-12");
+    assert_eq!(current(&app, &s, s.chamber).await["state"], second["state"]);
+    app.get(format!("{list}?manual_id={active}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.id", active);
+    let history = format!("/api/chambers/{}/setpoint-history?limit=1", s.chamber);
+    let first_page = app.get(&history).token(&s.token).await.assert_ok().json();
+    assert_eq!(first_page["data"][0]["snapshot"], second["state"]);
+    app.get(format!("{history}&before={}", first_page["next_before"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.effective_on", "2026-12-11");
+    let trace = format!("/api/lots/{}/trace?limit=1&before_command=0", lot["lot_id"]);
+    let page = app
+        .get(&trace)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("operations", 0)
+        .assert_json_path("setpoints.0.effective_on", "2026-12-12")
+        .json();
+    app.get(format!("{trace}&before_setpoint={}", page["next_before_setpoint"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("setpoints.0.effective_on", "2026-12-11");
+    Ok(())
+}
+
+#[laravel::test]
+async fn backdated_replacement_and_withdrawal_update_live_control_without_reviving_the_first_manual(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let first = apply(&app, &s).await;
+    app.travel(7.days());
+    let path = format!("/api/chambers/{}", s.chamber);
+    let mut body = manual(first["revision"].as_i64().unwrap(), "19");
+    body["starts_on"] = json!("2026-12-10");
+    let saved = app
+        .post(format!("{path}/manual-setpoints"))
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("state.applied.temperature_min", "19")
+        .assert_json_path("ended_at", Value::Null)
+        .json();
+    assert_eq!(
+        current(&app, &s, s.chamber).await["state"]["active_manual_id"],
+        saved["manual_id"]
+    );
+    let withdraw = format!("{path}/manual-setpoint-withdrawals");
+    let mut removal = json!({"manual_id":saved["manual_id"],"ends_on":"2026-12-13","expected_revision":first["revision"],"command_id":str::uuid(),"reason":"Fin de ajuste"});
+    app.post(&withdraw)
+        .token(&s.token)
+        .json(removal.clone())
+        .await
+        .assert_status(409);
+    removal["expected_revision"] = saved["revision"].clone();
+    let receipt = app
+        .post(&withdraw)
+        .token(&s.token)
+        .json(removal)
+        .await
+        .assert_ok()
+        .assert_json_path("state.mode", "automatic")
+        .assert_json_path("state.applied.temperature_min", "12")
+        .json();
+    let live = current(&app, &s, s.chamber).await;
+    assert_eq!(live["revision"], receipt["revision"]);
+    app.get(format!("{path}/setpoint-history"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.effective_on", "2026-12-13")
+        .assert_json_path("data.0.snapshot", live["state"].clone())
+        .assert_json_path("data.1.effective_on", "2026-12-10")
+        .assert_json_path("data.1.snapshot", saved["state"].clone());
+    app.get(format!("{path}/manual-setpoints"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.ending.cause", "withdrawn")
+        .assert_json_path("data.1.ending.cause", "replaced")
+        .assert_json_path("data.1.ending.effective_on", "2026-12-10");
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn delayed_expiry_restores_the_stage_before_a_later_plan_publication(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    let original = apply(&app, &s).await;
+    app.travel(5.days());
+    let plan = plans::register(
+        s.actor,
+        &plans::Registration {
+            command_id: str::uuid(),
+            code: "replacement".into(),
+            name: "Replacement".into(),
+            reason: "New stages".into(),
+        },
+    )
+    .await?;
+    let version = plans::publish(
+        plan.id,
+        s.actor,
+        &plans::Publication {
+            command_id: str::uuid(),
+            expected_revision: 0,
+            title: "New".into(),
+            reason: "New stages".into(),
+            steps: stages("15"),
+        },
+    )
+    .await?;
+    app::actions::chamber_plans::activate(
+        s.chamber,
+        version,
+        s.actor,
+        str::uuid(),
+        "New plan",
+        laravel::now().timestamp(),
+    )
+    .await?;
+    app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.effective_on", "2026-12-13")
+        .assert_json_path("data.0.snapshot.applied.temperature_min", "15")
+        .assert_json_path("data.1.effective_on", "2026-12-11")
+        .assert_json_path("data.1.snapshot.applied.temperature_min", "12")
+        .assert_json_path(
+            "data.1.snapshot.plan_revision_id",
+            original["state"]["plan_revision_id"].clone(),
+        );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_initial_stay_without_live_history_can_be_corrected_but_gaps_cannot_be_filled_by_a_manual(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let document = json!({"code":"GAPS","received_on":"2026-11-01","quantity":"12","destination_id":s.other,"current_confirmed":true,
+        "gaps":[{"from":"2026-11-20","to":"2026-12-01"}]});
+    let draft = app
+        .post("/api/lot-registrations")
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Registro tardío","document":document}))
+        .await
+        .assert_ok()
+        .json();
+    app.post(format!(
+        "/api/lot-registrations/{}/publication",
+        draft["registration_id"]
+    ))
+    .token(&s.token)
+    .json(json!({"command_id":str::uuid(),"expected_revision":1,"reason":"Publicar"}))
+    .await
+    .assert_ok();
+    let initial = current(&app, &s, s.chamber).await;
+    assert_eq!(initial["revision"], 0);
+    let mut body = manual(0, "17");
+    body["starts_on"] = json!("2026-11-04");
+    body["ends_on"] = json!("2026-11-06");
+    app.post(format!("/api/chambers/{}/manual-setpoints", s.chamber))
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("state", initial["state"].clone());
+    app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.effective_on", "2026-11-16")
+        .assert_json_path("data.0.snapshot.mode", "empty")
+        .assert_json_path("data.1.effective_on", "2026-11-11");
+    let before = current(&app, &s, s.other).await;
+    let path = format!("/api/chambers/{}/manual-setpoints", s.other);
+    let mut body = manual(before["revision"].as_i64().unwrap(), "17");
+    body["starts_on"] = json!("2026-11-23");
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(409);
+    body["starts_on"] = json!("2026-11-17");
+    app.post(&path)
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("state", before["state"].clone());
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.ending.effective_on", "2026-11-20");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_historical_adjustment_respects_an_operators_tied_reference_and_a_later_withdrawal(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let old = receive(&app, &s, s.chamber, "2026-11-01", "10").await;
+    receive(&app, &s, s.chamber, "2026-11-10", "10").await;
+    let chosen = stock::place(
+        s.actor,
+        s.chamber,
+        "TIED",
+        "11",
+        "2026-11-10".parse()?,
+        "2026-12-08".parse()?,
+    )
+    .await?;
+    let mut move_body = movement(s.terminal, "10");
+    move_body["next_reference_lot_id"] = chosen["lot_id"].clone();
+    app.post(format!("/api/lot-portions/{}/movements", old["portion_id"]))
+        .token(&s.token)
+        .json(move_body)
+        .await
+        .assert_ok();
+    let first = apply(&app, &s).await;
+    app.travel(4.days());
+    let saved=app.post(format!("/api/chambers/{}/manual-setpoint-withdrawals",s.chamber)).token(&s.token).json(json!({"manual_id":first["state"]["active_manual_id"],"expected_revision":first["revision"],"command_id":str::uuid(),"reason":"Fin"})).await.assert_ok().json();
+    app.travel(2.days());
+    let mut body = manual(saved["revision"].as_i64().unwrap(), "19");
+    body["starts_on"] = json!("2026-12-09");
+    let path = format!("/api/chambers/{}/manual-setpoints", s.chamber);
+    app.post(&path)
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("state", saved["state"].clone());
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.reference_lot_id", chosen["lot_id"].clone())
+        .assert_json_path("data.0.ending.cause", "withdrawn")
+        .assert_json_path("data.0.ending.effective_on", "2026-12-12")
+        .assert_json_path("data.1.ending.effective_on", "2026-12-09");
+    Ok(())
+}
+
+#[laravel::test]
+async fn backdated_manual_days_follow_madrid_time_across_both_clock_changes(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-01", "10").await;
+    app.travel_to("2027-11-02T10:00:00Z".parse::<Timestamp>()?);
+    let path = format!("/api/chambers/{}/manual-setpoints", s.chamber);
+    for (start, end, hours) in [("2027-03-28", "2027-03-29", 23), ("2027-10-31", "2027-11-01", 25)] {
+        let current = current(&app, &s, s.chamber).await;
+        let mut body = manual(current["revision"].as_i64().unwrap(), "17");
+        body["starts_on"] = json!(start);
+        body["ends_on"] = json!(end);
+        let receipt = app.post(&path).token(&s.token).json(body).await.assert_ok().json();
+        let from = receipt["effective_at"].as_str().unwrap().parse::<Timestamp>()?;
+        let to = receipt["ended_at"].as_str().unwrap().parse::<Timestamp>()?;
+        assert_eq!(to, from.checked_add(hours.hours())?);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn impossible_manual_periods_roll_back_and_a_completed_period_never_becomes_live(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    app.travel(6.days());
+    let before = current(&app, &s, s.chamber).await;
+    let path = format!("/api/chambers/{}/manual-setpoints", s.chamber);
+    for (start, end, status) in [
+        ("2026-12-15", None, 422),
+        ("2026-12-07", None, 409),
+        ("2026-12-09", Some("2026-12-08"), 422),
+        ("2026-12-09", Some("2026-12-12"), 422),
+        ("2026-12-09", Some("2026-12-10"), 200),
+    ] {
+        let mut body = manual(before["revision"].as_i64().unwrap(), "17");
+        body["starts_on"] = json!(start);
+        body["ends_on"] = json!(end);
+        app.post(&path).token(&s.token).json(body).await.assert_status(status);
+    }
+    app.assert_database_count("manual_setpoints", 1).await;
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_json_path("data.0.ending.cause", "withdrawn")
+        .assert_json_path("data.0.ending.effective_on", "2026-12-10");
+    assert_eq!(current(&app, &s, s.chamber).await["state"], before["state"]);
+    Ok(())
 }
 
 async fn move_to(app: &Application, s: &Setup, portion: &Value, destination: i64, quantity: &str) -> Value {
@@ -696,6 +1182,41 @@ async fn expired_overrides_are_not_revived_by_old_retries_or_repeated_refreshes(
 }
 
 #[laravel::test]
+async fn migrating_existing_manual_records_keeps_their_history_and_evidence_guards(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    apply(&app, &s).await;
+    app.travel(1.day());
+    let active = apply(&app, &s).await;
+    let path = format!("/api/chambers/{}/manual-setpoints", s.chamber);
+    let before = app.get(&path).token(&s.token).await.assert_ok().json();
+    // Restore the pre-migration columns on this test's isolated database copy.
+    db::query!(
+        "SET CONSTRAINTS ALL IMMEDIATE;
+        DROP VIEW effective_setpoint_history, effective_manual_endings;
+        DROP TABLE setpoint_supersessions;
+        ALTER TABLE chamber_setpoint_history DROP COLUMN effective_at;
+        ALTER TABLE manual_setpoints DROP COLUMN starts_at;
+        ALTER TABLE manual_setpoint_endings DROP COLUMN effective_at, ADD PRIMARY KEY(manual_id);
+        SET CONSTRAINTS ALL DEFERRED"
+    )
+    .unprepared()
+    .await?;
+    db::transaction(async |tx| effective_time::migrate(tx).await).await?;
+    app.get(&path)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_exact_json(before);
+    assert_eq!(current(&app, &s, s.chamber).await["state"], active["state"]);
+    let protected=db::query!("SELECT count(*) FROM pg_trigger WHERE tgname IN ('setpoint_history_immutable','manual_setpoints_immutable','manual_endings_immutable') AND tgenabled='O'").scalar::<i64>().await?;
+    assert_eq!(protected, Some(3));
+    Ok(())
+}
+
+#[laravel::test]
 async fn production_and_manual_audit_evidence_cannot_be_rewritten(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     let lot = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
@@ -1143,6 +1664,111 @@ async fn ending_a_manual_incident_preserves_its_management_status_and_actions(ap
         .assert_ok()
         .assert_json_path("data.0.description", "Anotado por el operador.");
     app.assert_database_count("incidents", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn repeated_replay_does_not_restore_a_deleted_mismatch_after_a_split(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    receive(&app, &s, s.chamber, "2026-12-07", "5").await;
+    let row = app.get("/api/incidents").token(&s.token).await.assert_ok().json()["data"][0].clone();
+    app.delete(format!("/api/incidents/{}", row["id"]))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":row["revision"],"reason":"Duplicada"}))
+        .await
+        .assert_ok();
+    app.travel(7.days());
+    let path = format!("/api/chambers/{}/manual-setpoints", s.chamber);
+    for (from, to) in [("2026-12-09", "2026-12-10"), ("2026-12-12", "2026-12-13")] {
+        let state = current(&app, &s, s.chamber).await;
+        let mut body = manual(state["revision"].as_i64().unwrap(), "17");
+        body["starts_on"] = json!(from);
+        body["ends_on"] = json!(to);
+        app.post(&path).token(&s.token).json(body).await.assert_ok();
+        app.get("/api/incidents?fact_status=active")
+            .token(&s.token)
+            .await
+            .assert_ok()
+            .assert_json_count_at("data", 0);
+    }
+    app.get("/api/incidents")
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2)
+        .assert_json_path("data.0.category", "manual_setpoint")
+        .assert_json_path("data.1.category", "manual_setpoint");
+    Ok(())
+}
+
+#[laravel::test]
+async fn retroactive_limits_split_and_merge_mismatches_without_moving_an_operators_actions(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    receive(&app, &s, s.chamber, "2026-12-07", "5").await;
+    let id = app.get("/api/incidents").token(&s.token).await.assert_ok().json()["data"][0]["id"]
+        .as_i64()
+        .unwrap();
+    let original = format!("/api/incidents/{id}");
+    app.patch(format!("{original}/management"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"status":"closed"}))
+        .await
+        .assert_ok();
+    app.post(format!("{original}/actions"))
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"description":"Comprobado"}))
+        .await
+        .assert_ok();
+    app.travel(5.days());
+    let current = current(&app, &s, s.chamber).await;
+    let path = format!("/api/chambers/{}/manual-setpoints", s.chamber);
+    let mut body = manual(current["revision"].as_i64().unwrap(), "17");
+    body["starts_on"] = json!("2026-12-09");
+    body["ends_on"] = json!("2026-12-11");
+    let saved = app
+        .post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .json();
+    app.get(&original)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.status", "closed")
+        .assert_json_path("data.fact_status", "superseded")
+        .assert_json_count_at("data.recalculation_links", 2)
+        .assert_json_path("data.recalculation_links.0.relation", "split");
+    body["command_id"] = json!(str::uuid());
+    body["expected_revision"] = saved["revision"].clone();
+    body["limits"] = current["state"]["nominal"].clone();
+    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    let active = app
+        .get("/api/incidents?fact_status=active")
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.status", "open")
+        .assert_json_path("data.0.occurred_on", "2026-12-08")
+        .json();
+    app.get(format!("/api/incidents/{}", active["data"][0]["id"]))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data.recalculation_links", 2)
+        .assert_json_path("data.recalculation_links.0.relation", "merged");
+    app.get(format!("{original}/actions"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.description", "Comprobado");
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
     Ok(())
 }
 

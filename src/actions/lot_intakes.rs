@@ -17,7 +17,7 @@ pub struct Reception {
     pub code: String,
     pub quantity: String,
     pub occurred_on: Date,
-    pub destination_id: i64,
+    pub destination_id: Option<i64>,
     pub reason: String,
 }
 
@@ -62,12 +62,13 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
             return Ok(receipt);
         }
         let chamber = initial_chamber().await?;
-        if input.destination_id == chamber {
+        if input.destination_id == Some(chamber) {
             invalid!(destination_id => "Receive in chamber 102 and choose a different next chamber.");
         }
-        let mut chambers = [chamber, input.destination_id];
+        let mut chambers = vec![chamber];
+        chambers.extend(input.destination_id);
         chambers.sort();
-        for id in chambers {
+        for &id in &chambers {
             control::lock(id).await?;
             validate_destination(id, false).await?;
         }
@@ -98,7 +99,9 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
         )
         .insert()
         .await?;
-        let (current_chamber, current_portion) = if due_on(input.occurred_on)? <= today {
+        let (current_chamber, current_portion) = if let Some(destination) = input.destination_id
+            && due_on(input.occurred_on)? <= today
+        {
             transfer_due_without_initial_sync(lot).await?;
             let current = db::query!(
                 "SELECT p.id FROM lot_portions p WHERE p.lot_id={lot}
@@ -107,7 +110,7 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
             .scalar::<i64>()
             .await?
             .or_abort(500)?;
-            (input.destination_id, current)
+            (destination, current)
         } else {
             production::reselect_automatic(chamber, today, actor, command, "reference_replaced").await?;
             production::touch(chamber, input.occurred_on).await?;
@@ -127,12 +130,20 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
 pub async fn snapshot(lot: i64) -> laravel::Result<Option<Value>> {
     db::query!(
         "SELECT to_jsonb(i) || jsonb_build_object(
-        'timezone','Europe/Madrid','duration_days',15,'exit_on',i.due_on,'destination_entered_on',i.due_on,
-        'status',CASE WHEN t.lot_id IS NULL OR m.status='cancelled' THEN 'pending' ELSE 'transferred' END,
+        'timezone','Europe/Madrid','duration_days',15,
+        'exit_on',CASE WHEN i.destination_id IS NOT NULL THEN i.due_on WHEN s.remaining IS NULL THEN s.last_exit END,
+        'destination_entered_on',CASE WHEN i.destination_id IS NOT NULL THEN i.due_on END,
+        'pending_portion_id',s.remaining,
+        'status',CASE WHEN i.destination_id IS NULL THEN CASE WHEN s.remaining IS NULL THEN 'transferred'
+            WHEN s.last_exit IS NULL THEN 'pending' ELSE 'partial' END
+            WHEN t.lot_id IS NULL OR m.status='cancelled' THEN 'pending' ELSE 'transferred' END,
         'movement_id',t.command_id,'recorded_at',c.recorded_at,'reason',c.reason)
         FROM effective_lot_intakes i JOIN production_commands c ON c.id=i.latest_command_id
         LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
-        LEFT JOIN effective_movements m ON m.movement_id=t.command_id WHERE i.lot_id={lot}"
+        LEFT JOIN effective_movements m ON m.movement_id=t.command_id
+        LEFT JOIN LATERAL (SELECT max(portion_id) FILTER (WHERE movement_id IS NULL) AS remaining,
+            max(occurred_on) FILTER (WHERE destination_id IS NOT NULL) AS last_exit FROM initial_stay(i.lot_id)
+            WHERE i.destination_id IS NULL) s ON true WHERE i.lot_id={lot}"
     )
     .scalar::<Value>()
     .await
@@ -156,7 +167,7 @@ pub async fn sync_due() -> laravel::Result<usize> {
         "SELECT i.lot_id FROM effective_lot_intakes i
         LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
         LEFT JOIN effective_movements m ON m.movement_id=t.command_id
-        WHERE i.due_on <= {today} AND (t.lot_id IS NULL OR m.status='cancelled')
+        WHERE i.destination_id IS NOT NULL AND i.due_on <= {today} AND (t.lot_id IS NULL OR m.status='cancelled')
         ORDER BY i.due_on,i.lot_id"
     )
     .select_as::<i64>()
@@ -185,7 +196,7 @@ async fn transfer(lot: i64, sync_before: bool) -> laravel::Result<bool> {
             m.revision AS movement_revision FROM effective_lot_intakes i
             LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
             LEFT JOIN effective_movements m ON m.movement_id=t.command_id
-            WHERE i.lot_id={lot} AND i.due_on <= {today} AND (t.lot_id IS NULL OR m.status='cancelled')")
+            WHERE i.lot_id={lot} AND i.destination_id IS NOT NULL AND i.due_on <= {today} AND (t.lot_id IS NULL OR m.status='cancelled')")
             .select_one_as::<DueIntake>().await? else { return Ok(false); };
         let actor = control::system_actor().await?;
         if let Some(movement) = intake.movement_id {

@@ -31,10 +31,11 @@
 
 ## Piezas, división y movimientos
 
-- Toda nueva recepción entra obligatoriamente en la cámara 102. La fecha inicial determina su antigüedad y una estancia fija de 15 días naturales de Europe/Madrid, independiente de las duraciones editables de los planes de condiciones.
-- Al registrar la recepción se indica la cámara siguiente, activa y distinta de 102. La salida de 102 y la entrada en destino son la misma fecha calculada: entrada inicial más 15 días. No se introducen ni corrigen de forma independiente.
-- La transición inicial mueve la totalidad de las piezas y se registra automáticamente al vencer el plazo. Mientras la fecha sea futura se conserva como programación, sin adelantar la estancia en destino. Los reintentos y la recuperación tras una parada no duplican el traslado.
-- La corrección de la admisión conserva sus revisiones y recalcula conjuntamente la entrada inicial, la salida de 102 y la entrada en destino; los movimientos posteriores deben seguir siendo coherentes. Los datos históricos conservan su fecha efectiva y su fecha real de registro.
+- Toda recepción entra en la cámara 102. La fecha inicial determina su antigüedad y una estancia mínima de 15 días naturales de `Europe/Madrid`, independiente de las duraciones editables de los planes de condiciones.
+- La recepción se confirma sin elegir destino. Al cumplir el plazo, las piezas permanecen en la 102 hasta registrar la salida con su fecha real. El reparto puede ser total o parcial. Solo el remanente de la estancia inicial queda pendiente; un regreso posterior a la 102 se trata como otra estancia.
+- Cada reparto especifica una cantidad entera positiva por cámara activa, distinta del origen y de los demás destinos. Se registra un movimiento por destino con la misma fecha y un comprobante común. Las piezas sobrantes permanecen en origen. El reparto se confirma completo o se descarta entero; repetir el mismo comando recupera el comprobante.
+- Las recepciones con destino programado mantienen el traslado automático íntegro a los 15 días, también tras una parada. La publicación histórica conserva el primer destino declarado y las ubicaciones confirmadas.
+- Corregir la entrada recalcula la fecha mínima y, si existía una programación, la fecha del traslado automático. Un reparto manual conserva su fecha y se rechazan correcciones incompatibles con la estancia mínima. Se conservan las revisiones, la fecha efectiva y la fecha real de registro.
 - Las cantidades se cuentan en piezas enteras, positivas para cada entrada o traslado. No se incluyen kilos, pérdida de peso ni un módulo de mermas.
 - Los lotes distintos nunca se unen ni pierden su identidad, aunque compartan cámara.
 - Un lote puede dividirse entre varias cámaras y volver a reunirse en una, conservando el total de piezas y el recorrido de cada porción.
@@ -61,10 +62,13 @@
 ## Consignas manuales
 
 - Consigna aplicada y lectura medida son evidencias diferentes. Una consigna que se aparta de la natural del lote genera su propia incidencia, sin esperar una lectura fuera de rango.
-- Una excepción manual conserva condiciones previstas y aplicadas, motivo e inicio.
+- Una excepción manual conserva condiciones previstas y aplicadas, motivo, vigencia efectiva y momento real de registro. El alta permite indicar el inicio (`starts_on`) y una retirada opcional (`ends_on`). Se puede adelantar la retirada de una excepción ya terminada identificándola por `manual_id`.
+- Hoy se aplica el cambio al registrarlo; una fecha pasada empieza a las 00:00 de Europe/Madrid. La retirada es el primer instante sin el ajuste. Se rechazan fechas futuras, periodos vacíos y retiradas posteriores al vencimiento.
+- Para un inicio pasado se usan las estancias conocidas, la referencia y la versión del plan vigentes entonces, aunque hoy la cámara esté vacía. Se respetan las elecciones entre lotes empatados, las divisiones, las lagunas de recorrido y los cambios de versión dentro del día.
 - Termina en el siguiente cambio de etapa, al entrar en vigor otro plan, al cambiar la referencia, al vaciarse la cámara o al retirarla/sustituirla expresamente.
 - En la etapa final no hay un vencimiento de etapa ficticio; siguen aplicándose las otras causas de terminación.
 - Una corrección de origen actualiza el control al registrarse. Si cambia la referencia o su etapa, termina la excepción activa. Si conserva ambas, mantiene sus límites hasta la nueva frontera de calendario.
+- Registrar un ajuste tardío conserva las intervenciones posteriores y no reactiva el ajuste sustituido. El historial efectivo y las incidencias de consigna se reconstruyen conservando las revisiones originales, las actuaciones y la gestión humana. El resumen de cámara compara las mediciones con los límites efectivos de cada intervalo de cinco minutos. Si los límites cambian dentro del intervalo, su resultado es desconocido.
 - El vencimiento revisado conserva su atribución y el plazo original. Una excepción ya terminada no se reactiva al corregir la edad.
 
 ## Desviaciones e incidencias

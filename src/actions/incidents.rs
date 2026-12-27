@@ -267,8 +267,10 @@ pub async fn show(id: i64) -> laravel::Result<Value> {
     let data = db::query!("SELECT (to_jsonb(i)-'actor_id') || (to_jsonb(r)-'id'-'actor_id'-'recorded_at') || jsonb_build_object(
         'revision_id',r.id,'category_name',c.name,'updated_at',r.recorded_at,
         'new_evidence_since_closure',r.status='closed' AND EXISTS(SELECT 1 FROM incident_revisions managed
-            WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
-            AND (managed.deviation_evidence IS DISTINCT FROM r.deviation_evidence OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)),
+            WHERE managed.id=(SELECT h.id FROM incident_revisions h JOIN production_commands c ON c.id=h.command_id
+                WHERE h.incident_id=i.id AND c.payload->>'operation'='incident_status' AND h.sealed_at IS NOT NULL ORDER BY h.revision DESC LIMIT 1)
+            AND (managed.deviation_evidence IS DISTINCT FROM r.deviation_evidence OR managed.fact_status IS DISTINCT FROM r.fact_status
+                 OR (r.setpoint_history_id IS NOT NULL AND managed.revision < r.revision))),
         'deviation',(SELECT to_jsonb(d) FROM alerts d WHERE d.incident_id=i.id),
         'recalculation_links',COALESCE((SELECT jsonb_agg(to_jsonb(link) ORDER BY link.id,link.previous_incident_id,link.next_incident_id)
             FROM deviation_incident_links link WHERE link.previous_incident_id = i.id OR link.next_incident_id = i.id),'[]'::jsonb),
@@ -313,8 +315,10 @@ pub async fn list(criteria: impl Into<Criteria>, before: Option<i64>, limit: u32
         FROM incidents i JOIN incident_categories c ON c.code = i.category
         JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id = i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
         CROSS JOIN LATERAL (SELECT r.status='closed' AND EXISTS(SELECT 1 FROM incident_revisions managed
-            WHERE managed.id=(SELECT id FROM incident_revisions WHERE incident_id=i.id AND command_id IS NOT NULL AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1)
-            AND (managed.deviation_evidence IS DISTINCT FROM r.deviation_evidence OR managed.fact_status IS DISTINCT FROM r.fact_status OR managed.setpoint_history_id IS DISTINCT FROM r.setpoint_history_id)) AS new_evidence) e
+            WHERE managed.id=(SELECT h.id FROM incident_revisions h JOIN production_commands c ON c.id=h.command_id
+                WHERE h.incident_id=i.id AND c.payload->>'operation'='incident_status' AND h.sealed_at IS NOT NULL ORDER BY h.revision DESC LIMIT 1)
+            AND (managed.deviation_evidence IS DISTINCT FROM r.deviation_evidence OR managed.fact_status IS DISTINCT FROM r.fact_status
+                 OR (r.setpoint_history_id IS NOT NULL AND managed.revision < r.revision))) AS new_evidence) e
         WHERE ({fact_status}::text IS NULL OR r.fact_status={fact_status})
             AND NOT EXISTS(SELECT 1 FROM incident_deletions WHERE incident_id=i.id)
             AND ({chamber}::bigint IS NULL OR i.chamber_id={chamber})

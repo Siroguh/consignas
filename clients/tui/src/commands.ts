@@ -58,7 +58,7 @@ type Entity = `/${'chambers' | 'sensors'}/${number}`;
 
 // Request payloads before adding the UUID and the operator's reason.
 export type Changes = {
-    '/lots': Movement & { code: string };
+    '/lots': { code: string; quantity: string; occurred_on: string };
     '/lot-registrations': Revision & { document: RegistrationDocument };
     '/plans': Named;
     '/chambers': Named & { kind: string };
@@ -76,10 +76,16 @@ export type Changes = {
     };
     [path: `/lots/${number}/history-knowledge`]: Revision & { gaps: Gap[] };
     [path: `/lot-portions/${number}/movements`]: Movement & { next_reference_lot_id?: number };
+    [path: `/lot-portions/${number}/distributions`]: {
+        expected_route_revision: number;
+        occurred_on: string;
+        allocations: { destination_id: number; quantity: string }[];
+        next_reference_lot_id?: number;
+    };
     [path: `/movements/${number}`]: RouteRevision &
         Partial<Definition> & { descendants?: Descendant[]; reference_choices?: ReferenceChoice[] };
-    [path: `/chambers/${number}/manual-setpoints`]: Revision & { limits: Limits };
-    [path: `/chambers/${number}/manual-setpoint-withdrawals`]: Revision & { manual_id: number };
+    [path: `/chambers/${number}/manual-setpoints`]: Revision & { limits: Limits; starts_on: string; ends_on?: string };
+    [path: `/chambers/${number}/manual-setpoint-withdrawals`]: Revision & { manual_id: number; ends_on: string };
     [path: `/chambers/${number}/plan`]: Publication | { source_plan_id: number };
     [path: `/chambers/${number}/alert-rule-versions`]: Revision & { rules: SensorRule[] };
     [path: `/plans/${number}/versions`]: Revision & Publication;

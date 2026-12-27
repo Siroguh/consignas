@@ -40,6 +40,7 @@ pub mod operator;
 pub mod plan_edits;
 pub mod plan_versions;
 pub mod plans;
+pub mod portion_distributions;
 pub mod portion_movements;
 pub mod portion_reference_choices;
 pub mod sensor_archives;

@@ -1,4 +1,4 @@
-import type { Api, Command, Lot, Receipt, Scope, Method, Limits } from './api';
+import type { Api, Command, Lot, Receipt, Scope, Method, Limits, Portion } from './api';
 import type { Changes } from './commands';
 import { section, today, type Detail, type Operation, type Page } from './views';
 
@@ -116,10 +116,12 @@ export function transferOn(received: string) {
     date.setUTCDate(date.getUTCDate() + 15);
     return date.toISOString().slice(0, 10);
 }
-export const transferPreview = (on: Field) => (): Detail[] =>
-    /^\d{4}-\d\d-\d\d$/.test(on.value) && Number.isFinite(Date.parse(on.value))
-        ? [{ label: 'Traslado automático', text: transferOn(on.value) }]
-        : [];
+export const transferPreview =
+    (on: Field, label = 'Traslado automático') =>
+    (): Detail[] =>
+        /^\d{4}-\d\d-\d\d$/.test(on.value) && Number.isFinite(Date.parse(on.value))
+            ? [{ label, text: transferOn(on.value) }]
+            : [];
 export const destinations = (api: Api, source?: number) =>
     api.chambers
         .filter((c) => !c.archived_at && c.id !== source)
@@ -132,6 +134,83 @@ export const destinations = (api: Api, source?: number) =>
         }));
 export const intakeRooms = (api: Api) =>
     api.chambers.filter((c) => !c.archived_at && c.kind === 'chamber' && c.code !== initialRoom);
+
+async function departureReference(api: Api, portion: number) {
+    const ids = await api.get<number[]>(`/lot-portions/${portion}/departure-reference-choices`);
+    if (!ids.length) return;
+    const options = await Promise.all(
+        ids.map(async (id) => {
+            const { data } = await api.get<{ data: Lot }>(`/lots/${id}`);
+            return { id, name: `${data.code} (#${id})` };
+        }),
+    );
+    return choice('Nueva referencia en origen', options);
+}
+
+export function distribute(lot: Lot, p: Portion, revision: number, due?: string) {
+    return edit('production', (api) => {
+        const rooms = api.chambers.filter((r) => !r.archived_at && r.kind === 'chamber' && r.id !== p.chamber_id);
+        if (!rooms.length) throw Error('Sin cámaras disponibles.');
+        const available = pieces(p.quantity);
+        const since = due && due > p.occurred_on ? due : p.occurred_on;
+        const on = date('Fecha del reparto', today());
+        const count = positive('Número de cámaras', '1', false, Math.min(rooms.length, Number(available)));
+        const rows: { dest: Field; qty: Field }[] = [];
+        let reference: Field | undefined;
+        const left = () =>
+            available - rows.reduce((sum, { qty }) => sum + (/^\d+$/.test(qty.value) ? pieces(qty.value) : 0n), 0n);
+        const spec = change(
+            api,
+            `${lot.code} · Repartir entre cámaras`,
+            `/lot-portions/${p.id}/distributions`,
+            [on, count],
+            () => ({
+                expected_route_revision: revision,
+                occurred_on: on.value,
+                allocations: rows.map(({ dest, qty }) => ({ destination_id: Number(dest.value), quantity: qty.value })),
+                next_reference_lot_id: reference ? Number(reference.value) : undefined,
+            }),
+            [
+                { label: 'Origen', text: api.chamber(p.chamber_id) },
+                { label: 'Disponibles', text: `${available} piezas desde ${since}` },
+            ],
+        );
+        const reason = spec.fields.at(-1)!;
+        spec.preview = () => [{ label: 'Quedan en origen', text: `${left()} piezas`, warn: left() < 0n }];
+        spec.advance = async (field) => {
+            if (field === on && on.value < since) throw Error(`Puedes repartir desde ${since}.`);
+            if (field === count && Number(count.value) !== rows.length) {
+                reference = undefined;
+                rows.length = 0;
+                for (let n = 1; n <= Number(count.value); n++)
+                    rows.push({
+                        dest: choice(`Cámara ${n}`, rooms),
+                        qty: positive(`Piezas ${n}`, count.value === '1' ? String(available) : ''),
+                    });
+                spec.fields.splice(2, Infinity, ...rows.flatMap(({ dest, qty }) => [dest, qty]), reason);
+            }
+            const index = rows.findIndex(({ qty, dest }) => field === qty || field === dest);
+            if (index < 0) return;
+            const previous = rows.slice(0, index);
+            if (field === rows[index]!.dest) {
+                if (previous.some(({ dest }) => dest.value === field.value))
+                    throw Error('Esa cámara ya está en el reparto.');
+                return;
+            }
+            const remaining =
+                available - previous.reduce((sum, { qty }) => sum + pieces(qty.value), 0n) - pieces(field.value);
+            if (remaining < BigInt(rows.length - index - 1)) throw Error('No hay suficientes piezas para el reparto.');
+            const next = rows[index + 1];
+            if (next) {
+                if (index === rows.length - 2 && !next.qty.value) next.qty.value = String(remaining);
+                return;
+            }
+            reference = remaining === 0n ? await departureReference(api, p.id) : undefined;
+            spec.fields.splice(2 + 2 * rows.length, Infinity, ...(reference ? [reference] : []), reason);
+        };
+        return spec;
+    });
+}
 
 export function prepare(api: Api, op: Operation): Spec | Promise<Spec> {
     if (op.kind === 'edit' || op.kind === 'query') return op.prepare(api);
@@ -159,22 +238,20 @@ export function prepare(api: Api, op: Operation): Spec | Promise<Spec> {
     }
     if (op.kind === 'receive') {
         const code = text('Código de lote', '', 255),
-            qty = positive('Piezas'),
-            dest = choice('Cámara posterior', intakeRooms(api));
+            qty = positive('Piezas');
         const spec = change(
             api,
             'Recepción de lote',
             '/lots',
-            [code, qty, on, dest],
+            [code, qty, on],
             () => ({
                 code: code.value,
                 quantity: qty.value,
-                destination_id: Number(dest.value),
                 occurred_on: on.value,
             }),
             [{ label: 'Entrada', text: '102', tone: 'accent' }],
         );
-        spec.preview = transferPreview(on);
+        spec.preview = transferPreview(on, 'Reparto manual desde');
         return spec;
     }
     const { portion: p, lot } = op;
@@ -224,16 +301,8 @@ export function prepare(api: Api, op: Operation): Spec | Promise<Spec> {
         if (reference) spec.fields.pop();
         reference = undefined;
         if (BigInt(f.value) !== total) return;
-        const ids = await api.get<number[]>(`/lot-portions/${p.id}/departure-reference-choices`);
-        if (!ids.length) return;
-        const options = await Promise.all(
-            ids.map(async (id) => {
-                const { data } = await api.get<{ data: Lot }>(`/lots/${id}`);
-                return { id, name: `${data.code} (#${id})` };
-            }),
-        );
-        reference = choice('Nueva referencia en origen', options);
-        spec.fields.push(reference);
+        reference = await departureReference(api, p.id);
+        if (reference) spec.fields.push(reference);
     };
     const submit = spec.submit;
     spec.submit = async (summary) => {

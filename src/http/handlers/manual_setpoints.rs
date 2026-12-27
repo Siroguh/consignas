@@ -3,6 +3,7 @@ use crate::models::{ApiToken, Chamber, ProductionPolicy};
 use laravel::db;
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
 #[laravel::input]
@@ -15,6 +16,8 @@ pub struct StoreManual {
     #[validate(required, max_length(4096))]
     pub reason: String,
     pub limits: Limits,
+    pub starts_on: Option<Date>,
+    pub ends_on: Option<Date>,
 }
 
 pub async fn store(
@@ -30,6 +33,8 @@ pub async fn store(
             expected_revision: input.expected_revision,
             reason: input.reason,
             limits: input.limits,
+            starts_on: input.starts_on,
+            ends_on: input.ends_on,
         },
     )
     .await
@@ -38,6 +43,8 @@ pub async fn store(
 
 #[laravel::query]
 pub struct Filters {
+    #[validate(min_value(1))]
+    manual_id: Option<i64>,
     #[validate(min_value(1))]
     before: Option<i64>,
     #[default = 50]
@@ -57,11 +64,13 @@ pub async fn index(
         "SELECT to_jsonb(m) || jsonb_build_object('reason', c.reason,
          'recorded_at', c.recorded_at, 'ending', to_jsonb(e), 'calendar_history_id',h.id,
          'effective_next_stage_on',CASE WHEN h.id IS NULL THEN m.next_stage_on ELSE (h.snapshot->>'next_stage_on')::date END) FROM manual_setpoints m
-         JOIN production_commands c ON c.id = m.command_id LEFT JOIN manual_setpoint_endings e ON e.manual_id = m.id
-         LEFT JOIN LATERAL (SELECT id,snapshot FROM chamber_setpoint_history WHERE chamber_id = m.chamber_id
-             AND (snapshot->>'active_manual_id')::bigint = m.id ORDER BY revision DESC LIMIT 1) h ON true
-        WHERE m.chamber_id = {chamber.id} AND ({filters.before}::bigint IS NULL OR m.id < {filters.before})
-        ORDER BY m.id DESC LIMIT {take}"
+         JOIN production_commands c ON c.id = m.command_id LEFT JOIN effective_manual_endings e ON e.manual_id = m.id
+         LEFT JOIN LATERAL (SELECT id,snapshot FROM effective_setpoint_history WHERE chamber_id = m.chamber_id
+             AND (snapshot->>'active_manual_id')::bigint = m.id ORDER BY effective_at DESC,revision DESC LIMIT 1) h ON true
+         WHERE m.chamber_id = {chamber.id} AND ({filters.before}::bigint IS NULL OR (m.starts_at,m.id) <
+             (SELECT starts_at,id FROM manual_setpoints WHERE chamber_id={chamber.id} AND id={filters.before}))
+         AND ({filters.manual_id}::bigint IS NULL OR m.id={filters.manual_id})
+        ORDER BY m.starts_at DESC,m.id DESC LIMIT {take}"
     )
     .select_as::<Value>()
     .await?;

@@ -8,9 +8,9 @@ import { assign } from '../src/catalogue';
 import { analysisKeys } from '../src/diagnostics';
 import { lotHistory } from '../src/history';
 import { App } from '../src/index';
-import { Form, recovery } from '../src/operations';
+import { Form, prepare, recovery } from '../src/operations';
 import { chamberRules, editor } from '../src/plans';
-import { editMovement, incidentKeys } from '../src/production';
+import { editMovement, incidentKeys, manualKeys } from '../src/production';
 import { Terminal } from '../src/terminal';
 import { load, series, type Page, type Shortcut, type Target } from '../src/views';
 
@@ -23,6 +23,7 @@ function client(read: (path: string, query: Query) => unknown, writable = false)
         can: () => writable,
         operator: { can_write_production: writable },
         get: async (path: string, query: Query = {}) => structuredClone(read(path, query)),
+        cursor: Api.prototype.cursor,
         send: async (path: string, body: object, _: string, method = 'POST') => {
             writes.push({ path, body: JSON.parse(JSON.stringify(body)), method });
             return { saved: true };
@@ -44,6 +45,108 @@ async function submit(api: Api, target: Target, ...values: (string | undefined)[
     }
     return form.confirm();
 }
+
+test('la recepción no pide destino y el reparto posterior permite conservar un resto exacto en 102', async () => {
+    const quantity = '9007199254740993';
+    const { api, writes } = client((path) => {
+        if (path === '/lots/5')
+            return {
+                data: { id: 5, code: 'L-5', initial_quantity: quantity, created_on: '2025-01-01' },
+                unfinished_quantity: quantity,
+                history_knowledge: { gaps: [] },
+                route_revision: 1,
+                intake: {
+                    status: 'pending',
+                    destination_id: null,
+                    pending_portion_id: 11,
+                    due_on: '2025-01-16',
+                    received_on: '2025-01-01',
+                    revision: 0,
+                },
+            };
+        throw Error(path);
+    }, true);
+    Object.assign(api, {
+        portions: async () => [
+            { id: 11, chamber_id: 1, quantity, occurred_on: '2025-01-01', parent_id: null, finished: false },
+        ],
+    });
+    const form = new Form(await prepare(api, { kind: 'receive' }));
+    for (const value of ['L-5', quantity, '2025-01-01', 'Recepción']) {
+        form.current.value = value;
+        await form.advance();
+    }
+    expect(form.reviewing).toBe(true);
+    await form.confirm();
+    expect(writes[0]).toEqual({
+        method: 'POST',
+        path: '/lots',
+        body: { code: 'L-5', quantity, occurred_on: '2025-01-01', reason: 'Recepción' },
+    });
+    const page = await load(api, { kind: 'lot', id: 5 });
+    const target = shortcut(
+        page.rows.find((row) => row.id === 'portion11')!,
+        'm',
+    );
+    await expect(submit(api, target, '2025-01-15')).rejects.toThrow('2025-01-16');
+    await expect(submit(api, target, '2025-01-16', '2', '2', '10', '2')).rejects.toThrow('ya está');
+    await expect(submit(api, target, '2025-01-16', '2', '2', quantity)).rejects.toThrow('suficientes');
+    await submit(api, target, '2025-01-16', '2', '2', '9007199254740900', '3', '60', 'Traslado');
+    expect(writes[1]).toEqual({
+        method: 'POST',
+        path: '/lot-portions/11/distributions',
+        body: {
+            expected_route_revision: 1,
+            occurred_on: '2025-01-16',
+            allocations: [
+                { destination_id: 2, quantity: '9007199254740900' },
+                { destination_id: 3, quantity: '60' },
+            ],
+            reason: 'Traslado',
+        },
+    });
+    await submit(api, shortcut(page, 'c'), '2025-01-02', 'Albarán');
+    expect(writes[2]?.body).toEqual({
+        expected_revision: 0,
+        expected_route_revision: 1,
+        received_on: '2025-01-02',
+        reason: 'Albarán',
+    });
+});
+
+test('un reparto total propone el resto y permite elegir la nueva referencia en caso de empate', async () => {
+    const { api, writes } = client((path) => {
+        if (path === '/lots/5')
+            return {
+                data: { id: 5, code: 'L-5', created_on: '2025-01-01', initial_quantity: '100' },
+                unfinished_quantity: '100',
+                history_knowledge: { gaps: [] },
+                route_revision: 4,
+                intake: { status: 'partial', destination_id: null, pending_portion_id: 17, due_on: '2025-01-16' },
+            };
+        if (path.includes('reference-choices')) return [6, 7];
+        return { data: { code: path } };
+    }, true);
+    Object.assign(api, {
+        portions: async () => [
+            { id: 17, chamber_id: 1, quantity: '80', occurred_on: '2025-01-20', parent_id: 11, finished: false },
+        ],
+    });
+    const page = await load(api, { kind: 'lot', id: 5 });
+    const target = shortcut(
+        page.rows.find((row) => row.id === 'portion17')!,
+        'm',
+    );
+    await expect(submit(api, target, '2025-01-19')).rejects.toThrow('2025-01-20');
+    await submit(api, target, '2025-01-22', '2', '3', '25', '2', undefined, '7', 'Traslado');
+    expect(writes[0]?.body).toMatchObject({
+        next_reference_lot_id: 7,
+        allocations: [
+            { destination_id: 3, quantity: '25' },
+            { destination_id: 2, quantity: '55' },
+        ],
+    });
+});
 
 test('new stages use rules and response defaults supplied by the API', async () => {
     const plan_rules = ['temperature', 'humidity'].map((metric) => ({
@@ -239,6 +342,30 @@ test('2, Enter, c explains read-only access and opens the applied limits after a
     }
 });
 
+test('a now empty chamber accepts a historical adjustment and an earlier withdrawal', async () => {
+    const { api, writes } = client(
+        (path) =>
+            path.endsWith('/setpoint')
+                ? { revision: 9, on: '2026-03-10', state: { mode: 'empty', applied: null } }
+                : {
+                      data: [
+                          { id: 5, starts_on: '2026-03-01', ending: { effective_on: '2026-03-06' }, reason: 'Ajuste' },
+                      ],
+                  },
+        true,
+    );
+    const menu = { keys: manualKeys(1) };
+    await submit(api, shortcut(menu, 'c'), '4', '6', '50', '80', '2026-03-01', '2026-03-06', 'Ajuste');
+    await submit(api, shortcut(menu, 'x'), '5', '2026-03-05', 'Retirada');
+    expect(writes[0]?.body).toMatchObject({
+        expected_revision: 9,
+        starts_on: '2026-03-01',
+        ends_on: '2026-03-06',
+        reason: 'Ajuste',
+    });
+    expect(writes[1]?.body).toEqual({ expected_revision: 9, manual_id: 5, ends_on: '2026-03-05', reason: 'Retirada' });
+});
+
 test('paginating operations does not restart exhausted setpoints', async () => {
     const queries: Query[] = [];
     const { api } = client((_, q) => {
@@ -253,7 +380,7 @@ test('paginating operations does not restart exhausted setpoints', async () => {
     const menu = await open(api, lotHistory(5, true));
     const trace = await open(api, menu.rows[0]!.target!);
     await open(api, trace.rows.find((r) => r.id === 'commands')!.target!);
-    expect(queries[1]).toEqual({ before_command: 7, before_setpoint: 1 });
+    expect(queries[1]).toEqual({ before_command: 7, before_setpoint: 0 });
 });
 
 test('combined incident filters keep negative evidence, lot and chamber across pages', async () => {

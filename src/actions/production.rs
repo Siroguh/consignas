@@ -55,13 +55,7 @@ pub(crate) async fn move_declared(
         if count >= 1000 {
             invalid!(portion => "A lot supports at most 1000 movements; this operation would exceed the editable route limit.");
         }
-        if db::query!("SELECT EXISTS(SELECT 1 FROM lot_intakes i LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
-            LEFT JOIN effective_movements m ON m.movement_id=t.command_id
-            WHERE i.lot_id={original.lot_id} AND (t.lot_id IS NULL OR m.status='cancelled'))")
-            .scalar::<bool>().await?.unwrap_or(true)
-        {
-            invalid!(portion => "The initial stay in chamber 102 ends automatically after 15 calendar days.");
-        }
+        let initial = initial_departure(original.lot_id, portion, input.occurred_on).await?;
         if db::query!("SELECT EXISTS(SELECT 1 FROM portion_consumptions WHERE portion_id = {portion})")
             .scalar::<bool>()
             .await?
@@ -82,6 +76,9 @@ pub(crate) async fn move_declared(
         }
         let today = commands::today()?;
         let terminal = destination(input.destination_id, true).await?;
+        if initial {
+            super::lot_intakes::validate_destination(input.destination_id, false).await?;
+        }
         let source_kind = db::query!("SELECT kind FROM chambers WHERE id = {original.chamber_id}")
             .scalar::<String>()
             .await?
@@ -101,16 +98,7 @@ pub(crate) async fn move_declared(
             &payload,
         )
         .await?;
-        db::query!("INSERT INTO portion_consumptions(portion_id, command_id) VALUES ({portion}, {command})")
-            .insert()
-            .await?;
-        let moved = output(original.lot_id, input.destination_id, &quantity, Some(portion), command).await?;
-        let remaining = &original.quantity - &quantity;
-        let remainder = if remaining > Decimal::from(0) {
-            Some(output(original.lot_id, original.chamber_id, &remaining, Some(portion), command).await?)
-        } else {
-            None
-        };
+        let (moved, remainder) = split(portion, &original, input.destination_id, &quantity, command).await?;
         reselect(
             original.chamber_id,
             today,
@@ -151,6 +139,42 @@ pub(crate) async fn move_declared(
         .await
     })
     .await
+}
+
+pub(super) async fn initial_departure(lot: i64, portion: i64, on: Date) -> laravel::Result<bool> {
+    let Some((scheduled, due)) = db::query!("SELECT i.destination_id IS NOT NULL,i.due_on
+        FROM effective_lot_intakes i LEFT JOIN lot_intake_transfers t ON t.lot_id=i.lot_id
+        LEFT JOIN effective_movements m ON m.movement_id=t.command_id
+        WHERE i.lot_id={lot} AND (t.lot_id IS NULL OR m.status='cancelled')
+        AND (i.destination_id IS NOT NULL OR EXISTS(SELECT 1 FROM initial_stay(i.lot_id) s WHERE s.portion_id={portion}))")
+        .select_one_as::<(bool,Date)>().await? else { return Ok(false); };
+    if scheduled {
+        invalid!(portion => "Esta recepción ya tiene un traslado automático programado.");
+    }
+    if on < due {
+        invalid!(occurred_on => "La salida de 102 requiere 15 días naturales desde la recepción.");
+    }
+    Ok(true)
+}
+
+pub(super) async fn split(
+    portion: i64,
+    original: &Portion,
+    destination: i64,
+    quantity: &Decimal,
+    command: i64,
+) -> laravel::Result<(i64, Option<i64>)> {
+    db::query!("INSERT INTO portion_consumptions(portion_id, command_id) VALUES ({portion}, {command})")
+        .insert()
+        .await?;
+    let moved = output(original.lot_id, destination, quantity, Some(portion), command).await?;
+    let remaining = &original.quantity - quantity;
+    let remainder = if remaining > Decimal::from(0) {
+        Some(output(original.lot_id, original.chamber_id, &remaining, Some(portion), command).await?)
+    } else {
+        None
+    };
+    Ok((moved, remainder))
 }
 
 pub(super) async fn output(
@@ -293,11 +317,11 @@ pub(super) fn quantity(value: &str) -> laravel::Result<Decimal> {
 }
 
 #[derive(db::FromRow)]
-struct Portion {
-    lot_id: i64,
-    chamber_id: i64,
-    quantity: Decimal,
-    occurred_on: Date,
+pub(super) struct Portion {
+    pub lot_id: i64,
+    pub chamber_id: i64,
+    pub quantity: Decimal,
+    pub occurred_on: Date,
 }
 #[derive(db::FromRow)]
 struct Destination {

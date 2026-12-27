@@ -345,6 +345,13 @@ pub(super) async fn write_steps(
         }
         receipts.push(receipt);
     }
+    if !db::query!("SELECT valid_initial_distribution({lot})")
+        .scalar::<bool>()
+        .await?
+        .or_abort(500)?
+    {
+        invalid!(occurred_on => "El reparto inicial requiere 15 días en 102 y destinos de tipo cámara.");
+    }
     Ok(receipts)
 }
 

@@ -16,7 +16,11 @@ const labels: Record<string, string> = {
     command_id: 'Operación',
     occurred_on: 'Fecha física',
     received_on: 'Recepción',
-    due_on: 'Traslado previsto',
+    due_on: 'Fin de estancia mínima',
+    pending_portion_id: 'Porción pendiente de reparto',
+    distribution_id: 'Reparto',
+    allocations: 'Destinos y piezas',
+    remaining_quantity: 'Piezas en origen',
     created_on: 'Alta',
     chamber_id: 'Ubicación',
     destination_id: 'Destino',
@@ -44,6 +48,11 @@ const labels: Record<string, string> = {
     action_id: 'Actuación',
     ended_on: 'Fin',
     ending: 'Finalización',
+    cause: 'Causa',
+    starts_on: 'Día de inicio',
+    ends_on: 'Día de retirada',
+    manual_id: 'Ajuste manual',
+    effective_at: 'Vigencia efectiva',
     effective_on: 'Vigencia',
     reference_lot_id: 'Referencia',
     applied: 'Aplicada',
@@ -159,6 +168,13 @@ const terms: Record<string, string> = {
     confirmed: 'Confirmada',
     withdrawn: 'Retirada',
     replaced: 'Sustituida',
+    stage_changed: 'Cambio de etapa',
+    plan_changed: 'Cambio de plan',
+    reference_departed: 'Salida de la referencia',
+    reference_replaced: 'Cambio de referencia',
+    empty: 'Cámara vacía',
+    manual_applied: 'Ajuste manual',
+    manual_withdrawn: 'Retirada manual',
 };
 const label = (k: string) => labels[k] ?? k.replaceAll('_', ' ');
 export const hours = (us: number) => `${(us / 3600000000).toLocaleString('es-ES', { maximumFractionDigits: 4 })} h`;
@@ -169,7 +185,7 @@ function value(api: Api, k: string, v: unknown): string {
     if (typeof v === 'boolean') return v ? 'Sí' : 'No';
     if (typeof v === 'number' && k.endsWith('_microseconds')) return `${hours(v)} · ${v} µs`;
     if (typeof v === 'number' && ['destination_id', 'chamber_id'].includes(k)) return `${api.chamber(v)} (#${v})`;
-    if (['status', 'state', 'fact_status', 'metric', 'certainty', 'classification'].includes(k))
+    if (['status', 'state', 'fact_status', 'metric', 'certainty', 'classification', 'cause'].includes(k))
         return terms[String(v)] ?? String(v);
     return String(v);
 }
@@ -181,7 +197,7 @@ export function details(api: Api, data: object): Detail[] {
     return entries(data).map(([k, v]) => ({ label: label(k), text: value(api, k, v) }));
 }
 function summary(api: Api, r: Entry) {
-    const date = r.recorded_at ?? r.from ?? r.starts_at ?? r.occurred_on;
+    const date = r.effective_at ?? r.starts_at ?? r.recorded_at ?? r.from ?? r.occurred_on;
     return [
         r.revision != null ? `r${r.revision}` : r.id != null ? `#${r.id}` : null,
         typeof date === 'string' && date.includes('T') && Number.isFinite(Date.parse(date)) ? stamp(date) : date,
@@ -258,15 +274,15 @@ function trace(id: number, command?: number, setpoint?: number): Page {
         const rows: Row[] = [];
         for (const [name, data] of [
             ['Operaciones · fecha física por día', result.operations],
-            ['Consignas registradas', result.setpoints],
+            ['Consignas efectivas', result.setpoints],
         ] as const) {
             rows.push(section(name), ...records(api, name, data).map((r) => ({ ...r, id: name + r.id })));
         }
         const { next_before_command: c, next_before_setpoint: s } = result;
-        // IDs start at 1. An exhausted stream must not restart while the other still has pages.
+        // Zero skips an exhausted stream even when the oldest effective date has a higher ID.
         if (c && s) rows.push(line('more', 'Anteriores · operaciones y consignas →', trace(id, c, s)));
-        if (c) rows.push(line('commands', 'Operaciones anteriores →', trace(id, c, 1)));
-        if (s) rows.push(line('setpoints', 'Consignas anteriores →', trace(id, 1, s)));
+        if (c) rows.push(line('commands', 'Operaciones anteriores →', trace(id, c, 0)));
+        if (s) rows.push(line('setpoints', 'Consignas anteriores →', trace(id, 0, s)));
         return {
             title: `Trazabilidad · lote #${id}`,
             rows,

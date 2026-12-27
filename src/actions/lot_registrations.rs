@@ -150,7 +150,7 @@ pub async fn publish(id: i64, actor: i64, key: Uuid, expected: i32, reason: &str
         let command=commands::begin(key,actor,"register_history",today,reason,&payload).await?;
         db::query!("SELECT set_config('consignas.defer_control','on',true)").statement().await?;
         let receipt=lot_intakes::receive(actor,&lot_intakes::Reception {
-            command_id:str::uuid(),code:code.clone(),quantity:quantity.clone(),occurred_on:on,destination_id:destination,
+            command_id:str::uuid(),code:code.clone(),quantity:quantity.clone(),occurred_on:on,destination_id:Some(destination),
             reason:reason.into(),
         }).await?;
         let lot=receipt["lot_id"].as_i64().or_abort(500)?;

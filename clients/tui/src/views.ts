@@ -1,5 +1,5 @@
 import type { Api, Limits, Lot, Portion, State } from './api';
-import { choice, query, select, text, type Edit, type Search } from './operations';
+import { choice, distribute, query, select, text, type Edit, type Search } from './operations';
 import { assign, catalogue, createResource, mapping, rename, type MappingPage } from './catalogue';
 import { chamberRules, editor, plans, planKeys, versions, type Draft, type PlanPage, type Version } from './plans';
 import { editAction, editGaps, editLot, editMovement, incidentKeys, manualKeys } from './production';
@@ -63,7 +63,7 @@ type Occupant = {
     code: string;
     quantity: string;
     age_days: number;
-    intake: { due_on: string; destination_id: number } | null;
+    intake: { due_on: string; destination_id: number | null } | null;
 };
 type Room = {
     id: number;
@@ -407,7 +407,9 @@ export function agenda(api: Api, snapshot: Occupancy) {
                     row: {
                         ...line(
                             `due${lot.id}:${room.id}`,
-                            `${lot.code} → ${api.chamber(destination_id)}`,
+                            destination_id
+                                ? `${lot.code} → ${api.chamber(destination_id)}`
+                                : `${lot.code} · Reparto pendiente`,
                             lotPage(lot.id),
                         ),
                         label: when(due_on),
@@ -595,11 +597,12 @@ async function lots(api: Api, page?: number): Promise<Sheet> {
 }
 
 async function lot(api: Api, id: number): Promise<Sheet> {
-    type Intake = { status: string; due_on: string; destination_id: number; chamber_id: number };
-    const [{ data, intake, unfinished_quantity, history_knowledge }, portions] = await Promise.all([
+    type Intake = { status: string; due_on: string; destination_id: number | null; pending_portion_id: number | null };
+    const [{ data, intake, unfinished_quantity, history_knowledge, route_revision }, portions] = await Promise.all([
         api.get<{
             data: Lot;
             intake: Intake | null;
+            route_revision: number;
             unfinished_quantity: string;
             history_knowledge: { gaps: unknown[] };
         }>(`/lots/${id}`),
@@ -636,8 +639,17 @@ async function lot(api: Api, id: number): Promise<Sheet> {
                       : 'Movimiento declarado',
             ),
         ];
-        const target: Operation | undefined =
-            !p.finished && intake?.status !== 'pending' ? { kind: 'move', lot: data, portion: p } : undefined;
+        const keys: Shortcut[] = [];
+        if (!p.finished && intake?.pending_portion_id === p.id) {
+            detail.push(field('Reparto desde', day(intake.due_on)));
+            if (intake.due_on <= today())
+                keys.push(key('m', 'Repartir entre cámaras', distribute(data, p, route_revision, intake.due_on)));
+        } else if (!p.finished && intake?.status !== 'pending') {
+            keys.push(
+                key('m', 'Mover o finalizar', { kind: 'move', lot: data, portion: p }),
+                key('d', 'Repartir entre cámaras', distribute(data, p, route_revision)),
+            );
+        }
         return {
             ...record(`portion${p.id}`, `#${p.id} · ${api.chamber(p.chamber_id)}`, data.code, detail),
             indicator: {
@@ -645,7 +657,7 @@ async function lot(api: Api, id: number): Promise<Sheet> {
                 ratio: Number(p.quantity) / Number(data.initial_quantity),
             },
             tone: p.finished ? 'muted' : 'accent',
-            keys: target ? [key('m', 'Mover o finalizar', target)] : [],
+            keys,
         };
     });
     const current = rows.filter((_, i) => !portions[i]!.finished),
@@ -653,7 +665,12 @@ async function lot(api: Api, id: number): Promise<Sheet> {
     rows.length = 0;
     if (current.length) rows.push(section('Porciones en curso'), ...current);
     if (finished.length) rows.push(section('Finalizadas'), ...finished);
-    if (intake?.status === 'pending')
+    if (intake?.pending_portion_id) {
+        const pending = current.find((r) => r.id === `portion${intake.pending_portion_id}`);
+        rows.push(
+            line('intake', `Reparto pendiente · Disponible desde ${day(intake.due_on)}`, pending?.keys?.[0]?.target),
+        );
+    } else if (intake?.status === 'pending' && intake.destination_id)
         rows.push(
             line(
                 'intake',
@@ -950,7 +967,10 @@ async function room(api: Api, id: number): Promise<Sheet> {
             stat('Próxima etapa', s?.next_stage_on ? day(s.next_stage_on) : '—', { target: { kind: 'plan', id } }),
         ],
         rows: [...rows, ...controls],
-        keys: [...roomKeys(id, c.name), ...manualKeys(id, s)],
+        keys: [
+            ...roomKeys(id, c.name),
+            ...(api.chambers.some((room) => room.id === id && room.kind === 'chamber') ? manualKeys(id) : []),
+        ],
         charts: charts.flatMap((chart) => (chart.status === 'fulfilled' ? [chart.value] : [])),
     };
 }
@@ -1025,17 +1045,17 @@ function planSheet(v: Version, name: string, keys: Shortcut[], state: State | nu
 }
 
 async function setpoints(api: Api, id: number, before?: number): Promise<Sheet> {
-    type Entry = { revision: number; effective_on: string; recorded_at: string; snapshot: State };
+    type Entry = { revision: number; effective_on: string; effective_at: string; recorded_at: string; snapshot: State };
     const { data, next_before } = await api.get<{ data: Entry[]; next_before: number | null }>(
         `/chambers/${id}/setpoint-history`,
         { before },
     );
-    const rows = data.map(({ revision, effective_on, recorded_at, snapshot: s }) => {
+    const rows = data.map(({ revision, effective_on, effective_at, recorded_at, snapshot: s }) => {
         const title = `${day(effective_on)} · r${revision} · ${modes[s.mode]}`;
         const detail = [
             section(`Revisión ${revision}`),
             field('Modo', modes[s.mode], 'accent'),
-            field('Vigencia', day(effective_on)),
+            field('Vigencia', stamp(effective_at)),
             field('Registro', stamp(recorded_at)),
             field('Referencia', s.reference_lot_id ? '#' + s.reference_lot_id : '—'),
             section('Registrada'),
@@ -1061,14 +1081,14 @@ async function setpoints(api: Api, id: number, before?: number): Promise<Sheet> 
                 'Historial de ajustes manuales',
                 history('Intervenciones manuales', `/chambers/${id}/manual-setpoints`),
             ),
-            ...(before ? [] : manualKeys(id, latest?.snapshot)),
+            ...(before || !api.chambers.some((c) => c.id === id && c.kind === 'chamber') ? [] : manualKeys(id)),
         ],
         rows,
         detailTitle: 'Registrada y nominal',
         columns: [col('Rev.', 7), col('Vigencia', 11), col('Modo'), ...climateColumns],
         stats: latest
             ? [
-                  stat(before ? 'Primera visible' : 'Última revisión', `r${latest.revision}`, {
+                  stat(before ? 'Primera visible' : 'Última vigente', `r${latest.revision}`, {
                       jump: String(latest.revision),
                   }),
                   stat('Vigencia', day(latest.effective_on)),

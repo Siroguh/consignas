@@ -29,7 +29,8 @@ type Movement = {
 };
 type Intake = {
     revision: number;
-    destination_id: number;
+    destination_id: number | null;
+    pending_portion_id: number | null;
     received_on: string;
     due_on: string;
     movement_id: number | null;
@@ -385,19 +386,16 @@ abstract class Card extends HTMLElement {
         return this.rooms.filter((r) => r.kind === 'chamber' && r.code !== 'villarroya-01-01-102');
     }
     async receive() {
-        this.rooms = await this.client.list<Room>('/chambers');
         const form = element('form');
-        form.innerHTML = `<label class="field">Lote<input required name="code" maxlength="255"></label><label class="field">Piezas<input required name="quantity" inputmode="numeric" pattern="[0-9]+"></label><label class="field">Entrada en 102<input type="date" name="date" required></label><label class="field">Destino tras 15 días<select required name="destination"></select></label>${reason}<button class="primary">Registrar lote</button>`;
+        form.innerHTML = `<label class="field">Lote<input required name="code" maxlength="255"></label><label class="field">Piezas<input required name="quantity" inputmode="numeric" pattern="[1-9][0-9]*"></label><label class="field">Entrada en 102<input type="date" name="date" required></label><p>El lote quedará en la 102. A partir de los 15 días podrás repartirlo desde su ficha en Lotes.</p>${reason}<button class="primary">Registrar lote</button>`;
         const date = form.querySelector<HTMLInputElement>('[name=date]')!;
         date.value = date.max = today();
-        options(form.querySelector('select')!, this.destinations);
         form.onsubmit = (e) => {
             e.preventDefault();
             void this.save('/lots', {
                 code: value(form, 'code'),
                 quantity: value(form, 'quantity'),
                 occurred_on: date.value,
-                destination_id: number(form, 'destination'),
                 reason: value(form, 'reason'),
             });
         };
@@ -528,14 +526,25 @@ abstract class Card extends HTMLElement {
         }));
     }
     async lotList() {
-        await this.catalogue();
+        type Occupant = { id: number; intake: Pick<Intake, 'destination_id' | 'due_on'> | null };
+        const [, occupancy] = await Promise.all([
+            this.catalogue(),
+            this.client.get<{ chambers: { lots: Occupant[] }[] }>('/occupancy'),
+        ]);
+        const pending = new Map<number, string>();
+        for (const room of occupancy.chambers)
+            for (const lot of room.lots) {
+                if (lot.intake?.destination_id === null) pending.set(lot.id, lot.intake.due_on);
+            }
         const root = element('div');
         root.append(
             button('Recibir lote', () => this.open(() => this.receive())),
             button('Datos pendientes', () => this.open(() => this.registrations())),
         );
         if (!this.lots.length) root.append(element('p', 'Sin lotes'));
-        for (const lot of [...this.lots].reverse()) {
+        for (const lot of [...this.lots]
+            .reverse()
+            .sort((a, b) => Number(pending.has(b.id)) - Number(pending.has(a.id)))) {
             const row = element('div', undefined, 'row');
             row.append(
                 button(lot.code, () => this.open(() => this.lot(lot.id)), 'link'),
@@ -544,6 +553,14 @@ abstract class Card extends HTMLElement {
                     `${decimal(lot.initial_quantity)} piezas · ${calendarDate(lot.created_on)} · ${days(lot.created_on)} días`,
                 ),
             );
+            const due = pending.get(lot.id);
+            if (due)
+                row.append(
+                    element(
+                        'strong',
+                        due <= today() ? 'Reparto pendiente en 102' : `Reparto disponible el ${calendarDate(due)}`,
+                    ),
+                );
             root.append(row);
         }
         return root;
@@ -573,7 +590,12 @@ abstract class Card extends HTMLElement {
             root.append(
                 element(
                     'p',
-                    `102 · ${calendarDate(intake.received_on)} → ${this.room(intake.destination_id)} · ${calendarDate(intake.due_on)}`,
+                    `102 · ${calendarDate(intake.received_on)}` +
+                        (intake.destination_id
+                            ? ` → ${this.room(intake.destination_id)} · ${calendarDate(intake.due_on)}`
+                            : intake.pending_portion_id
+                              ? ` · Reparto disponible desde el ${calendarDate(intake.due_on)}`
+                              : ' · Reparto registrado'),
                 ),
             );
         const edit = details('Corregir lote');
@@ -596,16 +618,16 @@ abstract class Card extends HTMLElement {
         edit.append(label);
         if (intake) {
             const form = element('form');
-            form.innerHTML = `<label>Entrada en 102<input type="date" required name="date"></label><label>Destino<select required name="destination"></select></label>${reason}<button>Corregir recepción</button>`;
+            form.innerHTML = `<label>Entrada en 102<input type="date" required name="date"></label>${intake.destination_id ? '<label>Destino<select required name="destination"></select></label>' : ''}${reason}<button>Corregir recepción</button>`;
             form.querySelector('input')!.value = intake.received_on;
-            options(form.querySelector('select')!, this.destinations, intake.destination_id);
+            if (intake.destination_id) options(form.querySelector('select')!, this.destinations, intake.destination_id);
             form.onsubmit = (e) => {
                 e.preventDefault();
                 void this.save(
                     path + '/intake',
                     {
                         received_on: value(form, 'date'),
-                        destination_id: number(form, 'destination'),
+                        ...(intake.destination_id ? { destination_id: number(form, 'destination') } : {}),
                         reason: value(form, 'reason'),
                         expected_revision: intake.revision,
                         expected_route_revision: info.route_revision,
@@ -646,7 +668,13 @@ abstract class Card extends HTMLElement {
                         `${this.room(p.chamber_id)} · ${decimal(p.quantity)} piezas · ${calendarDate(p.occurred_on)}${p.finished ? '' : ` · ${days(p.occurred_on)} días`}`,
                     ),
                 );
-                if (!p.finished && intake?.status === 'transferred') root.append(this.move(p));
+                if (p.finished) continue;
+                if (intake?.pending_portion_id === p.id) {
+                    if (intake.due_on <= today()) root.append(this.distribute(p, info.route_revision, intake.due_on));
+                    else root.append(element('p', `Podrás repartir estas piezas el ${calendarDate(intake.due_on)}.`));
+                } else if (intake?.status !== 'pending') {
+                    root.append(this.move(p), this.distribute(p, info.route_revision));
+                }
             }
             after = page.next_after;
         } while (after);
@@ -680,6 +708,110 @@ abstract class Card extends HTMLElement {
             button('Incidencias del lote', () => this.open(() => this.incidents(id))),
         );
         return root;
+    }
+    distribute(p: Portion, revision: number, due?: string) {
+        const box = details('Repartir entre cámaras');
+        const f = element('form');
+        const rows = element('div');
+        const rooms = this.rooms.filter((r) => r.kind === 'chamber' && r.id !== p.chamber_id);
+        const available = BigInt(p.quantity.split('.')[0]!);
+        const balance = element('output', '', 'field');
+        const addButton = button('Añadir cámara', () => add());
+        const submit = element('button', 'Registrar reparto', 'primary');
+        f.innerHTML = `<label>Fecha del reparto<input type="date" name="date" required></label>`;
+        const date = f.querySelector('input')!;
+        date.value = date.max = today();
+        date.min = due && due > p.occurred_on ? due : p.occurred_on;
+        f.append(rows, addButton, balance);
+        f.insertAdjacentHTML(
+            'beforeend',
+            `<label>Referencia en origen si hay empate<select name="reference"></select></label>${reason}`,
+        );
+        const reference = f.querySelector<HTMLSelectElement>('[name=reference]')!;
+        let checked = false;
+        let checking = false;
+        f.append(submit);
+        const allocations = () =>
+            Array.from(rows.children, (row) => ({
+                destination_id: number(row, 'destination'),
+                quantity: value(row, 'quantity'),
+            }));
+        const count = (qty: string) => (/^[1-9]\d*$/.test(qty) ? BigInt(qty) : 0n);
+        function update() {
+            const items = allocations();
+            const total = items.reduce((sum, item) => sum + count(item.quantity), 0n);
+            const destinations = items.map((item) => item.destination_id).filter(Boolean);
+            const repeated = new Set(destinations).size !== destinations.length;
+            const left = available - total;
+            balance.textContent = repeated
+                ? 'Elige una cámara distinta en cada fila.'
+                : left < 0n
+                  ? `Sobran ${decimal(-left)} piezas en el reparto.`
+                  : `${decimal(total)} salen · ${decimal(left)} quedan en origen`;
+            submit.disabled =
+                checking ||
+                repeated ||
+                left < 0n ||
+                !items.length ||
+                items.some((item) => !item.destination_id || !count(item.quantity));
+            reference.required = left === 0n && reference.options.length > 0;
+            reference.parentElement!.hidden = !reference.required;
+            addButton.disabled = items.length >= rooms.length;
+            return left;
+        }
+        function add() {
+            const left = update();
+            const row = element('fieldset');
+            row.innerHTML =
+                '<label>Cámara<select name="destination" required></select></label><label>Piezas<input name="quantity" required inputmode="numeric" maxlength="80" pattern="[1-9][0-9]*"></label>';
+            options(row.querySelector('select')!, rooms);
+            row.querySelector('input')!.value = left > 0n ? String(left) : '';
+            row.append(
+                button('Quitar cámara', () => {
+                    row.remove();
+                    update();
+                }),
+            );
+            rows.append(row);
+            update();
+        }
+        add();
+        f.oninput = update;
+        f.onchange = update;
+        f.onsubmit = async (e) => {
+            e.preventDefault();
+            let left = update();
+            if (submit.disabled) return;
+            if (left === 0n && !checked) {
+                checking = true;
+                update();
+                try {
+                    const ids = await this.client.get<number[]>(`/lot-portions/${p.id}/departure-reference-choices`);
+                    if (ids.length)
+                        options(
+                            reference,
+                            ids.map((id) => ({ id, name: this.lots.find((l) => l.id === id)?.code ?? `Lote #${id}` })),
+                        );
+                    checked = true;
+                } catch (error) {
+                    this.notice.textContent = String(error);
+                    return;
+                } finally {
+                    checking = false;
+                    left = update();
+                }
+            }
+            if (!f.isConnected || submit.disabled || !f.reportValidity()) return;
+            void this.save(`/lot-portions/${p.id}/distributions`, {
+                expected_route_revision: revision,
+                occurred_on: date.value,
+                allocations: allocations(),
+                next_reference_lot_id: left === 0n ? Number(reference.value) || null : null,
+                reason: value(f, 'reason'),
+            });
+        };
+        box.append(f);
+        return box;
     }
     move(p: Portion) {
         const box = details('Trasladar');
@@ -803,7 +935,7 @@ abstract class Card extends HTMLElement {
         const [manual, stage, stays] = await Promise.all([
             s.mode === 'manual' && s.active_manual_id
                 ? this.client
-                      .get<{ data: Manual[] }>(path + '/manual-setpoints', { limit: 1 })
+                      .get<{ data: Manual[] }>(path + '/manual-setpoints', { manual_id: s.active_manual_id })
                       .then(({ data }) => data.find((m) => m.id === s.active_manual_id && !m.ending))
                       .catch(() => undefined)
                 : undefined,
@@ -852,38 +984,85 @@ abstract class Card extends HTMLElement {
             button('Alertas de cámara', () => this.open(() => this.alerts(true, undefined, room.id))),
         );
         if (room.kind === 'chamber')
-            actions.append(button('Plan de la cámara', () => this.open(() => this.plan(room))));
-        if (s.applied)
             actions.append(
-                button('Ajustar consigna', () =>
+                button('Plan de la cámara', () => this.open(() => this.plan(room))),
+                button(s.applied ? 'Ajustar consigna' : 'Registrar consigna pasada', () =>
                     this.open(async () => {
                         const f = element('form');
-                        f.innerHTML = `<h3>Consigna manual</h3>${limitsMarkup}${reason}<button class="primary">Aplicar</button>`;
-                        showLimits(f, s.applied!);
+                        f.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
+                            <label>Retirada (opcional)<input name="ends_on" type="date"></label>
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. Sin retirada, el ajuste termina al cambiar la etapa, el plan, la referencia o la consigna.</p>
+                            ${limitsMarkup}${reason}<button class="primary">Aplicar</button>`;
+                        const start = f.querySelector<HTMLInputElement>('[name=starts_on]')!;
+                        const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
+                        start.max = end.max = on;
+                        if (s.applied) {
+                            start.value = on;
+                            showLimits(f, s.applied);
+                        }
+                        f.oninput = () => end.setCustomValidity('');
                         f.onsubmit = (e) => {
                             e.preventDefault();
+                            if (end.value && end.value <= start.value) {
+                                end.setCustomValidity('La retirada debe ser posterior al inicio.');
+                                end.reportValidity();
+                                return;
+                            }
                             void this.save(path + '/manual-setpoints', {
+                                starts_on: start.value,
+                                ...(end.value ? { ends_on: end.value } : {}),
                                 limits: limits(f),
                                 reason: value(f, 'reason'),
                                 expected_revision: snapshot.revision,
                             });
                         };
-                        if (s.active_manual_id)
-                            f.append(
-                                button('Retirar ajuste', () => {
-                                    if (f.reportValidity())
-                                        void this.save(path + '/manual-setpoint-withdrawals', {
-                                            manual_id: s.active_manual_id,
-                                            reason: value(f, 'reason'),
-                                            expected_revision: snapshot.revision,
-                                        });
-                                }),
-                            );
+                        return f;
+                    }),
+                ),
+                button('Retirar ajuste', () => this.open(() => this.withdrawals(path, on, snapshot.revision))),
+            );
+        root.append(actions);
+        return root;
+    }
+    async withdrawals(path: string, on: string, revision: number, before?: number) {
+        const page = await this.client.get<{ data: Manual[]; next_before: number | null }>(path + '/manual-setpoints', {
+            ...(before ? { before } : {}),
+            limit: 25,
+        });
+        const root = element('div');
+        root.append(element('h3', 'Retirar ajuste'));
+        if (!page.data.length) root.append(element('p', 'No hay consignas manuales registradas.'));
+        for (const m of page.data) {
+            const until = m.ending ? calendarDate(String(m.ending.effective_on)) : 'vigente';
+            const label = `#${m.id} · ${calendarDate(m.starts_on)} → ${until} · ${m.reason}`;
+            root.append(
+                button(label, () =>
+                    this.open(async () => {
+                        const f = element('form');
+                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">Confirmar retirada</button>`;
+                        f.prepend(element('h3', label));
+                        const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
+                        end.min = m.starts_on;
+                        end.max = m.ending ? String(m.ending.effective_on) : on;
+                        if (!m.ending) end.value = on;
+                        f.onsubmit = (e) => {
+                            e.preventDefault();
+                            void this.save(path + '/manual-setpoint-withdrawals', {
+                                manual_id: m.id,
+                                ends_on: end.value,
+                                reason: value(f, 'reason'),
+                                expected_revision: revision,
+                            });
+                        };
                         return f;
                     }),
                 ),
             );
-        root.append(actions);
+        }
+        if (page.next_before)
+            root.append(
+                button('Anteriores', () => this.open(() => this.withdrawals(path, on, revision, page.next_before!))),
+            );
         return root;
     }
     time(instant: string) {

@@ -85,14 +85,14 @@ async fn prepare(
     input: &lot_revisions::Correction,
     descendants: Vec<movements::Descendant>,
 ) -> laravel::Result<replay::Replay> {
-    let managed = db::query!(
+    let first = db::query!(
         "SELECT m.movement_id,m.input_portion_id,m.command_id,m.revision_id,m.revision,m.status,
-        m.destination_id,m.quantity::text AS quantity,m.occurred_on FROM lot_intake_transfers t
-        JOIN effective_movements m ON m.movement_id=t.command_id WHERE t.lot_id={lot}"
+         m.destination_id,m.quantity::text AS quantity,m.occurred_on FROM effective_movements m
+         JOIN effective_portions p ON p.id=m.input_portion_id WHERE m.lot_id={lot} AND p.parent_id IS NULL"
     )
     .select_one_as::<replay::Movement>()
     .await?;
-    let Some(m) = managed else {
+    let Some(m) = first else {
         if !descendants.is_empty() {
             invalid!(descendants => "No hay movimientos posteriores a la recepción.");
         }
@@ -108,7 +108,7 @@ async fn prepare(
         expected_route_revision: input.expected_route_revision,
         status: m.status,
         destination_id: m.destination_id,
-        quantity: m.quantity.map(|_| quantity.to_string()),
+        quantity: m.quantity,
         occurred_on: m.occurred_on,
         reason: input.reason.clone(),
         reference_choices: vec![],

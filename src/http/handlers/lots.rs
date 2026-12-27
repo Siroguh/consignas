@@ -50,7 +50,7 @@ pub struct StoreLot {
     code: String,
     quantity: String,
     #[validate(min_value(1))]
-    destination_id: i64,
+    destination_id: Option<i64>,
     occurred_on: Date,
     #[validate(required, max_length(4096))]
     reason: String,
