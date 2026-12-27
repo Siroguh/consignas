@@ -494,6 +494,44 @@ async fn deleting_a_case_keeps_the_alert_without_a_broken_link(app: Application)
 }
 
 #[laravel::test]
+async fn delayed_automatic_stage_uses_madrid_midnight_for_the_first_complete_window(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, "8").await?;
+    replace_plan(&s,json!([
+        {"name":"Young","duration_days":10,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")},
+        {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}
+    ])).await?;
+    let path = format!("/api/chambers/{}", s.chamber);
+    app.get(format!("{path}/setpoint"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("state.next_stage_on", "2026-12-11");
+    let midnight = "2026-12-10T23:00:00Z".parse::<Timestamp>()?;
+    let recorded = midnight.checked_add(2.seconds())?;
+    app.travel_to(recorded);
+    app::actions::chamber_control::refresh_all().await?;
+    app.travel(7.minutes());
+    receive(
+        &s,
+        vec![
+            window("temperature", "21", midnight),
+            window("humidity", "70", midnight),
+        ],
+    )
+    .await?;
+    app.get(format!("{path}/conditions"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("status", "normal");
+    let times=db::query!("SELECT effective_at,recorded_at FROM effective_setpoint_history WHERE chamber_id={s.chamber} ORDER BY revision DESC LIMIT 1").select_one_as::<(Timestamp,Timestamp)>().await?;
+    assert_eq!(times, Some((midnight, recorded)));
+    Ok(())
+}
+
+#[laravel::test]
 async fn historical_manual_reclassifies_existing_windows_without_editing_measurements_or_plan_alerts(
     app: Application,
 ) -> laravel::Result<()> {

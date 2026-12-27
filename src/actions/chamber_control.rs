@@ -81,6 +81,12 @@ pub(super) async fn synchronize(
             expired = Some((at, why));
             active = None;
         }
+    } else if command.is_none()
+        && let Some(previous) = &control.snapshot
+        && previous["mode"] == "automatic"
+        && let Some(day) = previous["next_stage_on"].as_str()
+    {
+        expired = Some((plan_stages::midnight(day.parse()?)?, "stage_changed"));
     }
     let occupants = db::query!(
         "SELECT p.lot_id,l.created_on,l.revision_id,sum(p.quantity)::text AS quantity,
