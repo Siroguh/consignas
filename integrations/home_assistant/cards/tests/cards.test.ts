@@ -43,6 +43,7 @@ const rules = ['temperature', 'humidity'].map((metric) => ({
 const paths: Record<string, Data> = {
     '/chambers': { data: rooms },
     '/lots': { data: [lot] },
+    '/occupancy': { chambers: [] },
     '/lots/7': {
         data: lot,
         route_revision: 5,
@@ -119,7 +120,11 @@ afterEach(() => {
     sessionStorage.clear();
 });
 
-async function mount(name: string, respond: (n: number) => Data = () => ({}), reads: Record<string, Data> = {}) {
+async function mount(
+    name: string,
+    respond: (n: number) => Data = () => ({}),
+    reads: Record<string, Data | number[]> = {},
+) {
     const writes: Data[] = [];
     const card = document.createElement(`consignas-${name}-card`) as HTMLElement & {
         hass: Hass;
@@ -236,15 +241,11 @@ test('Recepción fija en 102: conserva piezas exactas y reintenta el mismo coman
         if (n === 1) throw Error('Conexión perdida');
         return { lot_id: 7 };
     });
-    assert.deepEqual(
-        Array.from(root.querySelectorAll('option'), (o) => o.value),
-        ['', '30'],
-    );
+    assert.equal(root.querySelector('[name=destination]'), null);
     await submit('Registrar lote', {
         code: 'L-7',
         quantity: '9007199254740993',
         date: '2026-10-15',
-        destination: '30',
         reason: 'Entrada',
     });
     await click('Reintentar');
@@ -257,9 +258,104 @@ test('Recepción fija en 102: conserva piezas exactas y reintenta el mismo coman
         code: 'L-7',
         quantity: '9007199254740993',
         occurred_on: '2026-10-15',
-        destination_id: 30,
         reason: 'Entrada',
     });
+});
+function pendingReads(due = '2025-01-16', quantity = '555') {
+    return {
+        '/occupancy': { chambers: [{ lots: [{ id: 7, intake: { destination_id: null, due_on: due } }] }] },
+        '/chambers': { data: [...rooms, { id: 31, name: 'Cámara 103', kind: 'chamber', code: 'c103' }] },
+        '/lots/7': {
+            ...paths['/lots/7'],
+            intake: {
+                status: 'pending',
+                revision: 0,
+                received_on: '2025-01-01',
+                due_on: due,
+                movement_id: null,
+                destination_id: null,
+                pending_portion_id: 14,
+            },
+        },
+        '/lots/7/route': { movements: [], route_revision: 5 },
+        '/lots/7/portions': { data: [{ id: 14, quantity, chamber_id: 3, occurred_on: '2025-01-01', finished: false }] },
+    };
+}
+test('La 102 conserva el lote hasta la fecha mínima y se corrige sin inventar destino', async () => {
+    const { root, click, submit, writes } = await mount('movement', () => ({}), pendingReads('2099-01-16'));
+    assert.match(root.textContent!, /Reparto disponible el 16\/01\/2099/);
+    await click('L-7');
+    assert.match(root.textContent!, /Podrás repartir/);
+    assert.doesNotMatch(root.textContent!, /#null|Trasladar|Registrar reparto/);
+    await submit('Corregir recepción', { date: '2025-01-02', reason: 'Albarán' });
+    assert.equal(writes[0]!.path, '/lots/7/intake');
+    assert.ok(!('destination_id' in (writes[0]!.data as Data)));
+});
+test('Un reparto valida cámaras y piezas exactas y reintenta todas las filas juntas', async () => {
+    const { root, click, submit, writes } = await mount(
+        'movement',
+        (n) => {
+            if (n === 1) throw Error('Sin confirmación');
+            return { lot_id: 7 };
+        },
+        pendingReads('2025-01-16', '9007199254740993'),
+    );
+    await click('L-7');
+    const first = root.querySelector<HTMLInputElement>('fieldset [name=quantity]')!;
+    first.value = '9007199254740900';
+    await click('Añadir cámara');
+    const [a, b] = root.querySelectorAll<HTMLSelectElement>('fieldset select');
+    assert.deepEqual(
+        Array.from(a!.options, (o) => o.value),
+        ['', '30', '31'],
+    );
+    const second = root.querySelectorAll<HTMLInputElement>('fieldset [name=quantity]')[1]!;
+    assert.equal(second.value, '93');
+    a!.value = b!.value = '30';
+    const fields = { date: '2025-01-20', reason: 'Reparto' };
+    await submit('Registrar reparto', fields);
+    assert.match(root.textContent!, /cámara distinta/);
+    b!.value = '31';
+    second.value = '94';
+    await submit('Registrar reparto', fields);
+    assert.match(root.textContent!, /Sobran/);
+    assert.equal(writes.length, 0);
+    second.value = '80';
+    await submit('Registrar reparto', fields);
+    assert.match(root.textContent!, /13 quedan/);
+    await click('Reintentar');
+    assert.deepEqual(writes[0], writes[1]);
+    assert.equal(writes[0]!.path, '/lot-portions/14/distributions');
+    const data = writes[0]!.data as Data;
+    assert.deepEqual(data, {
+        command_id: data.command_id,
+        occurred_on: fields.date,
+        reason: fields.reason,
+        expected_route_revision: 5,
+        next_reference_lot_id: null,
+        allocations: [
+            { destination_id: 30, quantity: first.value },
+            { destination_id: 31, quantity: '80' },
+        ],
+    });
+});
+test('Un reparto total ofrece solo los lotes empatados en origen antes de confirmar', async () => {
+    const { root, click, submit, writes } = await mount('movement', () => ({}), {
+        ...pendingReads(),
+        '/lot-portions/14/departure-reference-choices': [8, 9],
+    });
+    assert.match(root.textContent!, /Reparto pendiente en 102/);
+    await click('L-7');
+    await submit('Registrar reparto', { destination: '30', reason: 'Salida completa', date: '2025-01-18' });
+    assert.equal(writes.length, 0);
+    const reference = root.querySelector<HTMLSelectElement>('[name=reference]')!;
+    assert.equal(reference.required, true);
+    assert.deepEqual(
+        Array.from(reference.options, (o) => o.value),
+        ['', '8', '9'],
+    );
+    await submit('Registrar reparto', { reference: '9' });
+    assert.equal((writes[0]!.data as Data).next_reference_lot_id, 9);
 });
 test('Una división opera sobre la porción vigente', async () => {
     const { click, submit, writes } = await mount('movement');
@@ -373,6 +469,37 @@ test('La cámara usa el nombre de la cámara y no pide sensores ni históricos a
     assert.ok(!requests.some((path) => path.includes('/sensors') || path.endsWith('/manual-setpoints')));
     assert.equal(attempts, 2);
 });
+test('Una cámara vacía admite un periodo histórico y la retirada anticipada de un ajuste anterior', async () => {
+    const { click, submit, writes } = await mount('camera', undefined, {
+        '/chambers/30/setpoint': {
+            revision: 7,
+            on: '2026-12-15',
+            state: { mode: 'empty', applied: null, participants: [] },
+        },
+        '/chambers/30/manual-setpoints': {
+            data: [{ id: 4, starts_on: '2026-12-01', reason: 'Ajuste', ending: { effective_on: '2026-12-10' } }],
+        },
+    });
+    await click('Registrar consigna pasada');
+    await submit('Aplicar', {
+        starts_on: '2026-12-01',
+        ends_on: '2026-12-10',
+        tmin: '4',
+        tmax: '8',
+        hmin: '60',
+        hmax: '80',
+        reason: 'Ajuste',
+    });
+    assert.equal((writes[0]!.data as Data).starts_on, '2026-12-01');
+    assert.equal((writes[0]!.data as Data).ends_on, '2026-12-10');
+    await click('Retirar ajuste');
+    await click('#4 · 01/12/2026 → 10/12/2026 · Ajuste');
+    await submit('Confirmar retirada', { ends_on: '2026-12-04', reason: 'Retirada' });
+    assert.equal(writes[1]!.path, '/chambers/30/manual-setpoint-withdrawals');
+    assert.equal((writes[1]!.data as Data).manual_id, 4);
+    assert.equal((writes[1]!.data as Data).ends_on, '2026-12-04');
+});
+
 test('Cámara manual: compara los límites y muestra el motivo vigente justo antes de la siguiente etapa', async () => {
     const reads = {
         '/chambers/30/setpoint': {

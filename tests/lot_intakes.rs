@@ -1,3 +1,5 @@
+#[path = "../database/migrations/2026_12_27_110000_deferred_distribution.rs"]
+mod deferred_distribution;
 #[path = "support/rules.rs"]
 mod rules;
 use app::actions::{api_tokens, chamber_control, chamber_plans, chambers, lot_intakes};
@@ -57,6 +59,476 @@ async fn location(lot: i64) -> laravel::Result<i64> {
     .scalar::<i64>()
     .await?
     .unwrap())
+}
+
+async fn pending(app: &Application, s: &Setup, on: &str) -> Value {
+    let mut body = reception(s, on);
+    body.as_object_mut().unwrap().remove("destination_id");
+    let response = app.post("/api/lots").token(&s.token).json(body.clone()).await;
+    response
+        .assert_ok()
+        .assert_json_path("intake.status", "pending")
+        .assert_json_path("intake.destination_id", Value::Null)
+        .assert_json_path("intake.exit_on", Value::Null);
+    app.post("/api/lots")
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_exact_json(response.json());
+    response.json()
+}
+
+fn distribution(revision: i64, on: &str, allocations: &[(i64, &str)]) -> Value {
+    json!({"command_id":str::uuid(),"reason":"Reparto confirmado","occurred_on":on,
+        "expected_route_revision":revision,"allocations":allocations.iter().map(|(id,qty)|json!({"destination_id":id,"quantity":qty})).collect::<Vec<_>>()})
+}
+
+async fn another(s: &Setup) -> laravel::Result<i64> {
+    Ok(db::query!(
+        "SELECT id FROM chambers WHERE kind='chamber' AND id NOT IN ({s.initial},{s.destination})
+        AND archived_at IS NULL ORDER BY id LIMIT 1"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap())
+}
+
+#[laravel::test]
+async fn migration_preserves_existing_movements_and_only_executes_scheduled_departures(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-10T11:00:00Z").await?;
+    let transferred = receive(&app, &s, "2026-11-01").await;
+    let scheduled = receive(&app, &s, "2026-12-01").await;
+    let scheduled_lot = scheduled["lot_id"].as_i64().unwrap();
+    let other = another(&s).await?;
+    app.patch(format!("/api/lots/{scheduled_lot}/intake")).token(&s.token).json(json!({
+        "command_id":str::uuid(),"expected_revision":0,"expected_route_revision":1,"destination_id":other,"reason":"Cambio de destino"}))
+        .await.assert_ok();
+    let trace = format!("/api/lots/{}/trace", transferred["lot_id"]);
+    let before = app.get(&trace).token(&s.token).await.assert_ok().json();
+    let history = format!("/api/lots/{scheduled_lot}/intake/revisions");
+    let revisions = app.get(&history).token(&s.token).await.assert_ok().json();
+    db::query!(
+        "SET CONSTRAINTS ALL IMMEDIATE;
+        ALTER TABLE lot_intakes ALTER COLUMN destination_id SET NOT NULL;
+        ALTER TABLE lot_intake_revisions ALTER COLUMN destination_id SET NOT NULL;
+        DROP FUNCTION valid_initial_distribution(bigint), initial_stay(bigint);
+        SET CONSTRAINTS ALL DEFERRED"
+    )
+    .unprepared()
+    .await?;
+    db::transaction(async |tx| deferred_distribution::migrate(tx).await).await?;
+    app.get(&trace)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_exact_json(before);
+    app.get(&history)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_exact_json(revisions);
+    let waiting = pending(&app, &s, "2026-12-02").await;
+    app.travel_to("2026-12-20T11:00:00Z".parse::<Timestamp>()?);
+    assert_eq!(lot_intakes::sync_due().await?, 1);
+    assert_eq!(lot_intakes::sync_due().await?, 0);
+    assert_eq!(location(scheduled_lot).await?, other);
+    assert_eq!(location(waiting["lot_id"].as_i64().unwrap()).await?, s.initial);
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn unscheduled_intake_waits_for_a_real_distribution_and_preserves_every_piece(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-01T10:00:00Z").await?;
+    let other = another(&s).await?;
+    let received = pending(&app, &s, "2026-12-01").await;
+    let lot = received["lot_id"].as_i64().unwrap();
+    let portion = received["portion_id"].as_i64().unwrap();
+    assert_eq!(received["intake"]["pending_portion_id"], portion);
+    app.travel_to("2026-12-24T11:00:00Z".parse::<Timestamp>()?);
+    assert_eq!(lot_intakes::sync_due().await?, 0);
+    assert!(!lot_intakes::transfer_due(lot).await?);
+    assert_eq!(location(lot).await?, s.initial);
+    assert!(!lot_intakes::blocks_archive(s.destination).await?);
+    let path = format!("/api/lot-portions/{portion}/distributions");
+    let body = distribution(1, "2026-12-18", &[(s.destination, "37"), (other, "52")]);
+    let response = app.post(&path).token(&s.token).json(body.clone()).await;
+    response
+        .assert_ok()
+        .assert_json_path("remaining_quantity", "11")
+        .assert_json_path("intake.status", "partial")
+        .assert_json_path("movements.0.quantity", "37")
+        .assert_json_path("movements.1.quantity", "52");
+    let saved = response.json();
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .assert_exact_json(saved.clone());
+    let mut changed = body;
+    changed["allocations"][0]["quantity"] = json!("36");
+    app.post(&path).token(&s.token).json(changed).await.assert_status(409);
+    let rest = saved["remainder_portion_id"].as_i64().unwrap();
+    assert_eq!(saved["intake"]["pending_portion_id"], rest);
+    assert!(saved["intake"]["exit_on"].is_null());
+    assert_eq!(saved["route_revision"], 3);
+    for (room, quantity) in [(s.initial, "11"), (s.destination, "37"), (other, "52")] {
+        let control = chamber_control::load(room).await?;
+        assert_eq!(control.reference_lot_id, Some(lot));
+        assert_eq!(control.snapshot.unwrap()["participants"][0]["quantity"], quantity);
+    }
+    let occupancy = app.get("/api/occupancy").token(&s.token).await;
+    occupancy
+        .assert_ok()
+        .assert_json_path("quantity", "100")
+        .assert_json_path("lot_count", 1);
+    for room in occupancy.json()["chambers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["quantity"] != "0")
+    {
+        assert_eq!(room["lots"][0]["intake"].is_object(), room["id"] == s.initial);
+    }
+    app.post(format!("/api/lot-portions/{rest}/distributions"))
+        .token(&s.token)
+        .json(distribution(3, "2026-12-20", &[(s.destination, "11")]))
+        .await
+        .assert_ok()
+        .assert_json_path("intake.status", "transferred")
+        .assert_json_path("intake.exit_on", "2026-12-20")
+        .assert_json_path("intake.pending_portion_id", Value::Null)
+        .assert_json_path("remaining_quantity", "0");
+    assert_eq!(chamber_control::load(s.initial).await?.reference_lot_id, None);
+    assert_eq!(lot_intakes::sync_due().await?, 0);
+    app.assert_database_count("lot_intake_transfers", 0).await;
+    app.get(format!("/api/lots/{lot}/route"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("movement_count", 3)
+        .assert_json_path("movements.0.occurred_on", "2026-12-18")
+        .assert_json_path("movements.1.destination_id", other);
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_operators_cannot_overwrite_a_route_after_a_different_branch_moves(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-24T11:00:00Z").await?;
+    let received = pending(&app, &s, "2026-12-01").await;
+    let other = another(&s).await?;
+    let split = app
+        .post(format!("/api/lot-portions/{}/distributions", received["portion_id"]))
+        .token(&s.token)
+        .json(distribution(1, "2026-12-16", &[(s.destination, "30")]))
+        .await;
+    split.assert_ok();
+    let stock = split.json();
+    let path = format!("/api/lot-portions/{}/distributions", stock["remainder_portion_id"]);
+    let mut next = distribution(2, "2026-12-18", &[(s.destination, "30"), (other, "40")]);
+    let (_, second) = api_tokens::issue(s.actor, "Second operator", false, true, true, 365).await?;
+    app.post(format!(
+        "/api/lot-portions/{}/distributions",
+        stock["movements"][0]["moved_portion_id"]
+    ))
+    .token(&second)
+    .json(distribution(2, "2026-12-17", &[(other, "30")]))
+    .await
+    .assert_ok();
+    app.post(&path)
+        .token(&s.token)
+        .json(next.clone())
+        .await
+        .assert_status(409);
+    app.assert_database_count("portion_consumptions", 2).await;
+    next["expected_route_revision"] = json!(3);
+    app.post(&path)
+        .token(&s.token)
+        .json(next)
+        .await
+        .assert_ok()
+        .assert_json_path("remaining_quantity", "0");
+    assert_eq!(
+        chamber_control::load(other).await?.snapshot.unwrap()["participants"][0]["quantity"],
+        "70"
+    );
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn distribution_rejects_invalid_or_stale_allocations_without_partial_writes(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-20T11:00:00Z").await?;
+    let received = pending(&app, &s, "2026-12-01").await;
+    let portion = received["portion_id"].as_i64().unwrap();
+    let path = format!("/api/lot-portions/{portion}/distributions");
+    let other = another(&s).await?;
+    let one = [(s.destination, "100")];
+    let on = "2026-12-16";
+    let body = distribution(1, on, &one);
+    app.post(&path).json(body.clone()).await.assert_status(401);
+    let (_, readonly) = api_tokens::issue(s.actor, "reader", false, true, false, 365).await?;
+    app.post(&path)
+        .token(&readonly)
+        .json(body.clone())
+        .await
+        .assert_status(403);
+    app.post(&path)
+        .token(&s.token)
+        .json(distribution(2, on, &one))
+        .await
+        .assert_status(409);
+    for invalid in [
+        distribution(1, on, &[]),
+        distribution(1, "2026-12-15", &one),
+        distribution(1, "2026-12-21", &one),
+        distribution(1, on, &[(s.initial, "1")]),
+        distribution(1, on, &[(other, "20"), (s.terminal, "10")]),
+        distribution(1, on, &[(other, "55"), (s.destination, "46")]),
+        distribution(1, on, &[(other, "33"), (other, "5")]),
+        distribution(1, on, &[(s.destination, "1"), (other, "0")]),
+        distribution(1, on, &[(other, "1.5")]),
+    ] {
+        app.post(&path).token(&s.token).json(invalid).await.assert_status(422);
+    }
+    app.assert_database_count("portion_consumptions", 0).await;
+    app.assert_database_count("lot_portions", 1).await;
+    app.post(&path).token(&s.token).json(body).await.assert_ok();
+    app.post(&path)
+        .token(&s.token)
+        .json(distribution(2, on, &one))
+        .await
+        .assert_status(409);
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn full_distribution_requires_the_reference_choice_and_rolls_back_both_branches(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-24T11:00:00Z").await?;
+    let other = another(&s).await?;
+    let received = pending(&app, &s, "2026-11-30").await;
+    let lot = received["lot_id"].as_i64().unwrap();
+    let portion = received["portion_id"].as_i64().unwrap();
+    let next = pending(&app, &s, "2026-12-01").await;
+    let mut body = reception(&s, "2026-12-01");
+    body["code"] = json!("Misma antigüedad");
+    body["destination_id"] = Value::Null;
+    let tied = app.post("/api/lots").token(&s.token).json(body).await;
+    tied.assert_ok();
+    let choice = tied.json()["lot_id"].clone();
+    app.get(format!("/api/lot-portions/{portion}/departure-reference-choices"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_exact_json(json!([next["lot_id"], choice]));
+    let path = format!("/api/lot-portions/{portion}/distributions");
+    let mut split = distribution(1, "2026-12-18", &[(s.destination, "30"), (other, "70")]);
+    app.post(&path)
+        .token(&s.token)
+        .json(split.clone())
+        .await
+        .assert_status(422);
+    app.assert_database_count("portion_consumptions", 0).await;
+    app.assert_database_count("lot_portions", 3).await;
+    app.assert_database_count("production_commands", 3).await;
+    assert_eq!(chamber_control::load(s.initial).await?.reference_lot_id, Some(lot));
+    split["next_reference_lot_id"] = choice.clone();
+    let saved = app.post(&path).token(&s.token).json(split).await;
+    saved.assert_ok().assert_json_path("intake.status", "transferred");
+    assert_eq!(
+        chamber_control::load(s.initial).await?.reference_lot_id,
+        choice.as_i64()
+    );
+    let trace = app.get(format!("/api/lots/{lot}/trace")).token(&s.token).await;
+    trace
+        .assert_ok()
+        .assert_json_path("operations.2.kind", "distribute")
+        .assert_json_path("operations.2.receipt", saved.json());
+    let root = saved.json()["operation_id"].clone();
+    assert!(
+        trace.json()["setpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|point| point["command_id"] == root
+                && point["chamber_id"] == s.initial
+                && point["snapshot"]["reference_lot_id"] == choice)
+    );
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn correcting_or_cancelling_a_distribution_restores_the_pending_portion(app: Application) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-24T11:00:00Z").await?;
+    let received = pending(&app, &s, "2026-12-01").await;
+    let lot = received["lot_id"].as_i64().unwrap();
+    let portion = received["portion_id"].as_i64().unwrap();
+    let path = format!("/api/lot-portions/{portion}/distributions");
+    let saved = app
+        .post(&path)
+        .token(&s.token)
+        .json(distribution(1, "2026-12-18", &[(s.destination, "100")]))
+        .await;
+    saved.assert_ok();
+    let movement = format!("/api/movements/{}", saved.json()["movements"][0]["operation_id"]);
+    let mut change = json!({"command_id":str::uuid(),"expected_revision":0,"expected_route_revision":2,"reason":"Corregir salida","occurred_on":"2026-12-15"});
+    app.patch(&movement)
+        .token(&s.token)
+        .json(change.clone())
+        .await
+        .assert_status(422);
+    change["occurred_on"] = json!("2026-12-16");
+    change["destination_id"] = json!(s.terminal);
+    app.patch(&movement)
+        .token(&s.token)
+        .json(change.clone())
+        .await
+        .assert_status(422);
+    change["destination_id"] = json!(s.destination);
+    change["quantity"] = json!("70");
+    app.patch(&movement).token(&s.token).json(change).await.assert_ok();
+    let intake = format!("/api/lots/{lot}");
+    app.get(&intake)
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("intake.status", "partial");
+    app.patch(&movement)
+        .token(&s.token)
+        .json(
+            json!({"command_id":str::uuid(),"expected_revision":1,"expected_route_revision":3,
+        "status":"cancelled","reason":"Anular salida"}),
+        )
+        .await
+        .assert_ok();
+    let restored = app.get(&intake).token(&s.token).await;
+    restored
+        .assert_ok()
+        .assert_json_path("intake.status", "pending")
+        .assert_json_path("intake.exit_on", Value::Null);
+    let current = restored.json()["intake"]["pending_portion_id"].as_i64().unwrap();
+    assert_ne!(current, portion);
+    app.post(format!("/api/lot-portions/{current}/distributions"))
+        .token(&s.token)
+        .json(distribution(4, "2026-12-20", &[(s.destination, "100")]))
+        .await
+        .assert_ok()
+        .assert_json_path("intake.status", "transferred");
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn initial_stay_restrictions_do_not_apply_to_a_later_return_to_102(app: Application) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-24T11:00:00Z").await?;
+    let received = pending(&app, &s, "2026-12-01").await;
+    let lot = received["lot_id"].as_i64().unwrap();
+    let portion = received["portion_id"].as_i64().unwrap();
+    let move_to = |destination: i64, on: &str| json!({"command_id":str::uuid(),"destination_id":destination,"quantity":"100","occurred_on":on,"reason":"Traslado"});
+    let path = format!("/api/lot-portions/{portion}/movements");
+    for invalid in [move_to(s.terminal, "2026-12-16"), move_to(s.destination, "2026-12-15")] {
+        app.post(&path).token(&s.token).json(invalid).await.assert_status(422);
+    }
+    let moved = app
+        .post(&path)
+        .token(&s.token)
+        .json(move_to(s.destination, "2026-12-16"))
+        .await;
+    moved.assert_ok();
+    let returned = app
+        .post(format!(
+            "/api/lot-portions/{}/movements",
+            moved.json()["moved_portion_id"]
+        ))
+        .token(&s.token)
+        .json(move_to(s.initial, "2026-12-17"))
+        .await;
+    returned.assert_ok();
+    app.get(format!("/api/lots/{lot}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("intake.status", "transferred")
+        .assert_json_path("intake.pending_portion_id", Value::Null)
+        .assert_json_path("intake.exit_on", "2026-12-16");
+    app.post(format!(
+        "/api/lot-portions/{}/movements",
+        returned.json()["moved_portion_id"]
+    ))
+    .token(&s.token)
+    .json(move_to(s.terminal, "2026-12-18"))
+    .await
+    .assert_ok();
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn actual_distribution_survives_date_and_quantity_corrections(app: Application) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-24T11:00:00Z").await?;
+    let received = pending(&app, &s, "2026-12-01").await;
+    let lot = received["lot_id"].as_i64().unwrap();
+    let portion = received["portion_id"].as_i64().unwrap();
+    let other = another(&s).await?;
+    let patch = |date: &str, revision: i64, route: i64| {
+        json!({"command_id":str::uuid(),"received_on":date,"expected_revision":revision,
+        "expected_route_revision":route,"reason":"Fecha de entrada"})
+    };
+    let intake = format!("/api/lots/{lot}/intake");
+    let corrected = app.patch(&intake).token(&s.token).json(patch("2026-12-02", 0, 1)).await;
+    corrected
+        .assert_ok()
+        .assert_json_path("data.status", "pending")
+        .assert_json_path("data.destination_id", Value::Null);
+    let path = format!("/api/lot-portions/{portion}/distributions");
+    let saved = app
+        .post(&path)
+        .token(&s.token)
+        .json(distribution(2, "2026-12-18", &[(other, "35"), (s.destination, "65")]))
+        .await;
+    saved.assert_ok();
+    app.patch(&intake)
+        .token(&s.token)
+        .json(patch("2026-12-04", 1, 4))
+        .await
+        .assert_status(422);
+    app.patch(&intake)
+        .token(&s.token)
+        .json(patch("2026-12-03", 1, 4))
+        .await
+        .assert_ok()
+        .assert_json_path("data.exit_on", "2026-12-18");
+    let mut resize = json!({"command_id":str::uuid(),"reason":"Recuento","expected_revision":2,"expected_route_revision":5,"initial_quantity":"110"});
+    let path = format!("/api/lots/{lot}/quantity");
+    let preview = app.patch(&path).token(&s.token).json(resize.clone()).await;
+    preview
+        .assert_ok()
+        .assert_json_path("changes.movements.0.after.quantity", "35")
+        .assert_json_path("changes.movements.1.after.quantity", "75");
+    resize["reviewed_changes"] = preview.json()["changes"].clone();
+    app.patch(&path).token(&s.token).json(resize).await.assert_ok();
+    app.get(format!("/api/lots/{lot}"))
+        .token(&s.token)
+        .await
+        .assert_json_path("unfinished_quantity", "110")
+        .assert_json_path("intake.status", "transferred");
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
 }
 
 #[laravel::test]
@@ -220,13 +692,6 @@ async fn intake_contract_rejects_free_initial_locations_dates_and_manual_initial
             .await
             .assert_status(422);
     }
-    let mut missing = reception(&s, "2026-12-09");
-    missing.as_object_mut().unwrap().remove("destination_id");
-    app.post("/api/lots")
-        .token(&s.token)
-        .json(missing)
-        .await
-        .assert_status(422);
     app.assert_database_count("lots", 0).await;
     let lot = receive(&app, &s, "2026-12-09").await;
     let portion = lot["portion_id"].as_i64().unwrap();

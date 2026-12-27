@@ -13,7 +13,9 @@ entry_id: ID_DE_LA_CONEXION
 chamber_code: villarroya-01-01-407
 ```
 
-Las tarjetas `custom:consignas-lot-card`, `custom:consignas-movement-card` y `custom:consignas-app-card` solo requieren la conexión. Cada tarjeta define sus propios controles y usa el servicio de administración `registros_camaras_v2.request` para acceder a la API. Si se pierde la confirmación, **Reintentar** conserva el comando exacto en la misma pestaña.
+Las tarjetas `custom:consignas-lot-card`, `custom:consignas-movement-card` y `custom:consignas-app-card` solo requieren la conexión. Todos los usuarios activos autenticados en Home Assistant, incluidas las cuentas de solo lectura, pueden usar `registros_camaras_v2.request` y `registros_camaras_v2.recover`. Las consultas y escrituras en la API usan los permisos de la clave de operador configurada. Si se pierde la confirmación, **Reintentar** conserva el comando exacto en la misma pestaña.
+
+En **Lotes → Recibir lote**, indica código, piezas, fecha y motivo. El lote queda en la 102. Al cumplir 15 días naturales, abre su ficha y selecciona **Repartir entre cámaras**. Indica la fecha real y las piezas de cada destino con **Añadir cámara**. Comprueba el saldo y pulsa **Registrar reparto**. Las piezas pendientes siguen en origen hasta el siguiente reparto.
 
 ## Alertas
 
@@ -25,7 +27,7 @@ En **Reglas de cámara** se publica el conjunto completo de reglas por sensor o 
 
 La integración agrupa las muestras por sensor en intervalos UTC de cinco minutos. La cola SQLite guarda resúmenes completos hasta verificar el recibo y su SHA-256. Recorder aporta intervalos ausentes sin sumar sus muestras a las de captura directa. Una vez guardado el catálogo, la captura puede arrancar sin conexión al servidor. **Estado de captura** indica entregas pendientes, bloqueos y huecos.
 
-Cada 15 minutos se consulta al servidor qué intervalos cerrados carecen de datos válidos. Se vuelven a revisar los pendientes cada hora mientras estén dentro de la retención de Recorder y las últimas 48 horas al cambiar de día UTC. Las ventanas mixtas se señalan y se aprovechan sus muestras válidas. Para solicitar una reconstrucción concreta, usa la acción de administrador `registros_camaras_v2.recover` con `config_entry_id`, `entity_id`, `from` y `to` en ISO 8601 con zona horaria, alineados a cinco minutos, hasta 31 días por solicitud. El fin es exclusivo y debe haber transcurrido el margen de dos minutos.
+Cada 15 minutos se consulta al servidor qué intervalos cerrados carecen de datos válidos. Se vuelven a revisar los pendientes cada hora mientras estén dentro de la retención de Recorder y las últimas 48 horas al cambiar de día UTC. Las ventanas mixtas se señalan y se aprovechan sus muestras válidas. Para solicitar una reconstrucción concreta, usa la acción `registros_camaras_v2.recover` con `config_entry_id`, `entity_id`, `from` y `to` en ISO 8601 con zona horaria, alineados a cinco minutos, hasta 31 días por solicitud. El fin es exclusivo y debe haber transcurrido el margen de dos minutos.
 
 Si falla la lectura o el procesamiento de una página de Recorder, se conserva el último cursor confirmado del sensor y se reintenta con esperas de 1 a 15 minutos. Una consulta correcta sin estados cierra el intervalo sin fabricar mediciones. `recorder_failures` muestra los fallos pendientes y `recovery_checkpoints` indica las ventanas vacías o con muestras inválidas del último bloque completado.
 

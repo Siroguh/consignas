@@ -794,7 +794,7 @@ export class App {
         const page = this.here.page;
         if (k === 'c' && (page.kind === 'room' || (page.kind === 'setpoints' && !page.before))) {
             if (!this.writable) throw Error('Esta sesión no tiene permiso de escritura en producción.');
-            throw Error('La consigna manual requiere un lote de referencia y un plan activo.');
+            throw Error('La consigna manual requiere una cámara con referencia y plan en la fecha elegida.');
         }
     }
 

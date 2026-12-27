@@ -20,8 +20,10 @@ pub async fn index(
     token.authorize(ProductionPolicy::read, ()).await?;
     let take = i64::from(filters.limit) + 1;
     let mut data = db::query!(
-        "SELECT to_jsonb(h) FROM chamber_setpoint_history h WHERE chamber_id = {chamber.id}
-        AND ({filters.before}::bigint IS NULL OR revision < {filters.before}) ORDER BY revision DESC LIMIT {take}"
+        "SELECT to_jsonb(h) FROM effective_setpoint_history h WHERE chamber_id = {chamber.id}
+        AND ({filters.before}::bigint IS NULL OR (h.effective_at,h.revision) < (SELECT effective_at,revision
+            FROM chamber_setpoint_history WHERE chamber_id={chamber.id} AND revision={filters.before}))
+        ORDER BY h.effective_at DESC,h.revision DESC LIMIT {take}"
     )
     .select_as::<Value>()
     .await?;

@@ -121,6 +121,9 @@ fn resources(route: &mut Router) {
         .patch("/movements/{movement}", movements::update)
         .middleware(LimitBody::megabytes(1));
     route.post("/lots", lots::store).middleware(LimitBody::megabytes(1));
+    route
+        .post("/lot-portions/{portion}/distributions", portion_distributions::store)
+        .middleware(LimitBody::megabytes(1));
     route.get(
         "/lot-portions/{portion}/departure-reference-choices",
         portion_reference_choices::index,

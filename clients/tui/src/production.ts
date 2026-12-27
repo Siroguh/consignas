@@ -18,41 +18,70 @@ import {
 } from './operations';
 import { key, limits, today, type Detail, type Shortcut } from './views';
 
-export function manualKeys(id: number, s?: State | null): Shortcut[] {
-    if (!s?.nominal || !s.reference_lot_id) return [];
+export function manualKeys(id: number): Shortcut[] {
     const operation = (withdraw: boolean) =>
         edit('production', async (api) => {
             const path = `/chambers/${id}` as const;
-            const { revision, state } = await api.get<{ revision: number; state: State }>(`${path}/setpoint`);
-            if (!state?.nominal || !state.reference_lot_id || (withdraw && !state.active_manual_id))
-                throw Error('La consigna ha cambiado. Actualiza la cámara.');
+            const { revision, state, on } = await api.get<{ revision: number; state: State; on: string }>(
+                `${path}/setpoint`,
+            );
             const context: Detail[] = [
-                { label: 'Referencia', text: `Lote #${state.reference_lot_id}` },
-                { label: 'Nominal', text: limits(state.nominal) },
-                { label: 'Aplicada', text: limits(state.applied), tone: 'accent' },
+                {
+                    label: 'Referencia actual',
+                    text: state.reference_lot_id ? `Lote #${state.reference_lot_id}` : 'Sin referencia',
+                },
+                { label: 'Aplicada hoy', text: limits(state.applied), tone: 'accent' },
+                { text: 'Hoy: al guardar. Fechas pasadas: 00:00 de Madrid.' },
             ];
-            if (withdraw)
+            if (withdraw) {
+                type Manual = {
+                    id: number;
+                    starts_on: string;
+                    ending: { effective_on: string } | null;
+                    reason: string;
+                };
+                const list = await api.cursor<Manual>(`${path}/manual-setpoints`, {}, 'before');
+                if (!list.length) throw Error('No hay consignas manuales registradas.');
+                const manual = choice(
+                    'Ajuste',
+                    list.map((m) => ({
+                        id: m.id,
+                        name: `#${m.id} · ${m.starts_on} → ${m.ending?.effective_on ?? 'vigente'} · ${m.reason}`,
+                    })),
+                    state.active_manual_id ?? '',
+                );
+                const end = date('Retirada', state.active_manual_id ? on : '');
                 return change(
                     api,
                     `Retirar manual · ${api.chamber(id)}`,
                     `${path}/manual-setpoint-withdrawals`,
-                    [],
-                    () => ({ expected_revision: revision, manual_id: state.active_manual_id! }),
+                    [manual, end],
+                    () => ({ expected_revision: revision, manual_id: Number(manual.value), ends_on: end.value }),
                     context,
                 );
+            }
             const range = climate(state.applied ?? state.nominal);
+            const start = date('Inicio', state.applied ? on : ''),
+                end = date('Retirada opcional', '', true);
+            context.push({ text: 'Sin retirada: hasta el siguiente cambio de etapa, plan, referencia o ajuste.' });
             return change(
                 api,
                 `Consigna manual · ${api.chamber(id)}`,
                 `${path}/manual-setpoints`,
-                range.fields,
-                () => ({ expected_revision: revision, limits: range.value() }),
+                [...range.fields, start, end],
+                () => {
+                    if (end.value && end.value <= start.value) throw Error('La retirada debe ser posterior al inicio.');
+                    return {
+                        expected_revision: revision,
+                        limits: range.value(),
+                        starts_on: start.value,
+                        ends_on: end.value || undefined,
+                    };
+                },
                 context,
             );
         });
-    const keys = [key('c', 'Consigna manual', operation(false))];
-    if (s.active_manual_id) keys.push(key('x', 'Retirar manual', operation(true)));
-    return keys;
+    return [key('c', 'Consigna manual', operation(false)), key('x', 'Retirar manual', operation(true))];
 }
 
 type Incident = {
@@ -180,7 +209,7 @@ export function editLot(id: number, intake: boolean | 'quantity' = false) {
             intake: {
                 revision: number;
                 received_on: string;
-                destination_id: number;
+                destination_id: number | null;
                 chamber_id: number;
                 movement_id: number | null;
                 status: string;
@@ -221,7 +250,7 @@ export function editLot(id: number, intake: boolean | 'quantity' = false) {
                               ? { status: 'cancelled', occurred_on: entry.received_on }
                               : {
                                     status: 'corrected',
-                                    destination_id: entry.destination_id,
+                                    destination_id: entry.destination_id!,
                                     occurred_on: entry.due_on,
                                     quantity: quantity.value,
                                 },
@@ -251,6 +280,28 @@ export function editLot(id: number, intake: boolean | 'quantity' = false) {
                 'PATCH',
             );
             return route ? route.guide(spec) : spec;
+        }
+        if (entry.destination_id === null) {
+            const on = date('Recepción', entry.received_on);
+            const spec = change(
+                api,
+                'Corregir recepción',
+                `${path}/intake`,
+                [on],
+                () => {
+                    checkGaps(history_knowledge.gaps, transferOn(on.value));
+                    if (on.value === entry.received_on) throw Error('La fecha no ha cambiado.');
+                    return {
+                        expected_revision: entry.revision,
+                        expected_route_revision: route_revision,
+                        received_on: on.value,
+                    };
+                },
+                context,
+                'PATCH',
+            );
+            spec.preview = transferPreview(on, 'Reparto permitido desde');
+            return spec;
         }
         const rooms = intakeRooms(api);
         const previous = api.chambers.find((c) => c.id === entry.destination_id);

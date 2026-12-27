@@ -57,20 +57,28 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
         }
         let today = commands::today()?;
         let received_on = input.received_on.present().copied().unwrap_or(intake.received_on);
-        let destination = input.destination_id.present().copied().unwrap_or(intake.destination_id);
+        if intake.destination_id.is_none() && (!input.destination_id.is_missing() || !input.descendants.is_empty()) {
+            invalid!(destination_id => "El reparto se registra desde las porciones del lote.");
+        }
+        let destination = input.destination_id.present().copied().or(intake.destination_id);
         if received_on.year() < 1 || received_on > today {
             invalid!(received_on => "Use a non-future initial date.");
         }
-        if destination == intake.chamber_id || destination <= 0 {
+        if destination.is_some_and(|id| id == intake.chamber_id || id <= 0) {
             invalid!(destination_id => "Choose a processing chamber other than chamber 102.");
         }
         let due_on = lot_intakes::due_on(received_on)?;
+        if destination.is_none() && db::query!("SELECT EXISTS(SELECT 1 FROM initial_stay({lot})
+            WHERE occurred_on < {received_on} OR (destination_id IS NOT NULL AND occurred_on < {due_on}))")
+            .scalar::<bool>().await?.unwrap_or(true) {
+            invalid!(received_on => "La nueva fecha no respeta los 15 días previos al reparto registrado.");
+        }
         let knowledge=super::lot_history::show(lot).await?;
         if knowledge["gaps"].as_array().is_some_and(|gaps|gaps.iter().any(|gap|gap["from"].as_str().is_some_and(|from|from<due_on.to_string().as_str()))) {
             invalid!(received_on => "Resolve history gaps overlapping the corrected mandatory stay before changing the intake date.");
         }
-        let mut chambers = db::query!("SELECT chamber_id FROM lot_portions WHERE lot_id = {lot}
-            UNION SELECT {destination}::bigint ORDER BY chamber_id").select_as::<i64>().await?;
+        let mut chambers = db::query!("SELECT DISTINCT chamber_id FROM lot_portions WHERE lot_id = {lot}").select_as::<i64>().await?;
+        chambers.extend(destination);
         chambers.extend(input.descendants.iter().filter_map(|descendant|descendant.definition.destination_id));
         chambers.sort_unstable();
         chambers.dedup();
@@ -83,10 +91,12 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
             .select_one_as::<movement_replay::Movement>().await?;
         let historical_destination = destination == intake.destination_id && due_on <= today
             && movement.as_ref().is_some_and(|movement| movement.status == "corrected");
-        lot_intakes::validate_destination(destination, historical_destination).await?;
+        if let Some(id) = destination {
+            lot_intakes::validate_destination(id, historical_destination).await?;
+        }
         let movement_correction = movement.as_ref().map(|movement| {
             let (status, target, quantity, occurred_on) = if due_on <= today {
-                ("corrected", Some(destination), Some(current.initial_quantity.to_string()), due_on)
+                ("corrected", destination, Some(current.initial_quantity.to_string()), due_on)
             } else {
                 ("cancelled", None, None, received_on)
             };
@@ -151,7 +161,9 @@ pub async fn history(lot: i64, before: Option<i64>, limit: u32) -> laravel::Resu
         UNION ALL SELECT id,lot_id,revision,previous_id,received_on,destination_id,due_on,command_id
             FROM lot_intake_revisions WHERE lot_id = {lot}
     ) SELECT to_jsonb(v) || jsonb_build_object('recorded_at',c.recorded_at,'reason',c.reason,
-        'receipt',c.receipt,'timezone','Europe/Madrid','duration_days',15,'exit_on',v.due_on,'destination_entered_on',v.due_on)
+        'receipt',c.receipt,'timezone','Europe/Madrid','duration_days',15,
+        'exit_on',CASE WHEN v.destination_id IS NOT NULL THEN v.due_on END,
+        'destination_entered_on',CASE WHEN v.destination_id IS NOT NULL THEN v.due_on END)
         FROM versions v JOIN production_commands c ON c.id = v.command_id
         WHERE c.sealed_at IS NOT NULL AND ({before}::bigint IS NULL OR v.revision < {before})
         ORDER BY v.revision DESC LIMIT {take}").select_as::<Value>().await?;
@@ -176,7 +188,7 @@ pub async fn snapshot(lot: i64, revision: i32) -> laravel::Result<Value> {
 struct Intake {
     chamber_id: i64,
     received_on: Date,
-    destination_id: i64,
+    destination_id: Option<i64>,
     revision_id: Option<i64>,
     revision: i32,
 }

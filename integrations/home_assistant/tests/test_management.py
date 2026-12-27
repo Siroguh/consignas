@@ -18,9 +18,10 @@ from .conftest import BINDING
 
 
 async def test_manual_recovery_queues_a_closed_period_or_requests_auxiliary_statistics(
-    hass, entry, runtime
+    hass, entry, runtime, hass_read_only_user
 ):
     register(hass)
+    context = Context(user_id=hass_read_only_user.id)
     entry.runtime_data = runtime
     data = {
         "config_entry_id": entry.entry_id,
@@ -28,52 +29,123 @@ async def test_manual_recovery_queues_a_closed_period_or_requests_auxiliary_stat
         "from": "2025-01-01T10:00:00Z",
         "to": "2025-01-01T10:10:00Z",
     }
-    await hass.services.async_call(DOMAIN, "recover", data, blocking=True)
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(DOMAIN, "recover", data, blocking=True)
+    await hass.services.async_call(DOMAIN, "recover", data, blocking=True, context=context)
     _, checkpoint = runtime.windows.recovery_page("sensor.temperature", 0)
     assert checkpoint["to"] - checkpoint["from"] == 600
     assert not runtime.statistics.requested.is_set()
     await hass.services.async_call(
-        DOMAIN, "recover", {"config_entry_id": entry.entry_id, "statistics": True}, blocking=True
+        DOMAIN,
+        "recover",
+        {"config_entry_id": entry.entry_id, "statistics": True},
+        blocking=True,
+        context=context,
     )
     assert runtime.statistics.requested.is_set()
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(
-            DOMAIN, "recover", {**data, "from": "2025-01-01T10:01:00Z"}, blocking=True
+            DOMAIN,
+            "recover",
+            {**data, "from": "2025-01-01T10:01:00Z"},
+            blocking=True,
+            context=context,
         )
 
 
-async def test_operator_services_require_admin_and_a_separate_destination_bound_key(
-    hass, entry, hass_read_only_user
+@pytest.mark.parametrize("role", ["admin", "user", "reader"])
+async def test_operator_services_allow_active_users_and_require_a_destination_bound_key(
+    hass, entry, role, hass_admin_user, hass_read_only_user
 ):
     register(hass)
+    users = {
+        "admin": hass_admin_user,
+        "user": await hass.auth.async_create_user("Operador"),
+        "reader": hass_read_only_user,
+    }
+    context = Context(user_id=users[role].id)
     data = {"config_entry_id": entry.entry_id, "path": "/chambers"}
-    with pytest.raises(Unauthorized):
-        await hass.services.async_call(
-            DOMAIN,
-            "request",
-            data,
-            blocking=True,
-            return_response=True,
-            context=Context(user_id=hass_read_only_user.id),
+
+    async def call(payload):
+        return await hass.services.async_call(
+            DOMAIN, "request", payload, blocking=True, return_response=True, context=context
         )
+
     with pytest.raises(ServiceValidationError, match="clave de operador"):
-        await hass.services.async_call(DOMAIN, "request", data, blocking=True, return_response=True)
+        await call(data)
     hass.config_entries.async_update_entry(
         entry, options={CONF_OPERATOR_TOKEN: "operator-secret", CONF_OPERATOR_URL: BINDING.url}
     )
     with patch.object(
         OperatorClient, "request", new=AsyncMock(return_value={"ok": True})
-    ) as request:
-        result = await hass.services.async_call(
-            DOMAIN, "request", data, blocking=True, return_response=True
-        )
+    ) as operator:
+        result = await call(data)
         assert result == {"ok": True}
-        request.assert_awaited_once_with("GET", "/chambers", None, None)
+        operator.assert_awaited_once_with("GET", "/chambers", None, None)
+        payload = {"command_id": "b6f52620-7170-4b2a-a903-92d337267081", "quantity": "12"}
+        await call({**data, "path": "/lots", "method": "POST", "data": payload})
+        operator.assert_awaited_with("POST", "/lots", payload, None)
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, "url": "https://different.test"}
     )
     with pytest.raises(ServiceValidationError, match="destino|clave de operador"):
-        await hass.services.async_call(DOMAIN, "request", data, blocking=True, return_response=True)
+        await call(data)
+
+
+async def test_read_only_user_can_submit_distribution_from_lovelace(
+    hass, entry, hass_ws_client, hass_read_only_access_token
+):
+    register(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_OPERATOR_TOKEN: "operator-secret", CONF_OPERATOR_URL: BINDING.url}
+    )
+    client = await hass_ws_client(access_token=hass_read_only_access_token)
+    path = "/lot-portions/12/distributions"
+    data = {
+        "command_id": "b6f52620-7170-4b2a-a903-92d337267081",
+        "reason": "Salida de 102",
+        "expected_route_revision": 1,
+        "occurred_on": "2026-12-20",
+        "allocations": [
+            {"destination_id": 4, "quantity": "35"},
+            {"destination_id": 5, "quantity": "65"},
+        ],
+    }
+    reply = {"ok": True, "status": 200, "result": {"remaining_quantity": "0"}}
+    with patch.object(OperatorClient, "request", new=AsyncMock(return_value=reply)) as operator:
+        await client.send_json_auto_id(
+            {
+                "type": "call_service",
+                "domain": DOMAIN,
+                "service": "request",
+                "return_response": True,
+                "service_data": {
+                    "config_entry_id": entry.entry_id,
+                    "method": "POST",
+                    "path": path,
+                    "data": data,
+                },
+            }
+        )
+        result = await client.receive_json()
+        assert result["success"], result
+        assert result["result"]["response"] == reply
+        operator.assert_awaited_once_with("POST", path, data, None)
+
+
+async def test_operator_rejects_missing_unknown_or_inactive_users(hass, entry, hass_read_only_user):
+    register(hass)
+    await hass.auth.async_deactivate_user(hass_read_only_user)
+    for user_id in (None, "unknown", hass_read_only_user.id):
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(
+                DOMAIN,
+                "request",
+                {"config_entry_id": entry.entry_id, "path": "/lots"},
+                blocking=True,
+                return_response=True,
+                context=Context(user_id=user_id),
+            )
 
 
 async def test_operator_transport_preserves_command_and_rejection_without_redirects(

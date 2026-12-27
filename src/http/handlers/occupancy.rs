@@ -18,7 +18,8 @@ pub async fn show(Authenticated(token): Authenticated<ApiToken>) -> laravel::Res
             SELECT p.chamber_id, sum(p.quantity)::text AS quantity,
                 jsonb_agg(jsonb_build_object('id',l.id,'code',l.code,'created_on',l.created_on,
                     'age_days',{today}::date-l.created_on+1,'quantity',p.quantity::text,
-                    'intake',CASE WHEN i.lot_id IS NOT NULL AND (t.lot_id IS NULL OR m.status='cancelled')
+                    'intake',CASE WHEN i.chamber_id=p.chamber_id AND (t.lot_id IS NULL OR m.status='cancelled')
+                        AND (i.destination_id IS NOT NULL OR EXISTS(SELECT 1 FROM initial_stay(l.id) s WHERE s.movement_id IS NULL))
                         THEN jsonb_build_object('due_on',i.due_on,'destination_id',i.destination_id) END)
                     ORDER BY l.created_on,l.id) AS lots
             FROM present p JOIN effective_lots l ON l.id=p.lot_id

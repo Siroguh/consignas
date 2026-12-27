@@ -13,6 +13,7 @@ pub struct StoreWithdrawal {
     expected_revision: i64,
     #[validate(min_value(1))]
     manual_id: i64,
+    ends_on: Option<laravel::time::civil::Date>,
     #[validate(required, max_length(4096))]
     reason: String,
 }
@@ -29,6 +30,7 @@ pub async fn store(
             command_id: input.command_id,
             expected_revision: input.expected_revision,
             manual_id: input.manual_id,
+            ends_on: input.ends_on,
             reason: input.reason,
         },
     )

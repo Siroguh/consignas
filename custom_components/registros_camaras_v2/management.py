@@ -11,9 +11,8 @@ import aiohttp
 import probatio as vol
 from homeassistant.const import CONF_URL
 from homeassistant.core import SupportsResponse
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.service import async_register_admin_service
 
 from .const import CONF_ENTITIES, DOMAIN
 from .recovery import SETTLE_SECONDS
@@ -22,7 +21,7 @@ from .windows import SECONDS
 CONF_OPERATOR_TOKEN = "operator_token"
 CONF_OPERATOR_URL = "operator_url"
 PATH = re.compile(
-    r"/(?:chambers|lots|lot-portions|lot-registrations|incidents|"
+    r"/(?:chambers|occupancy|lots|lot-portions|lot-registrations|incidents|"
     r"movements|sensors|plans|sources|alerts|alert-conditions)(?:/[a-z0-9-]+)*\Z"
 )
 
@@ -99,7 +98,14 @@ class OperatorClient:
 
 
 def register(hass):
+    async def require_user(call):
+        user_id = call.context.user_id
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        if user is None or not user.is_active:
+            raise Unauthorized(context=call.context)
+
     async def recover(call):
+        await require_user(call)
         entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
         if entry is None or entry.domain != DOMAIN or not getattr(entry, "runtime_data", None):
             raise ServiceValidationError("Selecciona una conexión activa de Consignas.")
@@ -123,8 +129,7 @@ def register(hass):
             ) from err
         await runtime.disk(runtime.windows.request_period, entity, start, end)
 
-    async_register_admin_service(
-        hass,
+    hass.services.async_register(
         DOMAIN,
         "recover",
         recover,
@@ -140,6 +145,7 @@ def register(hass):
     )
 
     async def request(call):
+        await require_user(call)
         entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
         if entry is None or entry.domain != DOMAIN:
             raise ServiceValidationError(
@@ -156,8 +162,7 @@ def register(hass):
             call.data["method"], call.data["path"], call.data.get("data"), call.data.get("query")
         )
 
-    async_register_admin_service(
-        hass,
+    hass.services.async_register(
         DOMAIN,
         "request",
         request,

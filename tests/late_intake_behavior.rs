@@ -241,13 +241,81 @@ async fn receive(s: &Setup, code: &str, on: &str, quantity: &str) -> laravel::Re
             code: code.into(),
             quantity: quantity.into(),
             occurred_on: on.parse()?,
-            destination_id: s.destination,
+            destination_id: Some(s.destination),
             reason: "Historical intake investigation".into(),
         },
     )
     .await?["lot_id"]
         .as_i64()
         .unwrap())
+}
+
+#[laravel::test]
+async fn delayed_split_preserves_plan_age_and_exposure_and_identifies_the_incompatible_lot(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-01T10:00:00Z").await?;
+    app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
+    let reference = receive(&s, "OLDER", "2026-10-15", "10").await?;
+    let (_, token) = app::actions::api_tokens::issue(s.actor, "Reparto", false, true, true, 30).await?;
+    let received = app
+        .post("/api/lots")
+        .token(&token)
+        .json(json!({"command_id":str::uuid(),"code":"YOUNGER",
+        "quantity":"100","occurred_on":"2026-11-12","reason":"Recepción en 102"}))
+        .await;
+    received.assert_ok();
+    let lot = received.json()["lot_id"].as_i64().unwrap();
+    let other = db::query!("SELECT id FROM chambers WHERE code='villarroya-01-01-103'")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.post(format!(
+        "/api/lot-portions/{}/distributions",
+        received.json()["portion_id"]
+    ))
+    .token(&token)
+    .json(
+        json!({"command_id":str::uuid(),"expected_route_revision":1,"occurred_on":"2026-12-05",
+            "allocations":[{"destination_id":s.destination,"quantity":"45"},{"destination_id":other,"quantity":"55"}],
+            "reason":"Salida declarada"}),
+    )
+    .await
+    .assert_ok();
+    let destination = chamber_control::current(s.destination).await?;
+    assert_eq!(destination["state"]["reference_lot_id"], reference);
+    assert_eq!(destination["state"]["applied"]["humidity_max"], "77");
+    assert_eq!(chamber_control::current(s.initial).await?["state"]["mode"], "empty");
+    let mismatch = db::query!("SELECT EXISTS(SELECT 1 FROM incidents i JOIN incident_revisions r ON r.incident_id=i.id
+        JOIN incident_lots l ON l.revision_id=r.id WHERE i.chamber_id={s.destination} AND i.category='setpoint_mismatch' AND l.lot_id={lot})")
+        .scalar::<bool>().await?;
+    assert_eq!(mismatch, Some(true));
+    let departure: Timestamp = "2026-12-04T23:00:00Z".parse()?;
+    for (room, arrival) in [(s.initial, false), (s.destination, true)] {
+        let context = deviation_context::build(room, laravel::now().timestamp()).await?;
+        let streams = context
+            .streams
+            .values()
+            .filter(|stream| stream.lot_id == lot)
+            .collect::<Vec<_>>();
+        assert_eq!(streams.len(), 2);
+        for stream in streams {
+            if arrival {
+                assert_eq!(stream.intervals[0].from, departure);
+            } else {
+                assert_eq!(stream.intervals.last().unwrap().to, departure);
+            }
+        }
+    }
+    deviation_processing::run(100).await?;
+    assert_eq!(
+        db::query!("SELECT count(*) FROM alerts WHERE lot_id={lot}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
 }
 
 #[laravel::test]
@@ -313,6 +381,8 @@ async fn late_initial_reception_preserves_the_manual_for_the_real_current_102_lo
         s.initial,
         s.actor,
         &manual_setpoints::Apply {
+            starts_on: None,
+            ends_on: None,
             command_id: str::uuid(),
             expected_revision: state["revision"].as_i64().unwrap(),
             reason: "Current lot manual".into(),
