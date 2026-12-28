@@ -576,13 +576,13 @@ async fn historical_manual_reclassifies_existing_windows_without_editing_measure
     app.post(format!("{path}/manual-setpoints")).token(&s.token).json(json!({
         "command_id":str::uuid(),"expected_revision":state["revision"],"reason":"Ajuste de ayer","starts_on":"2026-12-08",
         "limits":{"temperature_min":"4","temperature_max":"10","humidity_min":"60","humidity_max":"80"}
-    })).await.assert_ok().assert_json_path("state.mode","manual");
+    })).await.assert_ok().assert_json_path("state.mode","manual").assert_json_path("state.applied_at",json!(at));
     app.get(format!("{path}/conditions"))
         .token(&s.token)
         .await
         .assert_ok()
         .assert_json_path("outside_minutes_24h", 0)
-        .assert_json_path("measured_minutes_24h", 610);
+        .assert_json_path("measured_minutes_24h", 5);
     assert_eq!(
         measured,
         db::query!("SELECT jsonb_agg(to_jsonb(w) ORDER BY sensor_id,starts_at) FROM sensor_reading_windows w")

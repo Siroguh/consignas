@@ -29,11 +29,8 @@ pub(super) async fn start(chamber: i64, at: Timestamp, previous: Option<i64>) ->
         return Ok(point);
     }
     let arrival = db::query!(
-        "SELECT h.effective_at FROM chamber_setpoint_history h
-        JOIN effective_lots l ON l.command_id=h.command_id AND l.created_on=h.effective_on
-        JOIN effective_portion_stays p ON p.lot_id=l.id AND p.chamber_id=h.chamber_id
-        WHERE h.chamber_id={chamber} AND h.cause='lot_received' AND h.effective_on={day}
-            AND p.starts_on={day} AND (p.ends_on IS NULL OR p.ends_on>{day}) ORDER BY h.effective_at LIMIT 1"
+        "SELECT starts_at FROM setpoint_stays WHERE chamber_id={chamber} AND starts_on={day}
+            AND starts_at>{at} AND (ends_at IS NULL OR ends_at>starts_at) ORDER BY starts_at LIMIT 1"
     )
     .scalar::<Timestamp>()
     .await?;
@@ -45,15 +42,17 @@ pub(super) async fn start(chamber: i64, at: Timestamp, previous: Option<i64>) ->
 
 pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) -> laravel::Result<Context> {
     let day = at.in_tz(plan_stages::TIMEZONE)?.date();
-    let occupants = db::query!("SELECT p.lot_id,l.created_on,l.revision_id,sum(p.quantity)::text AS quantity,
-        jsonb_agg(p.id ORDER BY p.id) AS portion_ids FROM effective_portion_stays p JOIN effective_lots l ON l.id=p.lot_id
+    let occupants = db::query!(
+        "SELECT p.lot_id,l.created_on,l.revision_id,sum(p.quantity)::text AS quantity,
+        jsonb_agg(p.id ORDER BY p.id) AS portion_ids FROM setpoint_stays p JOIN effective_lots l ON l.id=p.lot_id
         JOIN chambers c ON c.id=p.chamber_id AND c.kind<>'terminal'
-        WHERE p.chamber_id={chamber} AND p.starts_on<={day} AND (p.ends_on IS NULL OR {day}<p.ends_on)
-        AND NOT EXISTS (SELECT 1 FROM chamber_setpoint_history h WHERE h.chamber_id={chamber}
-            AND h.command_id=l.command_id AND h.cause='lot_received' AND h.effective_on=l.created_on AND h.effective_at>{at})
+        WHERE p.chamber_id={chamber} AND p.starts_at<={at} AND (p.ends_at IS NULL OR {at}<p.ends_at)
         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements((SELECT gaps FROM lot_history_revisions WHERE lot_id=p.lot_id
             ORDER BY revision DESC LIMIT 1)) g WHERE (g->>'from')::date<={day} AND {day}<(g->>'to')::date)
-        GROUP BY p.lot_id,l.created_on,l.revision_id ORDER BY p.lot_id").select_as::<Occupant>().await?;
+        GROUP BY p.lot_id,l.created_on,l.revision_id ORDER BY p.lot_id"
+    )
+    .select_as::<Occupant>()
+    .await?;
     let oldest = occupants.iter().map(|p| p.created_on).min();
     let candidates: Vec<_> = occupants
         .iter()
@@ -65,7 +64,7 @@ pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) 
         [only] => Some(*only),
         _ if previous.is_some_and(|id| candidates.contains(&id)) => previous,
         _ => {
-            // A day has no movement times. Retain the recorded choice among tied lots.
+            // Retain the recorded choice among tied lots.
             let chosen = db::query!(
                 "SELECT (h.snapshot->>'reference_lot_id')::bigint FROM effective_setpoint_history h
                 LEFT JOIN production_commands c ON c.id=h.command_id AND c.kind IN ('move','distribute')
@@ -85,15 +84,12 @@ pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) 
 
 async fn boundaries(chamber: i64, from: Timestamp) -> laravel::Result<Vec<Timestamp>> {
     let timezone = plan_stages::TIMEZONE;
-    // Keep original receipt times even after earlier reconstructions supersede the snapshots.
-    db::query!("WITH stays AS (SELECT lot_id,starts_on,ends_on FROM effective_portion_stays WHERE chamber_id={chamber}),
+    db::query!("WITH stays AS (SELECT lot_id,starts_at,ends_at FROM setpoint_stays WHERE chamber_id={chamber}),
         gaps AS (SELECT jsonb_array_elements(gaps) AS g FROM (SELECT DISTINCT ON (lot_id) gaps FROM lot_history_revisions
             WHERE lot_id IN (SELECT lot_id FROM stays) ORDER BY lot_id,revision DESC) latest),
-        dates AS (SELECT starts_on AS d FROM stays UNION SELECT ends_on FROM stays UNION SELECT (g->>'from')::date FROM gaps
-            UNION SELECT (g->>'to')::date FROM gaps),
-        instants AS (SELECT d::timestamp AT TIME ZONE {timezone} AS t FROM dates
-            UNION SELECT h.effective_at FROM chamber_setpoint_history h JOIN effective_lots l ON l.command_id=h.command_id
-            WHERE h.chamber_id={chamber} AND h.cause='lot_received' AND h.effective_on=l.created_on)
+        instants AS (SELECT starts_at AS t FROM stays UNION SELECT ends_at FROM stays
+            UNION SELECT (g->>'from')::timestamp AT TIME ZONE {timezone} FROM gaps
+            UNION SELECT (g->>'to')::timestamp AT TIME ZONE {timezone} FROM gaps)
         SELECT t FROM instants WHERE t>{from} ORDER BY t DESC").select_as::<Timestamp>().await
 }
 

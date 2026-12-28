@@ -622,6 +622,39 @@ async fn late_adjustments_on_the_first_day_start_at_the_recorded_intake(app: App
 }
 
 #[laravel::test]
+async fn replay_keeps_the_setting_when_the_new_lot_arrived_before_the_old_one_left(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let old = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    app.travel(2.days());
+    app.post("/api/lots").token(&s.token)
+        .json(json!({"command_id":str::uuid(),"code":"NEXT","quantity":"10","occurred_on":"2026-12-10","reason":"Entrada"}))
+        .await.assert_ok();
+    app.travel(1.hour());
+    let mut input = movement(s.terminal, "10");
+    input["occurred_on"] = json!("2026-12-10");
+    app.post(format!("/api/lot-portions/{}/movements", old["portion_id"]))
+        .token(&s.token)
+        .json(input)
+        .await
+        .assert_ok();
+    app.travel(1.day());
+    let saved = confirm(&app, &s, "2026-12-09").await;
+    assert_eq!(saved["state"]["applied"]["temperature_min"], "12");
+    assert_eq!(saved["state"]["nominal"]["temperature_min"], "4");
+    assert_eq!(saved["state"]["pending_since"], "2026-12-10T12:00:00Z");
+    app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.participant_count", 1)
+        .assert_json_path("data.1.participant_count", 2)
+        .assert_json_path("data.2.snapshot.mode", "confirmed");
+    Ok(())
+}
+
+#[laravel::test]
 async fn replay_keeps_each_arrival_time_in_an_occupied_chamber(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-11-20", "10").await;
@@ -1549,7 +1582,7 @@ async fn migrating_existing_manual_records_keeps_their_history_and_evidence_guar
     // Restore the pre-migration columns on this test's isolated database copy.
     db::query!(
         "SET CONSTRAINTS ALL IMMEDIATE;
-        DROP VIEW effective_setpoint_history, effective_manual_endings;
+        DROP VIEW setpoint_stays, effective_setpoint_history, effective_manual_endings;
         DROP TABLE setpoint_supersessions;
         ALTER TABLE chamber_setpoint_history DROP COLUMN effective_at;
         ALTER TABLE manual_setpoints DROP COLUMN starts_at;
