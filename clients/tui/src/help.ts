@@ -53,6 +53,7 @@ export function shortcuts(title: string, controls: Control[]): Item[] {
     group('Cámaras y sensores', [
         ['p · s', 'Plan · Consignas'],
         ['c · x', 'Aplicar o retirar consigna manual'],
+        ['X', 'Corregir fecha de retirada anterior'],
         ['i', 'Incidencias de la cámara'],
         ['b · g', 'Planes · Sensores'],
         ['c', 'Catálogo desde la lista'],

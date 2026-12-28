@@ -146,7 +146,16 @@ pub(super) async fn synchronize(
     let mut state = nominal_state(on, &assignment, control.reference_lot_id, &occupants)
         .await?
         .0;
-    if matches!(cause, "manual_withdrawn" | "setpoint_confirmed") {
+    if cause == "manual_withdrawn" {
+        let prior = previous.as_ref().or_abort(409)?;
+        withdraw(
+            &mut state,
+            prior["active_manual_id"].as_i64().or_abort(409)?,
+            &prior["applied"],
+            prior["applied_at"].clone(),
+            now,
+        );
+    } else if cause == "setpoint_confirmed" {
         confirm(&mut state, now);
     } else if cause == "manual_applied" {
         let manual = control.active_manual_id.or_abort(500)?;
@@ -192,6 +201,19 @@ pub(super) fn override_limits(state: &mut Value, manual: i64, limits: &Value, at
     state["applied_at"] = json!(at);
 }
 
+pub(super) fn withdraw(state: &mut Value, manual: i64, limits: &Value, applied_at: Value, at: Timestamp) {
+    if state["reference_lot_id"].is_null() {
+        return;
+    }
+    // Ending the manual override does not change the last physical setting.
+    state["withdrawn_manual_id"] = json!(manual);
+    state["applied"] = limits.clone();
+    state["applied_at"] = applied_at;
+    if state["nominal"].is_object() {
+        state["pending_since"] = json!(at);
+    }
+}
+
 pub(super) fn confirm(state: &mut Value, at: Timestamp) {
     if state["nominal"].is_object() {
         state["mode"] = json!("confirmed");
@@ -217,6 +239,9 @@ pub(super) fn carry(state: &mut Value, previous: Option<&Value>, at: Timestamp) 
     for key in ["applied", "active_manual_id", "applied_at"] {
         state[key] = prior[key].clone();
     }
+    if let Some(id) = prior.get("withdrawn_manual_id") {
+        state["withdrawn_manual_id"] = id.clone();
+    }
     if state["nominal"].is_null() {
         return;
     }
@@ -224,7 +249,10 @@ pub(super) fn carry(state: &mut Value, previous: Option<&Value>, at: Timestamp) 
     if manual {
         state["mode"] = json!("manual");
     }
-    if same_limits(&state["applied"], &state["nominal"]) && (manual || state["applied_at"].is_string()) {
+    if state["withdrawn_manual_id"].is_null()
+        && same_limits(&state["applied"], &state["nominal"])
+        && (manual || state["applied_at"].is_string())
+    {
         if !manual {
             state["mode"] = json!("confirmed");
         }

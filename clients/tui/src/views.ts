@@ -950,7 +950,11 @@ async function room(api: Api, id: number): Promise<Sheet> {
         section('Control climático'),
         {
             ...line('state', limits(s?.applied), { kind: 'setpoints', id }),
-            label: fixed ? 'Salado' : s?.applied && !s.applied_at && !s.active_manual_id ? 'Anterior' : 'Registrada',
+            label: fixed
+                ? 'Salado'
+                : s?.withdrawn_manual_id || (s?.applied && !s.applied_at && !s.active_manual_id)
+                  ? 'Anterior'
+                  : 'Registrada',
         },
         ...(fixed ? [] : [{ ...line('plan', limits(s?.nominal), { kind: 'plan', id }), label: 'Plan' }]),
         ...fields([
@@ -958,7 +962,9 @@ async function room(api: Api, id: number): Promise<Sheet> {
             ...(s?.pending_since
                 ? [field('Pendiente desde', pendingSince(s.pending_since, snapshot.as_of), 'temperature')]
                 : []),
-            ...(s?.applied_at ? [field('Aplicada el', stamp(s.applied_at))] : []),
+            ...(s?.applied_at
+                ? [field(s.withdrawn_manual_id ? 'Último ajuste físico' : 'Aplicada el', stamp(s.applied_at))]
+                : []),
             ...(s?.next_stage_on ? [field('Próxima etapa', day(s.next_stage_on))] : []),
         ]),
         evaluation,

@@ -19,7 +19,7 @@ import {
 import { key, limits, today, type Detail, type Shortcut } from './views';
 
 export function manualKeys(id: number): Shortcut[] {
-    const operation = (withdraw: boolean) =>
+    const operation = (action: 'apply' | 'withdraw' | 'correct') =>
         edit('production', async (api) => {
             const path = `/chambers/${id}` as const;
             const { revision, state, on } = await api.get<{ revision: number; state: State; on: string }>(
@@ -30,43 +30,71 @@ export function manualKeys(id: number): Shortcut[] {
                     label: 'Referencia actual',
                     text: state.reference_lot_id ? `Lote #${state.reference_lot_id}` : 'Sin referencia',
                 },
-                { label: 'Aplicada hoy', text: limits(state.applied), tone: 'accent' },
+                { label: 'Último ajuste', text: limits(state.applied), tone: 'accent' },
                 { text: 'Hoy: al guardar. Días anteriores: 00:00 de Madrid o primera entrada si estaba vacía.' },
             ];
-            if (withdraw) {
-                context.push({ text: 'La retirada aplica la consigna del plan de esa fecha.' });
+            if (action !== 'apply') {
+                context.push({
+                    text: 'El plan quedará pendiente de aplicar. Se conservan los últimos valores hasta el siguiente ajuste o vaciado.',
+                });
+                if (action === 'withdraw') {
+                    const active = state.active_manual_id;
+                    if (!active)
+                        throw Error('No hay consigna manual vigente. Usa X para corregir una retirada anterior.');
+                    const end = date('Retirada', on);
+                    const reason = text('Motivo', 'Retirada de la consigna manual');
+                    return {
+                        title: `Retirar consigna manual #${active} · ${api.chamber(id)}`,
+                        fields: [end, reason],
+                        context,
+                        submitLabel: 'Retirar consigna manual',
+                        submit: (summary) =>
+                            api.send(
+                                `${path}/manual-setpoint-withdrawals`,
+                                {
+                                    expected_revision: revision,
+                                    manual_id: active,
+                                    ends_on: end.value,
+                                    reason: reason.value,
+                                },
+                                summary,
+                            ),
+                    };
+                }
                 type Manual = {
                     id: number;
                     starts_on: string;
                     ending: { effective_on: string } | null;
                     reason: string;
                 };
-                const list = await api.cursor<Manual>(`${path}/manual-setpoints`, {}, 'before');
-                if (!list.length) throw Error('No hay consignas manuales registradas.');
+                const list = (await api.cursor<Manual>(`${path}/manual-setpoints`, {}, 'before')).filter(
+                    (m) => m.ending,
+                );
+                if (!list.length) throw Error('No hay consignas manuales finalizadas.');
                 const manual = choice(
                     'Ajuste',
                     list.map((m) => ({
                         id: m.id,
-                        name: `#${m.id} · ${m.starts_on} → ${m.ending?.effective_on ?? 'vigente'} · ${m.reason}`,
+                        name: `#${m.id} · ${m.starts_on} → ${m.ending!.effective_on} · ${m.reason}`,
                     })),
-                    state.active_manual_id ?? '',
+                    '',
                 );
-                const end = date('Retirada', state.active_manual_id ? on : '');
+                const end = date('Retirada', '');
                 const spec = change(
                     api,
-                    `Retirar consigna manual · ${api.chamber(id)}`,
+                    `Corregir fecha de retirada · ${api.chamber(id)}`,
                     `${path}/manual-setpoint-withdrawals`,
                     [manual, end],
                     () => ({ expected_revision: revision, manual_id: Number(manual.value), ends_on: end.value }),
                     context,
                 );
-                return { ...spec, submitLabel: 'Retirar consigna manual' };
+                return { ...spec, submitLabel: 'Corregir fecha de retirada' };
             }
             const range = climate(state.applied ?? state.nominal);
             const start = date('Inicio', state.nominal ? on : ''),
                 end = date('Retirada opcional', '', true);
             context.push({
-                text: 'Sin retirada: hasta aplicar la consigna del plan, sustituir el ajuste o vaciar la cámara.',
+                text: 'La retirada deja el plan pendiente de aplicar y conserva los últimos valores hasta el siguiente ajuste o vaciado.',
             });
             const spec = change(
                 api,
@@ -120,8 +148,9 @@ export function manualKeys(id: number): Shortcut[] {
     });
     return [
         key('a', 'Aplicar consigna del plan', applyPlan),
-        key('c', 'Consigna manual', operation(false)),
-        key('x', 'Retirar consigna manual', operation(true)),
+        key('c', 'Consigna manual', operation('apply')),
+        key('x', 'Retirar consigna manual', operation('withdraw')),
+        key('X', 'Corregir fecha de retirada', operation('correct')),
     ];
 }
 

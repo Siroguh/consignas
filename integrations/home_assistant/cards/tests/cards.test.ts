@@ -603,7 +603,7 @@ test('Una cámara vacía admite un periodo histórico y la retirada anticipada d
     assert.equal((writes[1]!.data as Data).ends_on, '2026-12-04');
 });
 
-test('Retirar consigna manual identifica el ajuste vigente y la fecha de regreso al plan', async () => {
+test('Retirar consigna manual identifica el ajuste vigente y deja el plan pendiente', async () => {
     const { root, click, submit, writes } = await mount('camera', undefined, {
         '/chambers/30/setpoint': {
             revision: 9,
@@ -622,10 +622,12 @@ test('Retirar consigna manual identifica el ajuste vigente y la fecha de regreso
     assert.equal(root.querySelector('form h3')?.textContent, '#14 · 03/12/2026 → vigente · Ajuste de humedad');
     assert.doesNotMatch(root.textContent!, /Anterior/);
     assert.equal(writes.length, 0);
-    await submit('Retirar consigna manual', { ends_on: '2026-12-14', reason: 'Vuelta al plan' });
+    assert.match(root.textContent!, /quedará pendiente de aplicar/);
+    await submit('Retirar consigna manual', { ends_on: '2026-12-14' });
     assert.equal(writes.length, 1);
     assert.equal(writes[0]!.path, '/chambers/30/manual-setpoint-withdrawals');
     assert.equal((writes[0]!.data as Data).manual_id, 14);
+    assert.equal((writes[0]!.data as Data).reason, 'Retirada de la consigna manual');
     assert.equal((writes[0]!.data as Data).ends_on, '2026-12-14');
 });
 
@@ -647,7 +649,7 @@ test('Cámara manual: compara los límites y muestra el motivo vigente justo ant
             data: [{ id: 14, starts_on: '2026-12-03', reason: 'Ajuste de humedad', ending: null }],
         },
     };
-    const { root, click } = await mount('camera', undefined, reads);
+    const { root, click, submit, writes } = await mount('camera', undefined, reads);
     assert.equal(root.querySelector('.badge')!.textContent!.trim(), 'Consigna manual · 12 días');
     assert.deepEqual(
         Array.from(root.querySelectorAll('.body p'), (p) => p.textContent),
@@ -664,6 +666,35 @@ test('Cámara manual: compara los límites y muestra el motivo vigente justo ant
     assert.equal(root.querySelector('.badge')!.textContent!.trim(), 'Consigna manual');
     assert.doesNotMatch(root.textContent!, /Otro ajuste|Ajuste de humedad/);
     assert.match(root.textContent!, /Siguiente etapa: 13\/01\/2027/);
+    await click('Retirar consigna manual');
+    assert.match(root.textContent!, /Consigna manual vigente #14/);
+    await submit('Retirar consigna manual', {});
+    assert.equal((writes[0]!.data as Data).manual_id, 14);
+    assert.equal((writes[0]!.data as Data).expected_revision, 9);
+});
+
+test('Tras la retirada se distinguen el último ajuste y el plan pendiente', async () => {
+    const { root } = await mount('camera', undefined, {
+        '/chambers/30/setpoint': {
+            revision: 10,
+            on: '2026-12-15',
+            state: {
+                mode: 'pending',
+                withdrawn_manual_id: 14,
+                active_manual_id: null,
+                pending_since: '2026-12-15T10:00:00Z',
+                applied_at: '2026-12-03T11:00:00Z',
+                applied: { ...limits, humidity_max: '80' },
+                nominal: limits,
+                participants: [],
+            },
+        },
+    });
+    assert.equal(root.querySelector('.badge')!.textContent!.trim(), 'Pendiente de aplicar');
+    assert.match(root.textContent!, /Último ajuste físico/);
+    assert.match(root.textContent!, /Consigna anterior/);
+    assert.match(root.textContent!, /Aplicar consigna del plan/);
+    assert.doesNotMatch(root.textContent!, /Retirar consigna manual|Aplicada el/);
 });
 test('La etapa final no tiene plazo y una división conserva la fecha de entrada de las piezas restantes', async () => {
     const { root } = await mount('camera', undefined, {

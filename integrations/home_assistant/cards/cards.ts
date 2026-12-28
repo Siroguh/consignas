@@ -45,6 +45,7 @@ type State = {
     mode: string;
     pending_since?: string;
     applied_at?: string;
+    withdrawn_manual_id?: number;
     applied: Limits | null;
     nominal: Limits | null;
     active_manual_id: number | null;
@@ -991,14 +992,22 @@ abstract class Card extends HTMLElement {
                     'status',
                 ),
             );
-        if (s.applied_at) root.append(element('p', `Aplicada el ${this.time(s.applied_at)}`));
+        if (s.applied_at)
+            root.append(
+                element(
+                    'p',
+                    `${s.withdrawn_manual_id ? 'Último ajuste físico' : 'Aplicada el'} ${this.time(s.applied_at)}`,
+                ),
+            );
         if (s.mode === 'fixed') {
             root.append(setpointColumn('Durante toda la estancia', s.applied));
         } else if (s.applied || s.nominal) {
             const comparison = element('div', undefined, 'metrics');
             comparison.append(
                 setpointColumn(
-                    s.applied && !s.applied_at && !s.active_manual_id ? 'Consigna anterior' : 'Aplicada',
+                    s.withdrawn_manual_id || (s.applied && !s.applied_at && !s.active_manual_id)
+                        ? 'Consigna anterior'
+                        : 'Aplicada',
                     s.applied,
                 ),
                 setpointColumn('Según el plan', s.nominal),
@@ -1040,7 +1049,7 @@ abstract class Card extends HTMLElement {
                         const f = element('form');
                         f.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
-                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. El ajuste se mantiene hasta que apliques la consigna del plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. Si indicas una retirada, el plan quedará pendiente de aplicar desde esa fecha. Se conservarán los últimos valores hasta el siguiente ajuste o vaciado.</p>
                             ${limitsMarkup}${reason}<button class="primary">Aplicar</button>`;
                         const start = f.querySelector<HTMLInputElement>('[name=starts_on]')!;
                         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
@@ -1069,10 +1078,11 @@ abstract class Card extends HTMLElement {
                     }),
                 ),
             );
-        if (adjustable && manual)
+        const activeId = s.active_manual_id;
+        if (adjustable && activeId)
             actions.append(
                 button('Retirar consigna manual', () =>
-                    this.open(async () => this.withdrawal(path, on, snapshot.revision, manual)),
+                    this.open(async () => this.withdrawal(path, on, snapshot.revision, activeId, manual)),
                 ),
             );
         if (adjustable)
@@ -1141,18 +1151,21 @@ abstract class Card extends HTMLElement {
         const until = m.ending ? calendarDate(String(m.ending.effective_on)) : 'vigente';
         return `#${m.id} · ${calendarDate(m.starts_on)} → ${until} · ${m.reason}`;
     }
-    withdrawal(path: string, on: string, revision: number, m: Manual) {
+    withdrawal(path: string, on: string, revision: number, id: number, m?: Manual) {
         const f = element('form');
-        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se registrará la vuelta a la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">${m.ending ? 'Corregir fecha de retirada' : 'Retirar consigna manual'}</button>`;
-        f.prepend(element('h3', this.manualLabel(m)));
+        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>La consigna del plan quedará pendiente de aplicar. Se conservarán los últimos valores hasta el siguiente ajuste o vaciado.</p><p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">${m?.ending ? 'Corregir fecha de retirada' : 'Retirar consigna manual'}</button>`;
+        f.prepend(element('h3', m ? this.manualLabel(m) : `Consigna manual vigente #${id}`));
         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
-        end.min = m.starts_on;
-        end.max = m.ending ? String(m.ending.effective_on) : on;
-        if (!m.ending) end.value = on;
+        if (m) end.min = m.starts_on;
+        end.max = m?.ending ? String(m.ending.effective_on) : on;
+        if (!m?.ending) {
+            end.value = on;
+            f.querySelector<HTMLInputElement>('[name=reason]')!.value = 'Retirada de la consigna manual';
+        }
         f.onsubmit = (e) => {
             e.preventDefault();
             void this.save(path + '/manual-setpoint-withdrawals', {
-                manual_id: m.id,
+                manual_id: id,
                 ends_on: end.value,
                 reason: value(f, 'reason'),
                 expected_revision: revision,
@@ -1172,7 +1185,7 @@ abstract class Card extends HTMLElement {
             const label = this.manualLabel(m);
             root.append(
                 m.ending
-                    ? button(label, () => this.open(async () => this.withdrawal(path, on, revision, m)))
+                    ? button(label, () => this.open(async () => this.withdrawal(path, on, revision, m.id, m)))
                     : element('p', label),
             );
         }

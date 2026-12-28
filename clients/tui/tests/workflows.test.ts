@@ -63,7 +63,7 @@ test('la 102 muestra la consigna fija sin atajos de aplicación, retirada ni edi
     expect(JSON.stringify(room.stats)).toContain('Fija de salado');
     expect(JSON.stringify(room.rows)).toContain('1–3 °C  80–100 %');
     for (const page of [room, await load(api, { kind: 'setpoints', id: 1 })]) {
-        expect(page.keys?.some((k) => ['a', 'c', 'x'].includes(k.key))).toBe(false);
+        expect(page.keys?.some((k) => ['a', 'c', 'x', 'X'].includes(k.key))).toBe(false);
     }
     expect(planKeys(api, 1, 7).some((k) => k.key === 'e')).toBe(false);
     expect(shortcut({ keys: planKeys(api, 1) }, 'd')).toMatchObject({ kind: 'draft', chamber: 1 });
@@ -470,6 +470,26 @@ test('aplicar la consigna consulta el paso de esa fecha y solo escribe al aplica
     ]);
 });
 
+test('x retira únicamente la consigna vigente sin elegir un ajuste del historial', async () => {
+    const { api, writes } = client((path) => {
+        expect(path).toBe('/chambers/1/setpoint');
+        return { revision: 9, on: '2026-03-10', state: { mode: 'manual', active_manual_id: 14 } };
+    }, true);
+    await submit(api, shortcut({ keys: manualKeys(1) }, 'x'));
+    expect(writes).toEqual([
+        {
+            path: '/chambers/1/manual-setpoint-withdrawals',
+            method: 'POST',
+            body: {
+                manual_id: 14,
+                expected_revision: 9,
+                ends_on: '2026-03-10',
+                reason: 'Retirada de la consigna manual',
+            },
+        },
+    ]);
+});
+
 test('a now empty chamber accepts a historical adjustment and an earlier withdrawal', async () => {
     const { api, writes } = client(
         (path) =>
@@ -484,7 +504,7 @@ test('a now empty chamber accepts a historical adjustment and an earlier withdra
     );
     const menu = { keys: manualKeys(1) };
     await submit(api, shortcut(menu, 'c'), '4', '6', '50', '80', '2026-03-01', '2026-03-06', 'Ajuste');
-    await submit(api, shortcut(menu, 'x'), '5', '2026-03-05', 'Retirada');
+    await submit(api, shortcut(menu, 'X'), '5', '2026-03-05', 'Retirada');
     expect(writes[0]?.body).toMatchObject({
         expected_revision: 9,
         starts_on: '2026-03-01',

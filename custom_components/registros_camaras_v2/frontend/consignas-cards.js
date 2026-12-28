@@ -630,10 +630,10 @@ var A = class extends HTMLElement {
 			let e = document.createElement("ha-icon");
 			e.setAttribute("icon", s.pending_since ? "mdi:clock-outline" : s.mode === "confirmed" ? "mdi:check-circle-outline" : "mdi:hand-back-right-outline"), e.setAttribute("aria-hidden", "true"), e.style.color = s.mode === "confirmed" && !o.outside_plan ? "var(--success-color)" : "var(--warning-color)", y.prepend(e, " ");
 		}
-		if (h && y.append(` · ${p(f(h.starts_on, u))}`), t.append(y), o.outside_plan && t.append(c("p", "Consigna fuera del rango de uno o más lotes.", "status")), s.pending_since && t.append(c("p", `${s.mode === "manual" ? "Cambio pendiente desde" : "Desde"} ${this.time(s.pending_since)} · ${m(s.pending_since)}`, "status")), s.applied_at && t.append(c("p", `Aplicada el ${this.time(s.applied_at)}`)), s.mode === "fixed") t.append(O("Durante toda la estancia", s.applied));
+		if (h && y.append(` · ${p(f(h.starts_on, u))}`), t.append(y), o.outside_plan && t.append(c("p", "Consigna fuera del rango de uno o más lotes.", "status")), s.pending_since && t.append(c("p", `${s.mode === "manual" ? "Cambio pendiente desde" : "Desde"} ${this.time(s.pending_since)} · ${m(s.pending_since)}`, "status")), s.applied_at && t.append(c("p", `${s.withdrawn_manual_id ? "Último ajuste físico" : "Aplicada el"} ${this.time(s.applied_at)}`)), s.mode === "fixed") t.append(O("Durante toda la estancia", s.applied));
 		else if (s.applied || s.nominal) {
 			let e = c("div", void 0, "metrics");
-			e.append(O(s.applied && !s.applied_at && !s.active_manual_id ? "Consigna anterior" : "Aplicada", s.applied), O("Según el plan", s.nominal)), t.append(e);
+			e.append(O(s.withdrawn_manual_id || s.applied && !s.applied_at && !s.active_manual_id ? "Consigna anterior" : "Aplicada", s.applied), O("Según el plan", s.nominal)), t.append(e);
 		}
 		g && t.append(g), s.mode === "manual" && t.append(c("p", `Motivo: ${h?.reason || "no disponible"}`, "status")), s.next_stage_on && t.append(c("p", `Siguiente etapa: ${r(s.next_stage_on)}`));
 		let b = s.participants.reduce((e, t) => e + BigInt(t.quantity.split(".")[0]), 0n), x = s.participants.length;
@@ -647,11 +647,11 @@ var A = class extends HTMLElement {
 			r.lot_id === s.reference_lot_id && i.push("Referencia"), t.append(l(i.filter(Boolean).join(" · "), () => this.open(() => this.lot(r.lot_id)), "link"), c("br"));
 		}
 		let S = c("div", void 0, "actions");
-		return S.append(l("Reglas de cámara", () => this.open(() => this.chamberRules(e))), l("Alertas de cámara", () => this.open(() => this.alerts(!0, void 0, e.id)))), e.code === a && S.append(l("Alertas por lote en salado", () => this.open(() => this.plan(e)))), d && S.append(l("Plan de la cámara", () => this.open(() => this.plan(e))), l(s.nominal ? "Aplicar consigna del plan" : "Aplicar consigna del plan de otra fecha", () => this.open(() => this.applyPlan(e, u, !!s.nominal)), s.nominal && s.mode !== "confirmed" ? "primary" : ""), l(s.nominal ? "Aplicar otros valores" : "Registrar consigna pasada", () => this.open(async () => {
+		S.append(l("Reglas de cámara", () => this.open(() => this.chamberRules(e))), l("Alertas de cámara", () => this.open(() => this.alerts(!0, void 0, e.id)))), e.code === a && S.append(l("Alertas por lote en salado", () => this.open(() => this.plan(e)))), d && S.append(l("Plan de la cámara", () => this.open(() => this.plan(e))), l(s.nominal ? "Aplicar consigna del plan" : "Aplicar consigna del plan de otra fecha", () => this.open(() => this.applyPlan(e, u, !!s.nominal)), s.nominal && s.mode !== "confirmed" ? "primary" : ""), l(s.nominal ? "Aplicar otros valores" : "Registrar consigna pasada", () => this.open(async () => {
 			let e = c("form");
 			e.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
-                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. El ajuste se mantiene hasta que apliques la consigna del plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. Si indicas una retirada, el plan quedará pendiente de aplicar desde esa fecha. Se conservarán los últimos valores hasta el siguiente ajuste o vaciado.</p>
                             ${w}${E}<button class="primary">Aplicar</button>`;
 			let t = e.querySelector("[name=starts_on]"), n = e.querySelector("[name=ends_on]");
 			return t.max = n.max = u, s.nominal && (t.value = u, T(e, s.applied ?? s.nominal)), e.oninput = () => n.setCustomValidity(""), e.onsubmit = (r) => {
@@ -663,7 +663,9 @@ var A = class extends HTMLElement {
 					expected_revision: o.revision
 				});
 			}, e;
-		}))), d && h && S.append(l("Retirar consigna manual", () => this.open(async () => this.withdrawal(i, u, o.revision, h)))), d && S.append(l("Historial de consignas manuales", () => this.open(() => this.withdrawals(i, u, o.revision)))), t.append(S), t;
+		})));
+		let A = s.active_manual_id;
+		return d && A && S.append(l("Retirar consigna manual", () => this.open(async () => this.withdrawal(i, u, o.revision, A, h)))), d && S.append(l("Historial de consignas manuales", () => this.open(() => this.withdrawals(i, u, o.revision)))), t.append(S), t;
 	}
 	async applyPlan(e, t, n) {
 		let i = `/chambers/${e.id}/setpoint-confirmations`, a = c("form");
@@ -697,18 +699,18 @@ var A = class extends HTMLElement {
 		let t = e.ending ? r(String(e.ending.effective_on)) : "vigente";
 		return `#${e.id} · ${r(e.starts_on)} → ${t} · ${e.reason}`;
 	}
-	withdrawal(e, t, n, r) {
-		let i = c("form");
-		i.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se registrará la vuelta a la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${E}<button class="primary">${r.ending ? "Corregir fecha de retirada" : "Retirar consigna manual"}</button>`, i.prepend(c("h3", this.manualLabel(r)));
-		let a = i.querySelector("[name=ends_on]");
-		return a.min = r.starts_on, a.max = r.ending ? String(r.ending.effective_on) : t, r.ending || (a.value = t), i.onsubmit = (t) => {
+	withdrawal(e, t, n, r, i) {
+		let a = c("form");
+		a.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>La consigna del plan quedará pendiente de aplicar. Se conservarán los últimos valores hasta el siguiente ajuste o vaciado.</p><p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${E}<button class="primary">${i?.ending ? "Corregir fecha de retirada" : "Retirar consigna manual"}</button>`, a.prepend(c("h3", i ? this.manualLabel(i) : `Consigna manual vigente #${r}`));
+		let o = a.querySelector("[name=ends_on]");
+		return i && (o.min = i.starts_on), o.max = i?.ending ? String(i.ending.effective_on) : t, i?.ending || (o.value = t, a.querySelector("[name=reason]").value = "Retirada de la consigna manual"), a.onsubmit = (t) => {
 			t.preventDefault(), this.save(e + "/manual-setpoint-withdrawals", {
-				manual_id: r.id,
-				ends_on: a.value,
-				reason: _(i, "reason"),
+				manual_id: r,
+				ends_on: o.value,
+				reason: _(a, "reason"),
 				expected_revision: n
 			});
-		}, i;
+		}, a;
 	}
 	async withdrawals(e, t, n, r) {
 		let i = await this.client.get(e + "/manual-setpoints", {
@@ -718,7 +720,7 @@ var A = class extends HTMLElement {
 		a.append(c("h3", "Consignas manuales")), i.data.length || a.append(c("p", "No hay consignas manuales registradas."));
 		for (let r of i.data) {
 			let i = this.manualLabel(r);
-			a.append(r.ending ? l(i, () => this.open(async () => this.withdrawal(e, t, n, r))) : c("p", i));
+			a.append(r.ending ? l(i, () => this.open(async () => this.withdrawal(e, t, n, r.id, r))) : c("p", i));
 		}
 		return i.next_before && a.append(l("Anteriores", () => this.open(() => this.withdrawals(e, t, n, i.next_before)))), a;
 	}

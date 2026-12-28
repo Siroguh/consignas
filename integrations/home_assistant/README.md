@@ -23,7 +23,9 @@ La **102 Salado** mantiene 1–3 °C y 80–100 % HR durante toda la estancia, i
 
 En las demás cámaras, compara **Aplicada** con **Según el plan**. Tras ajustar el equipo, pulsa **Aplicar consigna del plan**, indica la **Fecha de ajuste**, revisa los valores de ese día y pulsa **Aplicar**. Para otros límites usa **Aplicar otros valores**. La tarjeta registra lo que hiciste en la cámara; no acciona el equipo.
 
-Hoy cuenta desde el momento de guardar. Para un día anterior se usa la medianoche de Madrid o la primera recepción si la cámara estaba vacía. Se respetan las intervenciones posteriores. Los cambios de etapa, plan o lote de referencia conservan el ajuste anterior hasta que registres el cambio o se vacíe la cámara. **Retirar consigna manual** abre el ajuste vigente para registrar la vuelta al plan. **Historial de consignas manuales** permite consultar ajustes anteriores y corregir su fecha de retirada. Si hoy está vacía, usa **Aplicar consigna del plan de otra fecha** para registrar una intervención durante una estancia conocida.
+Hoy cuenta desde el momento de guardar. Para un día anterior se usa la medianoche de Madrid o la primera recepción si la cámara estaba vacía. Se respetan las intervenciones posteriores. Los cambios de etapa, plan o lote de referencia conservan el ajuste anterior hasta que registres el cambio o se vacíe la cámara. Si hoy está vacía, usa **Aplicar consigna del plan de otra fecha** para registrar una intervención durante una estancia conocida.
+
+**Retirar consigna manual** termina el ajuste manual vigente y deja la consigna del plan **pendiente de aplicar**. La cámara conserva los últimos valores físicos. Si ya has ajustado el equipo al plan, basta con **Aplicar consigna del plan**. **Historial de consignas manuales** permite consultar ajustes anteriores y corregir su fecha de retirada.
 
 ## Alertas
 

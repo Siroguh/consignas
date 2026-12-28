@@ -484,7 +484,12 @@ async fn a_late_withdrawal_shortens_an_ended_manual_without_moving_the_later_one
         .assert_json_path("data.status", "closed")
         .assert_json_path("data.new_evidence_since_closure", true)
         .assert_json_path("data.ended_on", "2026-12-10");
-    app.assert_database_count("incidents", 2).await;
+    app.assert_database_count("incidents", 3).await;
+    app.assert_database_has(
+        "incidents",
+        json!({"category":"setpoint_mismatch","chamber_id":s.chamber}),
+    )
+    .await;
     app.assert_database_count("manual_setpoint_endings", 2).await;
     let list = format!("/api/chambers/{}/manual-setpoints", s.chamber);
     app.get(&list)
@@ -584,8 +589,12 @@ async fn backdated_replacement_and_withdrawal_update_live_control_without_revivi
         .json(removal)
         .await
         .assert_ok()
-        .assert_json_path("state.mode", "confirmed")
-        .assert_json_path("state.applied.temperature_min", "12")
+        .assert_json_path("state.mode", "pending")
+        .assert_json_path("state.active_manual_id", Value::Null)
+        .assert_json_path("state.pending_since", "2026-12-12T23:00:00Z")
+        .assert_json_path("state.applied_at", saved["effective_at"].clone())
+        .assert_json_path("state.applied.temperature_min", "19")
+        .assert_json_path("state.nominal.temperature_min", "12")
         .json();
     let live = current(&app, &s, s.chamber).await;
     assert_eq!(live["revision"], receipt["revision"]);
@@ -843,15 +852,69 @@ async fn correcting_a_withdrawal_does_not_confirm_the_next_stage(app: Applicatio
     let manual = apply(&app, &s).await;
     app.travel(7.days());
     let path = format!("/api/chambers/{}/manual-setpoint-withdrawals", s.chamber);
-    for (date, mode, min) in [("2026-12-13", "confirmed", "12"), ("2026-12-10", "pending", "4")] {
+    for (date, since) in [
+        ("2026-12-13", "2026-12-12T23:00:00Z"),
+        ("2026-12-10", "2026-12-10T23:00:00Z"),
+    ] {
         let revision = current(&app, &s, s.chamber).await["revision"].clone();
-        app.post(&path).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":revision,"reason":"Vuelta al plan","manual_id":manual["manual_id"],"ends_on":date})).await.assert_ok()
-            .assert_json_path("state.applied.temperature_min",min).assert_json_path("state.mode",mode);
+        app.post(&path).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":revision,"reason":"Fin de ajuste","manual_id":manual["manual_id"],"ends_on":date})).await.assert_ok()
+            .assert_json_path("state.applied.temperature_min","17").assert_json_path("state.mode","pending")
+            .assert_json_path("state.pending_since",since);
     }
     assert_eq!(
         current(&app, &s, s.chamber).await["state"]["pending_since"],
         "2026-12-10T23:00:00Z"
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn withdrawing_matching_limits_stays_pending_until_the_operator_applies_the_plan(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let initial = current(&app, &s, s.chamber).await;
+    let mut body = manual(initial["revision"].as_i64().unwrap(), "12");
+    body["limits"] = initial["state"]["nominal"].clone();
+    let applied = app
+        .post(format!("/api/chambers/{}/manual-setpoints", s.chamber))
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .json();
+    app.travel(1.hour());
+    let path = format!("/api/chambers/{}/manual-setpoint-withdrawals", s.chamber);
+    let withdrawal = json!({"manual_id":applied["manual_id"],"expected_revision":applied["revision"],"command_id":str::uuid(),"reason":"Fin de ajuste"});
+    let withdrawn = app
+        .post(&path)
+        .token(&s.token)
+        .json(withdrawal.clone())
+        .await
+        .assert_ok()
+        .json();
+    app.travel(1.day());
+    let live = current(&app, &s, s.chamber).await;
+    assert_eq!(live["state"], withdrawn["state"]);
+    assert_eq!(live["state"]["mode"], "pending");
+    assert_eq!(live["state"]["pending_since"], withdrawn["effective_at"]);
+    assert_eq!(live["state"]["applied_at"], applied["effective_at"]);
+    assert_eq!(live["state"]["withdrawn_manual_id"], applied["manual_id"]);
+    assert_eq!(
+        app.post(&path)
+            .token(&s.token)
+            .json(withdrawal)
+            .await
+            .assert_ok()
+            .json(),
+        withdrawn
+    );
+    let plan = confirm(&app, &s, "2026-12-09").await;
+    assert_eq!(plan["state"]["mode"], "confirmed");
+    assert!(plan["state"]["pending_since"].is_null());
+    assert!(plan["state"]["withdrawn_manual_id"].is_null());
+    assert_eq!(plan["state"]["applied_at"], plan["effective_at"]);
     Ok(())
 }
 
@@ -1038,7 +1101,11 @@ async fn a_historical_adjustment_respects_an_operators_tied_reference_and_a_late
         .json(body)
         .await
         .assert_ok()
-        .assert_json_path("state", saved["state"].clone());
+        .assert_json_path("state.mode", "pending")
+        .assert_json_path("state.pending_since", saved["effective_at"].clone())
+        .assert_json_path("state.active_manual_id", Value::Null)
+        .assert_json_path("state.applied.temperature_min", "19")
+        .assert_json_path("state.applied_at", "2026-12-08T23:00:00Z");
     app.get(&path)
         .token(&s.token)
         .await
@@ -1098,7 +1165,8 @@ async fn impossible_manual_periods_roll_back_and_a_completed_period_never_become
         .assert_json_path("data.0.ending.effective_on", "2026-12-10");
     let after = current(&app, &s, s.chamber).await;
     assert!(after["state"]["active_manual_id"].is_null());
-    assert_eq!(after["state"]["applied"]["temperature_min"], "4");
+    assert_eq!(after["state"]["applied"]["temperature_min"], "17");
+    assert_eq!(after["state"]["applied_at"], "2026-12-08T23:00:00Z");
     assert_eq!(after["state"]["nominal"], before["state"]["nominal"]);
     assert_eq!(after["state"]["mode"], "pending");
     Ok(())
@@ -1198,7 +1266,8 @@ async fn manual_persists_across_stages_until_explicit_replacement_or_withdrawal(
         final_manual["state"]["active_manual_id"]
     );
     let body = json!({"command_id":str::uuid(), "expected_revision":replaced["revision"],
-        "manual_id":replaced["state"]["active_manual_id"], "reason":"Return to programmed limits"});
+        "manual_id":replaced["state"]["active_manual_id"], "reason":"Fin de ajuste"});
+    app.travel(1.hour());
     let response = app
         .post(format!("/api/chambers/{}/manual-setpoint-withdrawals", s.chamber))
         .token(&s.token)
@@ -1206,8 +1275,15 @@ async fn manual_persists_across_stages_until_explicit_replacement_or_withdrawal(
         .await;
     response
         .assert_ok()
-        .assert_json_path("state.mode", "confirmed")
-        .assert_json_path("state.applied.temperature_min", "12");
+        .assert_json_path("state.mode", "pending")
+        .assert_json_path("state.active_manual_id", Value::Null)
+        .assert_json_path("state.applied", replaced["state"]["applied"].clone())
+        .assert_json_path("state.applied_at", replaced["effective_at"].clone())
+        .assert_json_path("state.pending_since", response.json()["effective_at"].clone())
+        .assert_json_path("state.nominal.temperature_min", "12");
+    let pending = current(&app, &s, s.chamber).await;
+    assert_eq!(pending["state"], response.json()["state"]);
+    assert_eq!(pending["outside_plan"], true);
     app.post(format!("/api/chambers/{}/manual-setpoint-withdrawals", s.chamber))
         .token(&s.token)
         .json(body)
@@ -2152,7 +2228,13 @@ async fn ending_a_manual_incident_preserves_its_management_status_and_actions(ap
         .await
         .assert_ok()
         .assert_json_path("data.0.description", "Anotado por el operador.");
-    app.assert_database_count("incidents", 1).await;
+    app.assert_database_count("incidents", 2).await;
+    app.get("/api/incidents?fact_status=active")
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.category", "setpoint_mismatch");
     Ok(())
 }
 
@@ -2173,6 +2255,8 @@ async fn repeated_replay_does_not_restore_a_deleted_mismatch_after_a_split(app: 
     for (from, to) in [("2026-12-09", "2026-12-10"), ("2026-12-12", "2026-12-13")] {
         let state = current(&app, &s, s.chamber).await;
         let mut body = manual(state["revision"].as_i64().unwrap(), "17");
+        // Only the younger lot is incompatible, including after the manual override ends.
+        body["limits"] = json!({"temperature_min":"17","temperature_max":"18","humidity_min":"70","humidity_max":"75"});
         body["starts_on"] = json!(from);
         body["ends_on"] = json!(to);
         app.post(&path).token(&s.token).json(body).await.assert_ok();
