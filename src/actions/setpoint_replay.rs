@@ -1,9 +1,4 @@
-use laravel::{
-    db,
-    prelude::*,
-    time::{Timestamp, civil::Date},
-    validation::invalid,
-};
+use laravel::{db, prelude::*, time::Timestamp, validation::invalid};
 use serde_json::{Value, json};
 
 use super::{
@@ -18,23 +13,46 @@ pub(super) enum Operation {
         end: Option<Timestamp>,
     },
     Withdraw(i64),
+    Confirm,
 }
 
 pub(super) struct Context {
-    at: Timestamp,
+    pub at: Timestamp,
     pub state: Value,
     next: Option<Timestamp>,
 }
 
+pub(super) async fn start(chamber: i64, at: Timestamp, previous: Option<i64>) -> laravel::Result<Context> {
+    let point = context(chamber, at, previous).await?;
+    let day = at.in_tz(plan_stages::TIMEZONE)?.date();
+    if point.state["mode"] != "empty" || day == production_commands::today()? {
+        return Ok(point);
+    }
+    let arrival = db::query!(
+        "SELECT starts_at FROM setpoint_stays WHERE chamber_id={chamber} AND starts_on={day}
+            AND starts_at>{at} AND (ends_at IS NULL OR ends_at>starts_at) ORDER BY starts_at LIMIT 1"
+    )
+    .scalar::<Timestamp>()
+    .await?;
+    match arrival {
+        Some(t) => context(chamber, t, None).await,
+        None => Ok(point),
+    }
+}
+
 pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) -> laravel::Result<Context> {
     let day = at.in_tz(plan_stages::TIMEZONE)?.date();
-    let occupants = db::query!("SELECT p.lot_id,l.created_on,l.revision_id,sum(p.quantity)::text AS quantity,
-        jsonb_agg(p.id ORDER BY p.id) AS portion_ids FROM effective_portion_stays p JOIN effective_lots l ON l.id=p.lot_id
+    let occupants = db::query!(
+        "SELECT p.lot_id,l.created_on,l.revision_id,sum(p.quantity)::text AS quantity,
+        jsonb_agg(p.id ORDER BY p.id) AS portion_ids FROM setpoint_stays p JOIN effective_lots l ON l.id=p.lot_id
         JOIN chambers c ON c.id=p.chamber_id AND c.kind<>'terminal'
-        WHERE p.chamber_id={chamber} AND p.starts_on<={day} AND (p.ends_on IS NULL OR {day}<p.ends_on)
+        WHERE p.chamber_id={chamber} AND p.starts_at<={at} AND (p.ends_at IS NULL OR {at}<p.ends_at)
         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements((SELECT gaps FROM lot_history_revisions WHERE lot_id=p.lot_id
             ORDER BY revision DESC LIMIT 1)) g WHERE (g->>'from')::date<={day} AND {day}<(g->>'to')::date)
-        GROUP BY p.lot_id,l.created_on,l.revision_id ORDER BY p.lot_id").select_as::<Occupant>().await?;
+        GROUP BY p.lot_id,l.created_on,l.revision_id ORDER BY p.lot_id"
+    )
+    .select_as::<Occupant>()
+    .await?;
     let oldest = occupants.iter().map(|p| p.created_on).min();
     let candidates: Vec<_> = occupants
         .iter()
@@ -46,7 +64,7 @@ pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) 
         [only] => Some(*only),
         _ if previous.is_some_and(|id| candidates.contains(&id)) => previous,
         _ => {
-            // A day has no movement times. Retain the recorded choice among tied lots.
+            // Retain the recorded choice among tied lots.
             let chosen = db::query!(
                 "SELECT (h.snapshot->>'reference_lot_id')::bigint FROM effective_setpoint_history h
                 LEFT JOIN production_commands c ON c.id=h.command_id AND c.kind IN ('move','distribute')
@@ -65,43 +83,21 @@ pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) 
 }
 
 async fn boundaries(chamber: i64, from: Timestamp) -> laravel::Result<Vec<Timestamp>> {
-    let first = from.in_tz(plan_stages::TIMEZONE)?.date();
-    let dates = db::query!("WITH stays AS (SELECT lot_id,starts_on,ends_on FROM effective_portion_stays WHERE chamber_id={chamber}),
+    let timezone = plan_stages::TIMEZONE;
+    db::query!("WITH stays AS (SELECT lot_id,starts_at,ends_at FROM setpoint_stays WHERE chamber_id={chamber}),
         gaps AS (SELECT jsonb_array_elements(gaps) AS g FROM (SELECT DISTINCT ON (lot_id) gaps FROM lot_history_revisions
             WHERE lot_id IN (SELECT lot_id FROM stays) ORDER BY lot_id,revision DESC) latest),
-        dates AS (SELECT starts_on AS d FROM stays UNION SELECT ends_on FROM stays UNION SELECT (g->>'from')::date FROM gaps
-            UNION SELECT (g->>'to')::date FROM gaps)
-        SELECT d FROM dates WHERE d>{first} ORDER BY d DESC").select_as::<Date>().await?;
-    dates.into_iter().map(plan_stages::midnight).collect()
+        instants AS (SELECT starts_at AS t FROM stays UNION SELECT ends_at FROM stays
+            UNION SELECT (g->>'from')::timestamp AT TIME ZONE {timezone} FROM gaps
+            UNION SELECT (g->>'to')::timestamp AT TIME ZONE {timezone} FROM gaps)
+        SELECT t FROM instants WHERE t>{from} ORDER BY t DESC").select_as::<Timestamp>().await
 }
 
 #[derive(db::FromRow)]
 struct Prior {
     id: i64,
     starts_at: Timestamp,
-    effective_at: Option<Timestamp>,
-    cause: Option<String>,
-}
-
-fn expiry(initial: &Value, state: &Value) -> Option<&'static str> {
-    if initial["plan_version_id"] != state["plan_version_id"] {
-        return Some("plan_changed");
-    }
-    if state["reference_lot_id"].is_null() {
-        return Some("empty");
-    }
-    if initial["reference_lot_id"] != state["reference_lot_id"] {
-        let remains = state["participants"]
-            .as_array()?
-            .iter()
-            .any(|p| p["lot_id"] == initial["reference_lot_id"]);
-        return Some(if remains {
-            "reference_replaced"
-        } else {
-            "reference_departed"
-        });
-    }
-    (initial["step_id"] != state["step_id"]).then_some("stage_changed")
+    ending_command: Option<i64>,
 }
 
 pub(super) async fn record(
@@ -120,11 +116,15 @@ pub(super) async fn record(
     let today = production_commands::today()?;
     let (new, requested_end) = match &operation {
         Operation::Apply { manual, end, .. } => (Some(*manual), *end),
-        Operation::Withdraw(_) => (None, None),
+        Operation::Withdraw(_) | Operation::Confirm => (None, None),
     };
-    let prior=db::query!("SELECT m.id,m.starts_at,e.effective_at,e.cause FROM manual_setpoints m LEFT JOIN effective_manual_endings e ON e.manual_id=m.id
+    let prior = db::query!(
+        "SELECT m.id,m.starts_at,e.command_id AS ending_command FROM manual_setpoints m LEFT JOIN effective_manual_endings e ON e.manual_id=m.id
         WHERE m.chamber_id={chamber} AND m.id IS DISTINCT FROM {new}::bigint AND m.starts_at<={from}
-        AND (e.effective_at IS NULL OR e.effective_at>{from}) ORDER BY m.starts_at DESC,m.id DESC LIMIT 1").select_one_as::<Prior>().await?;
+        AND (e.effective_at IS NULL OR e.effective_at>{from}) ORDER BY m.starts_at DESC,m.id DESC LIMIT 1"
+    )
+    .select_one_as::<Prior>()
+    .await?;
     if let Operation::Withdraw(id) = operation
         && prior.as_ref().is_none_or(|p| p.id != id || p.starts_at >= from)
     {
@@ -140,94 +140,100 @@ pub(super) async fn record(
         )
         .await?;
     }
+    let corrected = match operation {
+        Operation::Withdraw(_) => prior.as_ref().and_then(|p| p.ending_command),
+        _ => None,
+    };
+    // A later independent decision is a hard boundary, even if its limits match the new ones.
     let replacement = db::query!(
-        "SELECT starts_at FROM manual_setpoints WHERE chamber_id={chamber} AND starts_at>{from}
-        ORDER BY starts_at,id LIMIT 1"
+        "SELECT h.effective_at,CASE WHEN m.id IS NOT NULL THEN 'manual_applied'
+            WHEN h.snapshot->>'mode'='empty' THEN 'empty' ELSE h.cause END
+        FROM effective_setpoint_history h LEFT JOIN manual_setpoints m ON m.chamber_id=h.chamber_id
+            AND m.id=(h.snapshot->>'active_manual_id')::bigint AND m.starts_at=h.effective_at
+        WHERE h.chamber_id={chamber} AND h.effective_at>{from}
+        AND (m.id IS NOT NULL OR (h.snapshot->>'mode'='empty' AND h.cause IN
+                ('portion_departed','portion_distributed','automatic_intake_transfer','movement_corrected','lot_corrected','historical_registration'))
+            OR h.cause IN ('manual_applied','setpoint_confirmed')
+            OR (h.cause IN ('manual_withdrawn','withdrawn') AND ({corrected}::bigint IS NULL OR h.command_id IS DISTINCT FROM {corrected})))
+        ORDER BY h.effective_at,h.revision LIMIT 1"
     )
-    .scalar::<Timestamp>()
+    .select_one_as::<(Timestamp, String)>()
     .await?;
-    let mut days = boundaries(chamber, from).await?;
+    let stop = replacement.as_ref().map(|r| r.0);
+    let mut boundaries = boundaries(chamber, from).await?;
     let mut points = Vec::new();
     let mut point = start;
-    let initial = point.state.clone();
     let mut active = new;
-    let mut end = new.is_none().then_some(from);
-    let withdrawal = prior
-        .as_ref()
-        .filter(|p| p.cause.as_deref() == Some("withdrawn"))
-        .and_then(|p| p.effective_at);
-    // Shortening an earlier intervention also removes its old, still-manual snapshots up to its original end.
-    let restore_until = prior.as_ref().map(|p| p.effective_at.unwrap_or(now)).unwrap_or(from);
-    let mut resume = None;
+    let mut end = matches!(operation, Operation::Withdraw(_)).then_some(from);
     loop {
         let at = point.at;
-        let replaced = Some(at) == replacement;
+        let replaced = Some(at) == stop;
+        let empty = point.state["reference_lot_id"].is_null()
+            || (replaced && replacement.as_ref().is_some_and(|r| r.1 == "empty"));
         let mut cause = if at == from {
-            if new.is_some() {
-                "manual_applied"
-            } else {
-                "manual_withdrawn"
+            match operation {
+                Operation::Apply { .. } => "manual_applied",
+                Operation::Withdraw(_) => "manual_withdrawn",
+                Operation::Confirm => "setpoint_confirmed",
             }
         } else {
             "synchronized"
         };
-        if let Some(id) = active {
-            let stop = expiry(&initial, &point.state)
-                .or_else(|| replaced.then_some("replaced"))
-                .or_else(|| (Some(at) == requested_end || Some(at) == withdrawal).then_some("withdrawn"));
-            if let Some(why) = stop {
-                if requested_end.is_some_and(|date| date > at) {
-                    invalid!(ends_on => "La consigna ya habría terminado antes de la retirada indicada.");
-                }
-                control::record_ending(id, at, actor, why, command).await?;
-                active = None;
-                end = Some(at);
-                cause = why;
+        if let Some(id) = active
+            && (empty || replaced || Some(at) == requested_end)
+        {
+            let why = if empty {
+                "empty"
+            } else if replaced && replacement.as_ref().is_some_and(|r| r.1 == "manual_applied") {
+                "replaced"
+            } else {
+                "withdrawn"
+            };
+            if requested_end.is_some_and(|date| date > at) {
+                invalid!(ends_on => "La consigna ya habría terminado antes de la retirada indicada.");
             }
+            control::record_ending(id, at, actor, why, command).await?;
+            active = None;
+            end = Some(at);
+            cause = if empty { "empty" } else { "manual_withdrawn" };
         }
         if replaced {
             break;
         }
-        if let (Some(id), Operation::Apply { limits, .. }) = (active, &operation) {
-            control::override_limits(&mut point.state, id, limits);
-        }
-        if active.is_none() && at >= restore_until && resume.is_none() {
-            // Reuse a matching publication or withdrawal at the boundary. Without a later
-            // snapshot, follow the route through any remaining stages, gaps and departures.
-            resume = db::query!(
-                "SELECT effective_at FROM effective_setpoint_history
-                WHERE chamber_id={chamber} AND effective_at>={at} GROUP BY effective_at
-                HAVING effective_at>{at} OR bool_and(snapshot={point.state}) ORDER BY effective_at LIMIT 1"
-            )
-            .scalar::<Timestamp>()
-            .await?;
-            if resume == Some(at) {
-                break;
+        if at == from {
+            if let Operation::Apply { manual, limits, .. } = &operation {
+                control::override_limits(&mut point.state, *manual, limits, at);
+            } else {
+                control::confirm(&mut point.state, at);
             }
+        } else if Some(at) == requested_end {
+            control::confirm(&mut point.state, at);
+        } else {
+            control::carry(&mut point.state, points.last().map(|(_, _, s)| s), at);
         }
         let reference = point.state["reference_lot_id"].as_i64();
         if points.last().is_none_or(|(_, _, s)| s != &point.state) {
             points.push((at, cause, point.state));
         }
-        if days.last() == Some(&at) {
-            days.pop();
+        if boundaries.last() == Some(&at) {
+            boundaries.pop();
         }
+        // A gap interrupts the adjustment. Rebuild the next known stay from an empty state.
         let next = [
-            days.last().copied(),
-            point.next,
+            boundaries.last().copied(),
+            point.next.filter(|_| !empty),
             requested_end,
-            replacement,
-            Some(restore_until),
+            stop,
         ]
         .into_iter()
         .flatten()
-        .filter(|date| *date > at && *date <= now && resume.is_none_or(|stop| *date < stop))
+        .filter(|date| *date > at && *date <= now)
         .min();
         let Some(next) = next else { break };
         point = context(chamber, next, reference).await?;
     }
-    let until = end.unwrap_or(now).max(restore_until).min(replacement.unwrap_or(now));
-    let include_end = Some(until) != replacement && Some(until) != resume;
+    let until = stop.unwrap_or(now);
+    let include_end = stop.is_none();
     db::query!(
         "INSERT INTO setpoint_supersessions(history_id,command_id)
         SELECT id,{command} FROM effective_setpoint_history WHERE chamber_id={chamber} AND effective_at>={from}
@@ -235,21 +241,15 @@ pub(super) async fn record(
     )
     .insert()
     .await?;
+    let state = if stop.is_some() {
+        current.snapshot.or_abort(409)?
+    } else {
+        points.last().or_abort(409)?.2.clone()
+    };
     let mut revision = current.revision;
     for (at, cause, state) in points {
         revision += 1;
         change.record(revision, at, cause, &state).await?;
-    }
-    let mut state = current.snapshot.or_abort(409)?;
-    if let (Some(id), Operation::Apply { limits, .. }) = (active, &operation) {
-        if expiry(&initial, &state).is_some() {
-            return Err(laravel::abort(409));
-        }
-        control::override_limits(&mut state, id, limits);
-    } else if prior.as_ref().is_some_and(|p| Some(p.id) == current.active_manual_id) {
-        state["active_manual_id"] = Value::Null;
-        state["applied"] = state["nominal"].clone();
-        state["mode"] = json!("automatic");
     }
     let manual = state["active_manual_id"].as_i64();
     let last = requested_end.unwrap_or(from).in_tz(plan_stages::TIMEZONE)?.date();

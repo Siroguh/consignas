@@ -34,7 +34,9 @@ export type Portion = {
 };
 export type Limits = { temperature_min: string; temperature_max: string; humidity_min: string; humidity_max: string };
 export type State = {
-    mode: 'manual' | 'automatic' | 'empty' | 'unassigned';
+    mode: 'manual' | 'automatic' | 'pending' | 'confirmed' | 'empty' | 'unassigned';
+    pending_since?: string;
+    applied_at?: string;
     applied: Limits | null;
     active_manual_id: number | null;
     nominal: Limits | null;
@@ -253,6 +255,11 @@ export class Api {
         data: Changes[NoInfer<P>] & { reason: string },
         summary: string,
         method?: Method,
+    ): Promise<Receipt>;
+    send(
+        path: `/chambers/${number}/setpoint-confirmations`,
+        data: { expected_revision: number; step_id: number; applied_on: string },
+        summary: string,
     ): Promise<Receipt>;
     send<P extends keyof Incidents>(
         path: P,

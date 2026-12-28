@@ -21,11 +21,22 @@ export const today = () => calendar.format(new Date());
 export const time = (v: string | number) => clock.format(new Date(v));
 export const day = (v: string) => v.split('-').reverse().join('/');
 export const stamp = (v: string | number) => `${day(calendar.format(new Date(v)))} ${time(v)}`;
+function pendingSince(since: string, asOf: string) {
+    const minutes = Math.max(0, Math.floor((Date.parse(asOf) - Date.parse(since)) / 60000));
+    return `${stamp(since)} · ${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
 export const val = (s: string) => Number(s).toLocaleString('es-ES', { maximumFractionDigits: 2 });
 export const limits = (l?: Limits | null) =>
     l ? `${l.temperature_min}–${l.temperature_max} °C  ${l.humidity_min}–${l.humidity_max} %` : 'Sin consigna';
 export const metric = (s: string) => (s === 'temperature' ? 'Temperatura' : 'Humedad');
-export const modes = { automatic: 'Automática', manual: 'Manual', empty: 'Vacía', unassigned: 'Sin plan' };
+export const modes = {
+    automatic: 'Automática',
+    manual: 'Manual',
+    pending: 'Pendiente',
+    confirmed: 'Confirmada',
+    empty: 'Vacía',
+    unassigned: 'Sin plan',
+};
 export const interval = 300000;
 type Reading = {
     starts_at: string;
@@ -228,7 +239,13 @@ const measure = (text: string, value: string, ratio: number, tone?: Tone): Detai
     tone,
 });
 const modeTone = (s?: State | null): Tone =>
-    s?.mode === 'automatic' ? 'accent' : s?.mode === 'manual' ? 'temperature' : 'muted';
+    s?.pending_since
+        ? 'temperature'
+        : s?.mode === 'confirmed'
+          ? 'accent'
+          : s?.mode === 'manual'
+            ? 'temperature'
+            : 'muted';
 const climateCells = (l?: Limits | null) => [
     cell(l ? `${l.temperature_min}–${l.temperature_max}°` : '—', 'temperature'),
     cell(l ? `${l.humidity_min}–${l.humidity_max}%` : '—', 'humidity'),
@@ -312,6 +329,12 @@ function roomRow(room: Room, asOf: string, max: number): Row {
         section('Consigna registrada'),
         field('Modo', state ? modes[state.mode] : 'Sin registro', modeTone(state)),
         ...ranges(state?.applied),
+        ...(state?.pending_since
+            ? [
+                  field('Pendiente desde', pendingSince(state.pending_since, asOf), 'temperature'),
+                  field('Plan', limits(state.nominal)),
+              ]
+            : []),
         ...(state?.next_stage_on ? [field('Próxima etapa', day(state.next_stage_on))] : []),
         section(`Sensores · ${sensors.length}`),
         ...sensors.map((s) => field(s.name, reading(s, asOf), s.metric === 'temperature' ? 'temperature' : 'humidity')),
@@ -921,10 +944,17 @@ async function room(api: Api, id: number): Promise<Sheet> {
     const s = c.state;
     const controls = [
         section('Control climático'),
-        { ...line('state', limits(s?.applied), { kind: 'setpoints', id }), label: 'Registrada' },
+        {
+            ...line('state', limits(s?.applied), { kind: 'setpoints', id }),
+            label: s?.applied && !s.applied_at && !s.active_manual_id ? 'Sin confirmar' : 'Registrada',
+        },
         { ...line('plan', limits(s?.nominal), { kind: 'plan', id }), label: 'Plan' },
         ...fields([
             field('Modo', s ? modes[s.mode] : 'Sin registro'),
+            ...(s?.pending_since
+                ? [field('Pendiente desde', pendingSince(s.pending_since, snapshot.as_of), 'temperature')]
+                : []),
+            ...(s?.applied_at ? [field('Aplicada el', stamp(s.applied_at))] : []),
             ...(s?.next_stage_on ? [field('Próxima etapa', day(s.next_stage_on))] : []),
         ]),
         evaluation,

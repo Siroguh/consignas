@@ -268,17 +268,9 @@ async fn apply(
     let mut setpoints = Vec::new();
     for chamber in &plan.chambers {
         if automatic {
-            production::reselect_automatic(*chamber, today, actor, root, "reference_replaced").await?;
+            production::reselect_automatic(*chamber, today, actor, root).await?;
         } else {
-            production::reselect(
-                *chamber,
-                today,
-                actor,
-                root,
-                choices.get(chamber).copied(),
-                "reference_replaced",
-            )
-            .await?;
+            production::reselect(*chamber, today, actor, root, choices.get(chamber).copied()).await?;
         }
         setpoints.push(control::sync(*chamber, today, actor, "movement_corrected", Some(root)).await?);
         db::query!("UPDATE chamber_controls SET last_operation_on = GREATEST(last_operation_on, {today}) WHERE chamber_id = {chamber}").update().await?;

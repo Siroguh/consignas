@@ -116,6 +116,161 @@ fn manual(revision: i64, min: &str) -> Value {
         "limits":{"temperature_min":min, "temperature_max":"30", "humidity_min":"50", "humidity_max":"90"}})
 }
 
+async fn confirm(app: &Application, s: &Setup, on: &str) -> Value {
+    let path = format!("/api/chambers/{}/setpoint-confirmations", s.chamber);
+    let target = app
+        .get(format!("{path}/create?applied_on={on}"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .json();
+    app.post(&path).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":target["revision"],"step_id":target["step_id"],"applied_on":on})).await.assert_ok().json()
+}
+
+#[laravel::test]
+async fn upgrading_keeps_legacy_limits_without_inventing_a_confirmation(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    db::query!(
+        "UPDATE chamber_controls SET snapshot=(snapshot-'applied_at'-'pending_since') ||
+        jsonb_build_object('mode','automatic','applied',snapshot->'nominal') WHERE chamber_id={s.chamber}"
+    )
+    .update()
+    .await?;
+    let previous = current(&app, &s, s.chamber).await;
+    assert_eq!(previous["state"]["mode"], "pending");
+    assert_eq!(previous["state"]["applied"], previous["state"]["nominal"]);
+    assert!(previous["state"]["applied_at"].is_null());
+    assert_eq!(previous, current(&app, &s, s.chamber).await);
+    let manual = apply(&app, &s).await;
+    db::query!("UPDATE chamber_controls SET snapshot=snapshot-'applied_at' WHERE chamber_id={s.chamber}")
+        .update()
+        .await?;
+    app.travel(1.day());
+    let restored = current(&app, &s, s.chamber).await;
+    assert_eq!(restored["state"], manual["state"]);
+    assert_eq!(restored, current(&app, &s, s.chamber).await);
+    app.travel(6.days());
+    let pending = current(&app, &s, s.chamber).await;
+    assert_eq!(pending["state"]["applied"], manual["state"]["applied"]);
+    assert_eq!(pending["state"]["applied_at"], manual["effective_at"]);
+    assert_eq!(pending["state"]["pending_since"], "2026-12-10T23:00:00Z");
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_last_physical_setting_survives_midnight_until_a_dated_confirmation(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let initial = receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    assert_eq!(initial["setpoint"]["state"]["mode"], "pending");
+    assert!(initial["setpoint"]["state"]["applied"].is_null());
+    let first = confirm(&app, &s, "2026-12-08").await;
+    assert_eq!(first["state"]["mode"], "confirmed");
+    app.travel(7.days());
+    let pending = current(&app, &s, s.chamber).await;
+    assert_eq!(pending["state"]["applied"], first["state"]["applied"]);
+    assert_eq!(pending["state"]["nominal"]["temperature_min"], "12");
+    assert_eq!(pending["state"]["pending_since"], "2026-12-10T23:00:00Z");
+    assert_eq!(pending, current(&app, &s, s.chamber).await);
+    let saved = confirm(&app, &s, "2026-12-12").await;
+    assert_eq!(saved["state"]["mode"], "confirmed");
+    assert_eq!(saved["state"]["applied"], pending["state"]["nominal"]);
+    assert_eq!(saved["effective_at"], "2026-12-11T23:00:00Z");
+    assert_eq!(saved["state"], current(&app, &s, s.chamber).await["state"]);
+    let history = app
+        .get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(history["data"][0]["cause"], "setpoint_confirmed");
+    assert_eq!(history["data"][1]["snapshot"]["mode"], "pending");
+    assert_eq!(history["data"][0]["effective_on"], "2026-12-12");
+    assert!(
+        history["data"][0]["recorded_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-12-15")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn historical_confirmation_uses_that_days_step_and_preserves_later_decisions(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    apply(&app, &s).await;
+    app.travel(6.days());
+    let late = confirm(&app, &s, "2026-12-09").await;
+    assert_eq!(late["state"]["applied"]["temperature_min"], "4");
+    assert_eq!(late["state"]["mode"], "pending");
+    assert!(late["state"]["active_manual_id"].is_null());
+    let later = confirm(&app, &s, "2026-12-13").await;
+    assert_eq!(later["state"]["applied"]["temperature_min"], "12");
+    let mut body = manual(later["revision"].as_i64().unwrap(), "17");
+    body["starts_on"] = json!("2026-12-10");
+    app.post(format!("/api/chambers/{}/manual-setpoints", s.chamber))
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("state", later["state"].clone());
+    let last = apply(&app, &s).await;
+    assert_eq!(confirm(&app, &s, "2026-12-12").await["state"], last["state"]);
+    db::query!("SET CONSTRAINTS ALL IMMEDIATE").unprepared().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn confirmations_require_authority_current_revision_valid_date_and_reviewed_step(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let path = format!("/api/chambers/{}/setpoint-confirmations", s.chamber);
+    let (_, read) = api_tokens::issue(s.actor, "Read", false, true, false, 30).await?;
+    app.get(format!("{path}/create?applied_on=2026-12-08"))
+        .token(&read)
+        .await
+        .assert_invalid(&["applied_on"]);
+    receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    let state = current(&app, &s, s.chamber).await;
+    let mut body = json!({"command_id":str::uuid(),"applied_on":"2026-12-09","step_id":state["state"]["step_id"],"expected_revision":state["revision"]});
+    app.post(&path).json(body.clone()).await.assert_status(401);
+    app.post(&path).token(&read).json(body.clone()).await.assert_status(403);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_invalid(&["applied_on"]);
+    body["applied_on"] = json!("2026-12-08");
+    body["step_id"] = json!(999999);
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_status(409);
+    body["step_id"] = state["state"]["step_id"].clone();
+    let saved = app
+        .post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .json();
+    app.post(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_exact_json(saved);
+    body["command_id"] = json!(str::uuid());
+    app.post(&path).token(&s.token).json(body).await.assert_status(409);
+    Ok(())
+}
+
 async fn apply(app: &Application, s: &Setup) -> Value {
     let revision = current(app, s, s.chamber).await["revision"].as_i64().unwrap();
     let response = app
@@ -160,7 +315,7 @@ async fn late_manual_has_the_same_calendar_limits_and_incident_as_an_on_time_man
     body["starts_on"] = json!("2026-12-09");
     let path = format!("/api/chambers/{}/manual-setpoints", s.other);
     let saved = app.post(&path).token(&s.token).json(body.clone()).await;
-    saved.assert_ok().assert_json_path("state", before["state"].clone());
+    saved.assert_ok().assert_json_path("state.mode", "manual");
     app.post(&path)
         .token(&s.token)
         .json(body.clone())
@@ -175,15 +330,15 @@ async fn late_manual_has_the_same_calendar_limits_and_incident_as_an_on_time_man
             'nominal',m.nominal,'applied',m.limits,'status',r.fact_status,'management',r.status,'occurred',r.occurred_on,
             'ended',r.ended_on,'expected',f.expected_limits,'actual',f.applied_limits,'quantity',l.quantity,
             'restored',(SELECT effective_at FROM effective_setpoint_history WHERE id=r.setpoint_history_id))
-            FROM manual_setpoints m JOIN effective_manual_endings e ON e.manual_id=m.id JOIN incidents i ON i.manual_id=m.id
+            FROM manual_setpoints m LEFT JOIN effective_manual_endings e ON e.manual_id=m.id JOIN incidents i ON i.manual_id=m.id
             JOIN LATERAL (SELECT * FROM incident_revisions WHERE incident_id=i.id ORDER BY revision DESC LIMIT 1) r ON true
             JOIN incident_findings f ON f.revision_id=r.id JOIN chamber_setpoint_lots l ON l.history_id=f.setpoint_history_id AND l.lot_id=f.lot_id
             WHERE m.chamber_id={chamber}").scalar::<Value>().await?.unwrap();
         assert_eq!(summary["occurred"], "2026-12-09");
-        assert_eq!(summary["ended"], "2026-12-11");
-        assert_eq!(summary["status"], "ended");
-        assert_eq!(summary["cause"], "stage_changed");
-        assert_eq!(summary["restored"], summary["end"]);
+        assert!(summary["ended"].is_null());
+        assert_eq!(summary["status"], "active");
+        assert!(summary["cause"].is_null());
+        assert!(summary["end"].is_null());
         summaries.push(summary);
     }
     assert_eq!(summaries[0], summaries[1]);
@@ -382,7 +537,7 @@ async fn backdated_replacement_and_withdrawal_update_live_control_without_revivi
         .json(removal)
         .await
         .assert_ok()
-        .assert_json_path("state.mode", "automatic")
+        .assert_json_path("state.mode", "confirmed")
         .assert_json_path("state.applied.temperature_min", "12")
         .json();
     let live = current(&app, &s, s.chamber).await;
@@ -407,17 +562,283 @@ async fn backdated_replacement_and_withdrawal_update_live_control_without_revivi
 }
 
 #[laravel::test]
-async fn delayed_expiry_restores_the_stage_before_a_later_plan_publication(app: Application) -> laravel::Result<()> {
+async fn historical_confirmation_does_not_revive_a_manual_after_a_gap(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    apply(&app, &s).await;
+    app.travel(7.days());
+    app.patch(format!("/api/lots/{}/history-knowledge",lot["lot_id"])).token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Tramo desconocido","gaps":[{"from":"2026-12-10","to":"2026-12-12"}]})).await.assert_ok();
+    let saved = confirm(&app, &s, "2026-12-09").await;
+    assert_eq!(saved["state"]["mode"], "pending");
+    assert_eq!(saved["state"]["pending_since"], "2026-12-11T23:00:00Z");
+    assert!(saved["state"]["active_manual_id"].is_null());
+    assert!(saved["state"]["applied"].is_null());
+    assert_eq!(saved["state"], current(&app, &s, s.chamber).await["state"]);
+    app.get(format!("/api/chambers/{}/manual-setpoints", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.ending.effective_on", "2026-12-09");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_resolved_gap_no_longer_interrupts_a_replayed_confirmation(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    app.travel(7.days());
+    let gap = json!({"from":"2026-12-10","to":"2026-12-11"});
+    let path = format!("/api/lots/{}/history-knowledge", lot["lot_id"]);
+    app.patch(&path).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Dos lagunas","gaps":[gap,{"from":"2026-12-12","to":"2026-12-13"}]})).await.assert_ok();
+    assert_eq!(confirm(&app, &s, "2026-12-09").await["state"]["mode"], "pending");
+    app.patch(&path)
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"reason":"Segunda estancia conocida","gaps":[gap]}))
+        .await
+        .assert_ok();
+    let saved = confirm(&app, &s, "2026-12-11").await;
+    assert_eq!(saved["state"]["mode"], "confirmed");
+    assert_eq!(saved["state"]["applied_at"], "2026-12-10T23:00:00Z");
+    Ok(())
+}
+
+#[laravel::test]
+async fn late_adjustments_on_the_first_day_start_at_the_recorded_intake(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-08", "10").await;
+    app.travel(2.days());
+    let saved = confirm(&app, &s, "2026-12-08").await;
+    assert_eq!(saved["state"]["applied_at"], "2026-12-08T11:00:00Z");
+    let mut body = manual(saved["revision"].as_i64().unwrap(), "17");
+    body["starts_on"] = json!("2026-12-08");
+    app.post(format!("/api/chambers/{}/manual-setpoints", s.chamber))
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("state.applied_at", "2026-12-08T11:00:00Z");
+    Ok(())
+}
+
+#[laravel::test]
+async fn backdated_splits_cannot_move_a_remainder_before_its_arrival(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.other, "2026-11-20", "10").await;
+    app.travel(2.days());
+    let mut portion = lot["portion_id"].clone();
+    for (destination, quantity, output) in [
+        (s.chamber, "10", "moved_portion_id"),
+        (s.terminal, "4", "remainder_portion_id"),
+        (s.terminal, "2", "remainder_portion_id"),
+    ] {
+        let mut input = movement(destination, quantity);
+        input["occurred_on"] = json!("2026-12-10");
+        let saved = app
+            .post(format!("/api/lot-portions/{portion}/movements"))
+            .token(&s.token)
+            .json(input)
+            .await
+            .assert_ok()
+            .json();
+        portion = saved[output].clone();
+        app.travel(1.day());
+    }
+    let saved = confirm(&app, &s, "2026-12-10").await;
+    assert_eq!(saved["state"]["applied_at"], "2026-12-10T11:00:00Z");
+    assert_eq!(saved["state"]["participants"][0]["portion_ids"], json!([portion]));
+    Ok(())
+}
+
+#[laravel::test]
+async fn replay_keeps_the_setting_when_the_new_lot_arrived_before_the_old_one_left(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let old = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    app.travel(2.days());
+    app.post("/api/lots").token(&s.token)
+        .json(json!({"command_id":str::uuid(),"code":"NEXT","quantity":"10","occurred_on":"2026-12-10","reason":"Entrada"}))
+        .await.assert_ok();
+    app.travel(1.hour());
+    let mut input = movement(s.terminal, "10");
+    input["occurred_on"] = json!("2026-12-10");
+    app.post(format!("/api/lot-portions/{}/movements", old["portion_id"]))
+        .token(&s.token)
+        .json(input)
+        .await
+        .assert_ok();
+    app.travel(1.day());
+    let saved = confirm(&app, &s, "2026-12-09").await;
+    assert_eq!(saved["state"]["applied"]["temperature_min"], "12");
+    assert_eq!(saved["state"]["nominal"]["temperature_min"], "4");
+    assert_eq!(saved["state"]["pending_since"], "2026-12-10T12:00:00Z");
+    app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.participant_count", 1)
+        .assert_json_path("data.1.participant_count", 2)
+        .assert_json_path("data.2.snapshot.mode", "confirmed");
+    Ok(())
+}
+
+#[laravel::test]
+async fn replay_keeps_each_arrival_time_in_an_occupied_chamber(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    app.travel(2.days());
+    for code in ["SECOND", "THIRD"] {
+        app.post("/api/lots")
+            .token(&s.token)
+            .json(json!({"command_id":str::uuid(),"code":code,"quantity":"10","occurred_on":"2026-12-10","reason":"Entrada"}))
+            .await.assert_ok();
+        app.travel(1.hour());
+    }
+    app.travel(1.day());
+    for on in ["2026-12-09", "2026-12-10"] {
+        confirm(&app, &s, on).await;
+        app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+            .token(&s.token)
+            .await
+            .assert_ok()
+            .assert_json_path("data.0.effective_at", "2026-12-10T12:00:00+00:00")
+            .assert_json_path("data.0.participant_count", 3)
+            .assert_json_path("data.1.effective_at", "2026-12-10T11:00:00+00:00")
+            .assert_json_path("data.1.participant_count", 2)
+            .assert_json_path("data.2.participant_count", 1);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_recorded_arrival_after_a_gap_keeps_its_effective_instant(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    app.travel(4.days());
+    app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"RESUMED","quantity":"10","occurred_on":"2026-12-12","reason":"Nueva entrada"})).await.assert_ok();
+    app.travel(3.days());
+    app.patch(format!("/api/lots/{}/history-knowledge",lot["lot_id"])).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Tramo desconocido","gaps":[{"from":"2026-12-10","to":"2026-12-14"}]})).await.assert_ok();
+    confirm(&app, &s, "2026-12-09").await;
+    app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.1.effective_at", "2026-12-12T11:00:00+00:00")
+        .assert_json_path("data.2.snapshot.mode", "empty");
+    Ok(())
+}
+
+#[laravel::test]
+async fn replay_stops_at_a_quantity_correction_that_emptied_the_room_before_a_new_intake(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"PART","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    app.travel(2.days());
+    let mut input = movement(s.other, "5");
+    input["occurred_on"] = json!("2026-12-10");
+    app.post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
+        .token(&s.token)
+        .json(input)
+        .await
+        .assert_ok();
+    let id = lot["lot_id"].as_i64().unwrap();
+    let path = format!("/api/lots/{id}/quantity");
+    let route = app::actions::movement_replay::route_revision(id).await?;
+    let mut body = json!({"command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route,"initial_quantity":"5","reason":"Recuento"});
+    let preview = app
+        .patch(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .json();
+    body["reviewed_changes"] = preview["changes"].clone();
+    app.patch(&path).token(&s.token).json(body).await.assert_ok();
+    assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "empty");
+    app.travel(1.hour());
+    app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"NEW","quantity":"10","occurred_on":"2026-12-10","reason":"Nueva entrada"})).await.assert_ok();
+    let before = current(&app, &s, s.chamber).await;
+    let saved = confirm(&app, &s, "2026-12-09").await;
+    assert_eq!(saved["state"], before["state"]);
+    assert!(saved["state"]["applied"].is_null());
+    Ok(())
+}
+
+#[laravel::test]
+async fn correcting_a_withdrawal_does_not_confirm_the_next_stage(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    let manual = apply(&app, &s).await;
+    app.travel(7.days());
+    let path = format!("/api/chambers/{}/manual-setpoint-withdrawals", s.chamber);
+    for (date, mode, min) in [("2026-12-13", "confirmed", "12"), ("2026-12-10", "pending", "4")] {
+        let revision = current(&app, &s, s.chamber).await["revision"].clone();
+        app.post(&path).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":revision,"reason":"Vuelta al plan","manual_id":manual["manual_id"],"ends_on":date})).await.assert_ok()
+            .assert_json_path("state.applied.temperature_min",min).assert_json_path("state.mode",mode);
+    }
+    assert_eq!(
+        current(&app, &s, s.chamber).await["state"]["pending_since"],
+        "2026-12-10T23:00:00Z"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn equivalent_decimals_preserve_confirmation_and_pending_time(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let confirmed = confirm(&app, &s, "2026-12-08").await;
+    let mut pending = Value::Null;
+    for min in ["12.0", "13", "13.00"] {
+        app.travel(1.hour());
+        publish_plan(&s, min).await?;
+        let live = current(&app, &s, s.chamber).await;
+        assert_eq!(live["state"]["applied"], confirmed["state"]["applied"]);
+        match min {
+            "12.0" => assert_eq!(live["state"]["mode"], "confirmed"),
+            "13" => {
+                pending = live["state"]["pending_since"].clone();
+                assert!(pending.is_string());
+            }
+            _ => assert_eq!(live["state"]["pending_since"], pending),
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn delayed_stage_and_plan_publication_keep_the_last_manual_limits(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-12-01", "10").await;
     let original = apply(&app, &s).await;
     app.travel(5.days());
+    publish_plan(&s, "15").await?;
+    app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.effective_on", "2026-12-13")
+        .assert_json_path("data.0.snapshot.nominal.temperature_min", "15")
+        .assert_json_path("data.0.snapshot.applied.temperature_min", "17")
+        .assert_json_path("data.1.effective_on", "2026-12-11")
+        .assert_json_path("data.1.snapshot.nominal.temperature_min", "12")
+        .assert_json_path("data.1.snapshot.applied.temperature_min", "17")
+        .assert_json_path(
+            "data.1.snapshot.plan_revision_id",
+            original["state"]["plan_revision_id"].clone(),
+        );
+    Ok(())
+}
+
+async fn publish_plan(s: &Setup, min: &str) -> laravel::Result<()> {
     let plan = plans::register(
         s.actor,
         &plans::Registration {
             command_id: str::uuid(),
-            code: "replacement".into(),
-            name: "Replacement".into(),
+            code: format!("replacement-{}", str::uuid()),
+            name: format!("Replacement {min}"),
             reason: "New stages".into(),
         },
     )
@@ -430,7 +851,7 @@ async fn delayed_expiry_restores_the_stage_before_a_later_plan_publication(app: 
             expected_revision: 0,
             title: "New".into(),
             reason: "New stages".into(),
-            steps: stages("15"),
+            steps: stages(min),
         },
     )
     .await?;
@@ -442,20 +863,7 @@ async fn delayed_expiry_restores_the_stage_before_a_later_plan_publication(app: 
         "New plan",
         laravel::now().timestamp(),
     )
-    .await?;
-    app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
-        .token(&s.token)
-        .await
-        .assert_ok()
-        .assert_json_path("data.0.effective_on", "2026-12-13")
-        .assert_json_path("data.0.snapshot.applied.temperature_min", "15")
-        .assert_json_path("data.1.effective_on", "2026-12-11")
-        .assert_json_path("data.1.snapshot.applied.temperature_min", "12")
-        .assert_json_path(
-            "data.1.snapshot.plan_revision_id",
-            original["state"]["plan_revision_id"].clone(),
-        );
-    Ok(())
+    .await
 }
 
 #[laravel::test]
@@ -508,12 +916,14 @@ async fn an_initial_stay_without_live_history_can_be_corrected_but_gaps_cannot_b
         .await
         .assert_status(409);
     body["starts_on"] = json!("2026-11-17");
+    let mut resumed = before["state"].clone();
+    resumed["pending_since"] = json!("2026-11-30T23:00:00Z");
     app.post(&path)
         .token(&s.token)
         .json(body)
         .await
         .assert_ok()
-        .assert_json_path("state", before["state"].clone());
+        .assert_json_path("state", resumed);
     app.get(&path)
         .token(&s.token)
         .await
@@ -601,7 +1011,7 @@ async fn impossible_manual_periods_roll_back_and_a_completed_period_never_become
         ("2026-12-15", None, 422),
         ("2026-12-07", None, 409),
         ("2026-12-09", Some("2026-12-08"), 422),
-        ("2026-12-09", Some("2026-12-12"), 422),
+        ("2026-12-09", Some("2026-12-16"), 422),
         ("2026-12-09", Some("2026-12-10"), 200),
     ] {
         let mut body = manual(before["revision"].as_i64().unwrap(), "17");
@@ -615,7 +1025,11 @@ async fn impossible_manual_periods_roll_back_and_a_completed_period_never_become
         .await
         .assert_json_path("data.0.ending.cause", "withdrawn")
         .assert_json_path("data.0.ending.effective_on", "2026-12-10");
-    assert_eq!(current(&app, &s, s.chamber).await["state"], before["state"]);
+    let after = current(&app, &s, s.chamber).await;
+    assert!(after["state"]["active_manual_id"].is_null());
+    assert_eq!(after["state"]["applied"]["temperature_min"], "4");
+    assert_eq!(after["state"]["nominal"], before["state"]["nominal"]);
+    assert_eq!(after["state"]["mode"], "pending");
     Ok(())
 }
 
@@ -630,7 +1044,7 @@ async fn move_to(app: &Application, s: &Setup, portion: &Value, destination: i64
 }
 
 #[laravel::test]
-async fn reference_departure_ends_manual_and_uses_the_oldest_remaining_lot(app: Application) -> laravel::Result<()> {
+async fn reference_departure_keeps_manual_and_uses_the_oldest_remaining_lot(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     let governing = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     let oldest_remaining = receive(&app, &s, s.chamber, "2026-12-02", "5").await;
@@ -638,13 +1052,14 @@ async fn reference_departure_ends_manual_and_uses_the_oldest_remaining_lot(app: 
     apply(&app, &s).await;
     let moved = move_to(&app, &s, &governing["portion_id"], s.terminal, "10").await;
     assert_eq!(moved["source"]["state"]["reference_lot_id"], oldest_remaining["lot_id"]);
-    assert_eq!(moved["source"]["state"]["mode"], "automatic");
-    assert_eq!(moved["source"]["state"]["applied"]["temperature_min"], "4");
+    assert_eq!(moved["source"]["state"]["mode"], "manual");
+    assert_eq!(moved["source"]["state"]["nominal"]["temperature_min"], "4");
+    assert_eq!(moved["source"]["state"]["applied"]["temperature_min"], "17");
     app.get(format!("/api/chambers/{}/manual-setpoints", s.chamber))
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("data.0.ending.cause", "reference_departed");
+        .assert_json_path("data.0.ending", Value::Null);
     app.get(format!("/api/lots/{}", governing["lot_id"]))
         .token(&s.token)
         .await
@@ -666,7 +1081,7 @@ async fn partial_reference_departure_and_other_lot_departure_do_not_end_manual(
         partial["source"]["state"]["active_manual_id"],
         applied["state"]["active_manual_id"]
     );
-    assert_eq!(partial["destination"]["state"]["mode"], "automatic");
+    assert_eq!(partial["destination"]["state"]["mode"], "pending");
     move_to(&app, &s, &other["portion_id"], s.terminal, "5").await;
     assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "manual");
     app.assert_database_count("manual_setpoint_endings", 0).await;
@@ -683,22 +1098,23 @@ async fn partial_reference_departure_and_other_lot_departure_do_not_end_manual(
 }
 
 #[laravel::test]
-async fn next_stage_ends_manual_but_final_stage_keeps_it_until_explicit_replacement_or_withdrawal(
+async fn manual_persists_across_stages_until_explicit_replacement_or_withdrawal(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-12-01", "10").await;
     apply(&app, &s).await;
     app.travel_to("2026-12-10T23:00:00Z".parse::<Timestamp>()?);
-    let automatic = current(&app, &s, s.chamber).await;
-    assert_eq!(automatic["state"]["mode"], "automatic");
-    assert_eq!(automatic["state"]["applied"]["temperature_min"], "12");
+    let pending = current(&app, &s, s.chamber).await;
+    assert_eq!(pending["state"]["mode"], "manual");
+    assert_eq!(pending["state"]["applied"]["temperature_min"], "17");
+    assert_eq!(pending["state"]["nominal"]["temperature_min"], "12");
+    assert!(pending["state"]["pending_since"].is_string());
     app.get(format!("/api/chambers/{}/manual-setpoints", s.chamber))
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("data.0.ending.cause", "stage_changed")
-        .assert_json_path("data.0.ending.effective_on", "2026-12-11");
+        .assert_json_path("data.0.ending", Value::Null);
     let final_manual = apply(&app, &s).await;
     app.travel(15.days());
     assert_eq!(
@@ -719,7 +1135,7 @@ async fn next_stage_ends_manual_but_final_stage_keeps_it_until_explicit_replacem
         .await;
     response
         .assert_ok()
-        .assert_json_path("state.mode", "automatic")
+        .assert_json_path("state.mode", "confirmed")
         .assert_json_path("state.applied.temperature_min", "12");
     app.post(format!("/api/chambers/{}/manual-setpoint-withdrawals", s.chamber))
         .token(&s.token)
@@ -1032,7 +1448,7 @@ async fn equal_oldest_dates_require_an_explicit_reference_choice(app: Applicatio
         .await
         .assert_ok()
         .assert_json_path("source.state.reference_lot_id", chosen["lot_id"].clone())
-        .assert_json_path("source.state.mode", "automatic");
+        .assert_json_path("source.state.mode", "manual");
     Ok(())
 }
 
@@ -1195,7 +1611,7 @@ async fn migrating_existing_manual_records_keeps_their_history_and_evidence_guar
     // Restore the pre-migration columns on this test's isolated database copy.
     db::query!(
         "SET CONSTRAINTS ALL IMMEDIATE;
-        DROP VIEW effective_setpoint_history, effective_manual_endings;
+        DROP VIEW setpoint_stays, effective_setpoint_history, effective_manual_endings;
         DROP TABLE setpoint_supersessions;
         ALTER TABLE chamber_setpoint_history DROP COLUMN effective_at;
         ALTER TABLE manual_setpoints DROP COLUMN starts_at;
@@ -1263,19 +1679,20 @@ async fn production_and_manual_audit_evidence_cannot_be_rewritten(app: Applicati
 }
 
 #[laravel::test]
-async fn an_older_arrival_becomes_reference_and_applies_its_consignment_stage(app: Application) -> laravel::Result<()> {
+async fn an_older_arrival_changes_the_nominal_stage_only(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-12-07", "5").await;
     apply(&app, &s).await;
     let older = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     assert_eq!(older["setpoint"]["state"]["reference_lot_id"], older["lot_id"]);
-    assert_eq!(older["setpoint"]["state"]["mode"], "automatic");
-    assert_eq!(older["setpoint"]["state"]["applied"]["temperature_min"], "12");
+    assert_eq!(older["setpoint"]["state"]["mode"], "manual");
+    assert_eq!(older["setpoint"]["state"]["applied"]["temperature_min"], "17");
+    assert_eq!(older["setpoint"]["state"]["nominal"]["temperature_min"], "12");
     app.get(format!("/api/chambers/{}/manual-setpoints", s.chamber))
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("data.0.ending.cause", "reference_replaced");
+        .assert_json_path("data.0.ending", Value::Null);
     let younger = receive(&app, &s, s.chamber, "2026-12-08", "3").await;
     assert_eq!(younger["setpoint"]["state"]["reference_lot_id"], older["lot_id"]);
     Ok(())
@@ -1289,8 +1706,9 @@ async fn an_older_transferred_portion_takes_over_an_occupied_destination(app: Ap
     apply(&app, &s).await;
     let moved = move_to(&app, &s, &older["portion_id"], s.chamber, "4").await;
     assert_eq!(moved["destination"]["state"]["reference_lot_id"], older["lot_id"]);
-    assert_eq!(moved["destination"]["state"]["applied"]["temperature_min"], "12");
-    assert_eq!(moved["destination"]["state"]["mode"], "automatic");
+    assert_eq!(moved["destination"]["state"]["nominal"]["temperature_min"], "12");
+    assert_eq!(moved["destination"]["state"]["applied"]["temperature_min"], "17");
+    assert_eq!(moved["destination"]["state"]["mode"], "manual");
     assert_eq!(moved["source"]["state"]["reference_lot_id"], older["lot_id"]);
     Ok(())
 }
@@ -1398,7 +1816,7 @@ async fn partial_cancellation_normalizes_fields_restores_stock_and_requires_expl
         current(&app, &s, s.chamber).await["state"]["reference_lot_id"],
         lot["lot_id"]
     );
-    assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "automatic");
+    assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "manual");
     app.get(format!("/api/lots/{}", lot["lot_id"]))
         .token(&s.token)
         .await
@@ -1672,6 +2090,7 @@ async fn repeated_replay_does_not_restore_a_deleted_mismatch_after_a_split(app: 
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     receive(&app, &s, s.chamber, "2026-12-07", "5").await;
+    confirm(&app, &s, "2026-12-08").await;
     let row = app.get("/api/incidents").token(&s.token).await.assert_ok().json()["data"][0].clone();
     app.delete(format!("/api/incidents/{}", row["id"]))
         .token(&s.token)
@@ -1709,6 +2128,7 @@ async fn retroactive_limits_split_and_merge_mismatches_without_moving_an_operato
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     receive(&app, &s, s.chamber, "2026-12-07", "5").await;
+    confirm(&app, &s, "2026-12-08").await;
     let id = app.get("/api/incidents").token(&s.token).await.assert_ok().json()["data"][0]["id"]
         .as_i64()
         .unwrap();
@@ -1779,6 +2199,7 @@ async fn age_mismatch_incidents_follow_only_affected_portions_and_new_episodes(
     let s = setup(&app).await?;
     let old = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     let young = receive(&app, &s, s.chamber, "2026-12-07", "5").await;
+    confirm(&app, &s, "2026-12-08").await;
     let first = app
         .get(format!("/api/incidents?lot_id={}", young["lot_id"]))
         .token(&s.token)
@@ -1804,12 +2225,14 @@ async fn age_mismatch_incidents_follow_only_affected_portions_and_new_episodes(
         .assert_json_path("data.findings.0.quantity", "3")
         .assert_json_path("data.findings.0.portion_id", split["remainder_portion_id"].clone());
     move_to(&app, &s, &old["portion_id"], s.terminal, "10").await;
+    confirm(&app, &s, "2026-12-08").await;
     app.get(format!("/api/incidents/{id}"))
         .token(&s.token)
         .await
         .assert_ok()
         .assert_json_path("data.fact_status", "ended");
     receive(&app, &s, s.chamber, "2026-11-19", "4").await;
+    confirm(&app, &s, "2026-12-08").await;
     let episodes = app
         .get(format!("/api/incidents?lot_id={}", young["lot_id"]))
         .token(&s.token)

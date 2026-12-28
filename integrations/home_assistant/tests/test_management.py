@@ -241,13 +241,25 @@ async def test_chamber_entities_preserve_missing_state_and_decimal_piece_counts(
             7: {
                 "chamber": {"name": "407", "code": "407"},
                 "revision": 4,
-                "state": {"mode": "automatic", "participants": [{"quantity": "747.000"}]},
+                "state": {
+                    "mode": "pending",
+                    "participants": [{"quantity": "747.000"}],
+                    "applied": {"humidity_min": "80"},
+                    "nominal": {"humidity_min": "75"},
+                    "applied_at": "2026-12-01T10:00:00Z",
+                    "pending_since": "2026-12-15T23:00:00Z",
+                },
             }
         }
     )
     entity = ChamberState(coordinator, entry, 7)
     assert entity.available
     assert entity.extra_state_attributes["quantity"] == 747
+    assert entity.native_value == "pending"
+    assert entity.extra_state_attributes["limits"]["humidity_min"] == "80"
+    assert entity.extra_state_attributes["nominal"]["humidity_min"] == "75"
+    assert entity.extra_state_attributes["pending_since"] == "2026-12-15T23:00:00Z"
+    assert entity.extra_state_attributes["applied_at"] == "2026-12-01T10:00:00Z"
     coordinator.async_set_updated_data(
         {7: {"chamber": {"name": "407", "code": "407"}, "state": None}}
     )

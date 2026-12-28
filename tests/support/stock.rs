@@ -15,7 +15,7 @@ pub async fn place(
     let command = commands::begin(str::uuid(), actor, "receive", on, "Test stock", &json!({})).await?;
     let lot=db::query!("INSERT INTO lots(code,created_on,unit,initial_quantity,command_id) VALUES ({code},{origin},'pieces',{quantity}::numeric,{command}) RETURNING id").insert_returning_id().await?.unwrap();
     let portion=db::query!("INSERT INTO lot_portions(lot_id,chamber_id,quantity,command_id) VALUES ({lot},{chamber},{quantity}::numeric,{command}) RETURNING id").insert_returning_id().await?.unwrap();
-    production::reselect_automatic(chamber, on, actor, command, "reference_replaced").await?;
+    production::reselect_automatic(chamber, on, actor, command).await?;
     db::query!("UPDATE chamber_controls SET last_operation_on={on} WHERE chamber_id={chamber}")
         .update()
         .await?;

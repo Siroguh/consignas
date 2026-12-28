@@ -64,10 +64,11 @@ pub async fn apply(chamber: i64, actor: i64, input: &Apply) -> laravel::Result<V
         }
         let at = chamber_plans::instant(on)?;
         let past = if on < today {
-            Some(setpoint_replay::context(chamber, at, None).await?)
+            Some(setpoint_replay::start(chamber, at, None).await?)
         } else {
             None
         };
+        let at = past.as_ref().map_or(at, |p| p.at);
         let snapshot = past.as_ref().map_or(&automatic["state"], |p| &p.state);
         let reference = snapshot["reference_lot_id"].as_i64().or_abort(409)?;
         let version = snapshot["plan_version_id"].as_i64().or_abort(409)?;

@@ -176,7 +176,7 @@ pub async fn publish(id: i64, actor: i64, key: Uuid, expected: i32, reason: &str
         db::query!("SELECT set_config('consignas.defer_control','off',true)").statement().await?;
         let mut setpoints=Vec::new();
         for chamber in &chambers {
-            production::reselect_automatic(*chamber,today,actor,command,"reference_replaced").await?;
+            production::reselect_automatic(*chamber,today,actor,command).await?;
             setpoints.push(control::sync(*chamber,today,actor,"historical_registration",Some(command)).await?);
         }
         let revision=saved["id"].as_i64().or_abort(500)?;

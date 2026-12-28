@@ -51,6 +51,7 @@ pub mod sensor_mapping_revisions;
 pub mod sensor_processing;
 pub mod sensor_reading_windows;
 pub mod sensors;
+pub mod setpoint_confirmations;
 pub mod source_processing;
 pub mod sources;
 pub mod terminal_sessions;

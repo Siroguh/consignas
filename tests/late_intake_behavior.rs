@@ -14,11 +14,29 @@ struct Setup {
     version: i64,
 }
 
+async fn confirm_destination(s: &Setup) -> laravel::Result<()> {
+    use app::actions::setpoint_confirmations::{Confirmation, confirm};
+    let current = chamber_control::current(s.destination).await?;
+    confirm(
+        s.destination,
+        s.actor,
+        Confirmation {
+            command_id: str::uuid(),
+            expected_revision: current["revision"].as_i64().unwrap(),
+            step_id: current["state"]["step_id"].as_i64().unwrap(),
+            applied_on: serde_json::from_value(current["on"].clone())?,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 #[laravel::test]
 async fn non_reference_lot_stage_change_ends_its_mismatch(app: Application) -> laravel::Result<()> {
     let s = setup(&app, "2026-12-01T10:00:00Z").await?;
     app.travel_to("2026-12-14T10:00:00Z".parse::<Timestamp>()?);
     receive(&s, "REFERENCE-PHASE-FIVE", "2026-10-15", "10").await?;
+    confirm_destination(&s).await?;
     let younger = receive(&s, "YOUNGER-PHASE-FOUR", "2026-10-22", "10").await?;
     assert_eq!(lot_intakes::sync_due().await?, 0);
     let incident=db::query!("SELECT DISTINCT i.id FROM incidents i JOIN incident_revisions r ON r.incident_id=i.id
@@ -257,6 +275,7 @@ async fn delayed_split_preserves_plan_age_and_exposure_and_identifies_the_incomp
     let s = setup(&app, "2026-12-01T10:00:00Z").await?;
     app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
     let reference = receive(&s, "OLDER", "2026-10-15", "10").await?;
+    confirm_destination(&s).await?;
     let (_, token) = app::actions::api_tokens::issue(s.actor, "Reparto", false, true, true, 30).await?;
     let received = app
         .post("/api/lots")
@@ -323,6 +342,7 @@ async fn late_three_lots_publish_only_their_actual_current_occupancy(app: Applic
     let s = setup(&app, "2026-12-10T00:00:00Z").await?;
     app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
     let first = receive(&s, "LATE-A", "2026-10-15", "555").await?;
+    confirm_destination(&s).await?;
     receive(&s, "LATE-B", "2026-10-22", "776").await?;
     let youngest = receive(&s, "LATE-C", "2026-11-12", "747").await?;
     let before = chamber_control::current(s.initial).await?;

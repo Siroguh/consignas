@@ -494,7 +494,7 @@ async fn deleting_a_case_keeps_the_alert_without_a_broken_link(app: Application)
 }
 
 #[laravel::test]
-async fn delayed_automatic_stage_uses_madrid_midnight_for_the_first_complete_window(
+async fn delayed_stage_keeps_confirmed_limits_from_madrid_midnight_until_confirmation(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app, "8").await?;
@@ -508,6 +508,7 @@ async fn delayed_automatic_stage_uses_madrid_midnight_for_the_first_complete_win
         .await
         .assert_ok()
         .assert_json_path("state.next_stage_on", "2026-12-11");
+    confirm_current(&app, &s).await;
     let midnight = "2026-12-10T23:00:00Z".parse::<Timestamp>()?;
     let recorded = midnight.checked_add(2.seconds())?;
     app.travel_to(recorded);
@@ -525,10 +526,30 @@ async fn delayed_automatic_stage_uses_madrid_midnight_for_the_first_complete_win
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("status", "normal");
+        .assert_json_path("status", "outside");
     let times=db::query!("SELECT effective_at,recorded_at FROM effective_setpoint_history WHERE chamber_id={s.chamber} ORDER BY revision DESC LIMIT 1").select_one_as::<(Timestamp,Timestamp)>().await?;
     assert_eq!(times, Some((midnight, recorded)));
+    let state = app.get(format!("{path}/setpoint")).token(&s.token).await.json();
+    app.travel_to(midnight.checked_add(24.hours().minutes(1))?);
+    app.post(format!("{path}/setpoint-confirmations")).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":state["revision"],"step_id":state["state"]["step_id"],"applied_on":"2026-12-11"})).await.assert_ok();
+    app.get(format!("{path}/conditions"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("outside_minutes_24h", 0)
+        .assert_json_path("measured_minutes_24h", 5);
     Ok(())
+}
+
+async fn confirm_current(app: &Application, s: &Setup) {
+    let path = format!("/api/chambers/{}", s.chamber);
+    let state = app
+        .get(format!("{path}/setpoint"))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .json();
+    app.post(format!("{path}/setpoint-confirmations")).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":state["revision"],"step_id":state["state"]["step_id"],"applied_on":state["on"]})).await.assert_ok();
 }
 
 #[laravel::test]
@@ -550,17 +571,18 @@ async fn historical_manual_reclassifies_existing_windows_without_editing_measure
     let path = format!("/api/chambers/{}", s.chamber);
     let before = app.get(format!("{path}/conditions")).token(&s.token).await;
     before.assert_ok();
-    before.assert_json_path("outside_minutes_24h", 5);
+    before.assert_json_path("measured_minutes_24h", 0);
     let state = app.get(format!("{path}/setpoint")).token(&s.token).await.json();
     app.post(format!("{path}/manual-setpoints")).token(&s.token).json(json!({
         "command_id":str::uuid(),"expected_revision":state["revision"],"reason":"Ajuste de ayer","starts_on":"2026-12-08",
         "limits":{"temperature_min":"4","temperature_max":"10","humidity_min":"60","humidity_max":"80"}
-    })).await.assert_ok().assert_json_path("state.mode","manual");
+    })).await.assert_ok().assert_json_path("state.mode","manual").assert_json_path("state.applied_at",json!(at));
     app.get(format!("{path}/conditions"))
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("outside_minutes_24h", 0);
+        .assert_json_path("outside_minutes_24h", 0)
+        .assert_json_path("measured_minutes_24h", 5);
     assert_eq!(
         measured,
         db::query!("SELECT jsonb_agg(to_jsonb(w) ORDER BY sensor_id,starts_at) FROM sensor_reading_windows w")
@@ -572,9 +594,7 @@ async fn historical_manual_reclassifies_existing_windows_without_editing_measure
 }
 
 #[laravel::test]
-async fn historical_manual_stops_at_the_exact_instant_another_plan_was_published(
-    app: Application,
-) -> laravel::Result<()> {
+async fn historical_manual_is_carried_across_the_exact_publication_time(app: Application) -> laravel::Result<()> {
     let s = setup(&app, "8").await?;
     app.travel(1.day().hours(2).minutes(3));
     let switch = laravel::now().timestamp();
@@ -588,19 +608,21 @@ async fn historical_manual_stops_at_the_exact_instant_another_plan_was_published
     app.post(format!("{path}/manual-setpoints")).token(&s.token).json(json!({
         "command_id":str::uuid(),"expected_revision":before["revision"],"reason":"Ajuste anterior","starts_on":"2026-12-09",
         "limits":{"temperature_min":"4","temperature_max":"10","humidity_min":"60","humidity_max":"80"}
-    })).await.assert_ok().assert_json_path("state",before["state"].clone());
+    })).await.assert_ok().assert_json_path("state.mode","manual");
     app.get(&history)
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_json_path("data.0", published);
+        .assert_json_path("data.0.effective_at", published["effective_at"].clone())
+        .assert_json_path("data.0.snapshot.applied.temperature_max", "10")
+        .assert_json_path("data.0.snapshot.nominal.temperature_max", "20");
     let manual = app.get(format!("{path}/manual-setpoints")).token(&s.token).await;
     manual
         .assert_ok()
-        .assert_json_path("data.0.ending.cause", "plan_changed")
+        .assert_json_path("data.0.ending", Value::Null)
         .assert_json_path("data.0.nominal.temperature_max", "8");
     assert_eq!(
-        manual.json()["data"][0]["ending"]["effective_at"]
+        app.get(&history).token(&s.token).await.json()["data"][0]["snapshot"]["pending_since"]
             .as_str()
             .unwrap()
             .parse::<Timestamp>()?,
@@ -610,10 +632,34 @@ async fn historical_manual_stops_at_the_exact_instant_another_plan_was_published
 }
 
 #[laravel::test]
+async fn a_first_occupant_mid_window_leaves_the_interval_unknown(app: Application) -> laravel::Result<()> {
+    let s = setup(&app, "8").await?;
+    app.travel(2.minutes());
+    stock::place(
+        s.actor,
+        s.other,
+        "PENDING",
+        "5",
+        "2026-12-01".parse()?,
+        "2026-12-08".parse()?,
+    )
+    .await?;
+    app.travel(5.minutes());
+    app.get(format!("/api/chambers/{}/conditions", s.other))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("status", "unknown")
+        .assert_json_path("unknown_minutes_24h", 5);
+    Ok(())
+}
+
+#[laravel::test]
 async fn new_occupants_do_not_hide_a_deviation_but_changed_limits_make_it_unknown(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app, "8").await?;
+    confirm_current(&app, &s).await;
     let start = laravel::now().timestamp();
     app.travel(2.minutes());
     let placed = stock::place(

@@ -150,7 +150,7 @@ fn evidence(is_manual: bool, history: i64, on: Date, findings: Vec<Finding>) -> 
     let description = if is_manual {
         "La consigna manual aplicada queda fuera del rango previsto por el plan para los lotes indicados. Se conservan las consignas previstas, las aplicadas y las porciones afectadas."
     } else {
-        "La cámara sigue la consigna del lote de referencia más antiguo. Esa consigna queda fuera del rango previsto por la edad de este lote."
+        "La consigna registrada en la cámara queda fuera del rango previsto por la edad de este lote."
     };
     Snapshot {
         title: title.into(),

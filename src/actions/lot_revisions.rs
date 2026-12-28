@@ -5,7 +5,7 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{chamber_control as control, movement_replay, plan_stages, production, production_commands as commands};
+use super::{chamber_control as control, movement_replay, production, production_commands as commands};
 use crate::models::Lot;
 
 #[derive(Serialize)]
@@ -61,7 +61,7 @@ pub async fn rename(lot: i64, actor: i64, input: Rename) -> laravel::Result<Valu
             control::sync(*chamber, today, actor, "synchronized", None).await?;
         }
         let staged = stage(actor, &correction, &payload, before).await?;
-        complete(actor, &correction, staged, &chambers).await
+        complete(actor, staged, &chambers).await
     })
     .await
 }
@@ -93,33 +93,14 @@ pub(crate) async fn stage(actor: i64, input: &Correction, payload: &Value, befor
     Ok(Staged { command, id, before })
 }
 
-pub(crate) async fn complete(
-    actor: i64,
-    input: &Correction,
-    staged: Staged,
-    chambers: &[i64],
-) -> laravel::Result<Value> {
+pub(crate) async fn complete(actor: i64, staged: Staged, chambers: &[i64]) -> laravel::Result<Value> {
     let Staged { command, id, before } = staged;
     let lot = before.id;
     let revision = before.revision + 1;
     let today = commands::today()?;
     let mut setpoints = Vec::new();
     for chamber in chambers {
-        production::reselect_automatic(*chamber, today, actor, command, "reference_replaced").await?;
-        let state = control::load(*chamber).await?;
-        if before.created_on != input.created_on
-            && state.reference_lot_id == Some(lot)
-            && let Some(manual) = state.active_manual_id
-        {
-            let anchor = db::query!("SELECT plan_version_id,step_id FROM manual_setpoints WHERE id = {manual}")
-                .select_one_as::<ManualAnchor>()
-                .await?
-                .or_abort(500)?;
-            let stage = plan_stages::apply(anchor.plan_version_id, input.created_on, today).await?;
-            if stage.definition["id"].as_i64() != Some(anchor.step_id) {
-                control::end_manual(*chamber, manual, today, actor, "stage_changed", Some(command)).await?;
-            }
-        }
+        production::reselect_automatic(*chamber, today, actor, command).await?;
         setpoints.push(control::sync(*chamber, today, actor, "lot_corrected", Some(command)).await?);
     }
     let current = Lot::find_or_fail(lot).await?;
@@ -159,10 +140,4 @@ pub async fn snapshot(lot: i64, revision: i32) -> laravel::Result<Value> {
         return Err(laravel::abort(404));
     }
     Ok(row.clone())
-}
-
-#[derive(db::FromRow)]
-struct ManualAnchor {
-    plan_version_id: i64,
-    step_id: i64,
 }

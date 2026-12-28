@@ -112,7 +112,7 @@ pub async fn receive(actor: i64, input: &Reception) -> laravel::Result<Value> {
             .or_abort(500)?;
             (destination, current)
         } else {
-            production::reselect_automatic(chamber, today, actor, command, "reference_replaced").await?;
+            production::reselect_automatic(chamber, today, actor, command).await?;
             production::touch(chamber, input.occurred_on).await?;
             (chamber, portion)
         };
@@ -253,7 +253,7 @@ async fn transfer(lot: i64, sync_before: bool) -> laravel::Result<bool> {
         db::query!("INSERT INTO lot_intake_transfers(lot_id,command_id) VALUES({lot},{command})").insert().await?;
         let mut setpoints = Vec::new();
         for chamber in chambers {
-            production::reselect_automatic(chamber, today, actor, command, "reference_departed").await?;
+            production::reselect_automatic(chamber, today, actor, command).await?;
             production::touch(chamber, intake.due_on).await?;
             setpoints.push(control::sync(chamber, today, actor, "automatic_intake_transfer", Some(command)).await?);
         }

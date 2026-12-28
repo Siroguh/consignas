@@ -30,5 +30,6 @@ pub mod sensor_coverage;
 pub mod sensor_deviations;
 pub mod sensor_mappings;
 pub mod sensors;
+pub mod setpoint_confirmations;
 pub mod setpoint_incidents;
 mod setpoint_replay;

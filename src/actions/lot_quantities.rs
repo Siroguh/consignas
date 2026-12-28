@@ -75,7 +75,7 @@ pub async fn correct(lot: i64, actor: i64, input: Correction) -> laravel::Result
         let new = production::output(lot,room,&quantity,None,command).await?;
         replay_transfer(lot,actor,command,new,&correction.reason,plan).await?;
         movements::check_stock(lot,&archived).await?;
-        lot_revisions::complete(actor,&correction,staged,&chambers).await
+        lot_revisions::complete(actor,staged,&chambers).await
     }).await
 }
 

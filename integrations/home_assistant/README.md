@@ -17,6 +17,12 @@ Las tarjetas `custom:consignas-lot-card`, `custom:consignas-movement-card` y `cu
 
 En **Lotes → Recibir lote**, indica código, piezas, fecha y motivo. El lote queda en la 102. Al cumplir 15 días naturales, abre su ficha y selecciona **Repartir entre cámaras**. Indica la fecha real y las piezas de cada destino con **Añadir cámara**. Comprueba el saldo y pulsa **Registrar reparto**. Las piezas pendientes siguen en origen hasta el siguiente reparto.
 
+## Confirmar una consigna
+
+En **Cámaras**, compara **Aplicada** con **Según el plan**. Tras ajustar el equipo, pulsa **Confirmar consigna aplicada**, indica la **Fecha de ajuste**, revisa los valores del plan de ese día y pulsa **Guardar confirmación**. Para otros límites usa **Aplicar otros valores**. La tarjeta registra lo que hiciste en la cámara; no acciona el equipo.
+
+Hoy cuenta desde el momento de guardar. Para un día anterior se usa la medianoche de Madrid o la primera recepción si la cámara estaba vacía. Se respetan las intervenciones posteriores. Los cambios de etapa, plan o lote de referencia conservan el ajuste anterior hasta que registres el cambio o se vacíe la cámara. **Retirar ajuste** indica que volviste al plan. Si hoy está vacía, usa **Confirmar consigna pasada** para registrar una intervención durante una estancia conocida.
+
 ## Alertas
 
 En **Reglas de cámara** se publica el conjunto completo de reglas por sensor o magnitud. Se aplica incluso sin lotes desde el próximo corte de cinco minutos. Para desactivarlo, quita las reglas y publica con un motivo. La edición del plan permite configurar por etapa los márgenes, el plazo y la respuesta. Tanto un aviso como un error pueden abrir una incidencia si así se indica.

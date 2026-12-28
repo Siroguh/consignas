@@ -342,6 +342,27 @@ test('2, Enter, c explains read-only access and opens the applied limits after a
     }
 });
 
+test('la confirmación de cámara consulta el paso de la fecha real antes de enviar', async () => {
+    const { api, writes } = client((path, q) => {
+        if (path.endsWith('/setpoint')) return { on: '2026-12-15', state: { mode: 'pending', applied: null } };
+        expect(path).toBe('/chambers/1/setpoint-confirmations/create');
+        expect(q.applied_on).toBe('2026-12-12');
+        return {
+            revision: 4,
+            step_id: 33,
+            nominal: { temperature_min: '3', temperature_max: '3', humidity_min: '75', humidity_max: '80' },
+        };
+    }, true);
+    await submit(api, shortcut({ keys: manualKeys(1) }, 'a'), '2026-12-12');
+    expect(writes).toEqual([
+        {
+            path: '/chambers/1/setpoint-confirmations',
+            method: 'POST',
+            body: { expected_revision: 4, step_id: 33, applied_on: '2026-12-12' },
+        },
+    ]);
+});
+
 test('a now empty chamber accepts a historical adjustment and an earlier withdrawal', async () => {
     const { api, writes } = client(
         (path) =>
