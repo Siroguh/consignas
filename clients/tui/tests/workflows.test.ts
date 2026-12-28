@@ -9,7 +9,7 @@ import { analysisKeys } from '../src/diagnostics';
 import { lotHistory } from '../src/history';
 import { App } from '../src/index';
 import { Form, prepare, recovery } from '../src/operations';
-import { chamberRules, editor } from '../src/plans';
+import { chamberRules, editor, planKeys } from '../src/plans';
 import { editMovement, incidentKeys, manualKeys } from '../src/production';
 import { Terminal } from '../src/terminal';
 import { load, series, type Page, type Shortcut, type Target } from '../src/views';
@@ -45,6 +45,91 @@ async function submit(api: Api, target: Target, ...values: (string | undefined)[
     }
     return form.confirm();
 }
+
+test('la 102 muestra la consigna fija sin atajos de aplicación, retirada ni edición', async () => {
+    const code = 'villarroya-01-01-102';
+    const state = {
+        mode: 'fixed',
+        applied: { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' },
+    };
+    const { api } = client((path) => {
+        if (path === '/occupancy')
+            return { chambers: [{ id: 1, code, name: 'Salado', sensors: [], lots: [], state, quantity: '10' }] };
+        if (path.endsWith('/conditions')) return { processing: null };
+        return { data: [] };
+    }, true);
+    api.chambers[0]!.code = code;
+    const room = await load(api, { kind: 'room', id: 1 });
+    expect(JSON.stringify(room.stats)).toContain('Fija de salado');
+    expect(JSON.stringify(room.rows)).toContain('1–3 °C  80–100 %');
+    for (const page of [room, await load(api, { kind: 'setpoints', id: 1 })]) {
+        expect(page.keys?.some((k) => ['a', 'c', 'x', 'X'].includes(k.key))).toBe(false);
+    }
+    expect(planKeys(api, 1, 7).some((k) => k.key === 'e')).toBe(false);
+    expect(shortcut({ keys: planKeys(api, 1) }, 'd')).toMatchObject({ kind: 'draft', chamber: 1 });
+});
+
+test('en el plan de salado r actualiza y d abre las alertas con la revisión visible', async () => {
+    const code = 'villarroya-01-01-102';
+    const salting_limits = { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' };
+    const state = { mode: 'fixed', applied: salting_limits };
+    const version = {
+        plan_id: 7,
+        revision: 1,
+        title: 'Salado',
+        steps: [{ id: 14, name: 'Salado', duration_days: null, ...salting_limits, rules: [] }],
+    };
+    let revision = 1;
+    let reads = 0;
+    const { api, writes } = client((path) => {
+        if (path === '/occupancy')
+            return {
+                as_of: '2026-01-01T10:00:00Z',
+                quantity: '10',
+                chambers: [{ id: 1, name: 'Cámara 1', code, quantity: '10', sensors: [], lots: [], state }],
+            };
+        if (path.endsWith('/conditions')) return { processing: null };
+        if (path.endsWith('/setpoint')) return { state };
+        if (path === '/alert-conditions') return { salting_limits, plan_rules: [] };
+        if (path === '/chambers/1/plan') {
+            reads++;
+            return { plan: { id: 7 }, current_version: { ...version, revision } };
+        }
+        if (path === '/plans/7')
+            return { data: { chamber_id: 1 }, current_revision: revision, current_version: { ...version, revision } };
+        throw Error(path);
+    }, true);
+    api.chambers[0]!.code = code;
+    Object.assign(api, {
+        connect: async () => {},
+        favorites: () => new Set(),
+        close: () => {},
+        pending: () => null,
+        planDraft: () => undefined,
+    });
+    const ui = await createTestRenderer({ width: 140, height: 36 });
+    try {
+        new App(api, new Terminal(ui.renderer));
+        ui.mockInput.pressKey('2');
+        await ui.waitForFrame((f) => f.includes('Cámara 1'));
+        ui.mockInput.pressEnter();
+        await ui.waitForFrame((f) => f.includes('CONTROL CLIMÁTICO'));
+        ui.mockInput.pressKey('p');
+        await ui.waitForFrame((f) => f.includes('Alertas por lote en salado'));
+        const stale = shortcut(await load(api, { kind: 'plan', id: 1 }), 'd');
+        if (stale.kind !== 'draft') throw Error('Se esperaba el borrador de reglas');
+        revision = 2;
+        await expect(editor(api, stale)).rejects.toThrow('El plan ha cambiado');
+        const before = reads;
+        ui.mockInput.pressKey('r');
+        await ui.waitForFrame((f) => reads > before && f.includes('Alertas por lote en salado'));
+        ui.mockInput.pressKey('d');
+        await ui.waitForFrame((f) => f.includes('Guardar reglas'));
+        expect(writes).toHaveLength(0);
+    } finally {
+        await ui.dispose();
+    }
+});
 
 test('la recepción no pide destino y el reparto posterior permite conservar un resto exacto en 102', async () => {
     const quantity = '9007199254740993';
@@ -160,7 +245,11 @@ test('new stages use rules and response defaults supplied by the API', async () 
     }));
     const { api, writes } = client((path) => {
         expect(path).toBe('/alert-conditions');
-        return { plan_rules, max_duration_minutes: 525600 };
+        return {
+            plan_rules,
+            max_duration_minutes: 525600,
+            salting_limits: { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' },
+        };
     }, true);
     Object.assign(api, { planDraft: () => undefined });
     const page = await editor(api, { kind: 'draft', chamber: 2 });
@@ -170,6 +259,15 @@ test('new stages use rules and response defaults supplied by the API', async () 
     await submit(api, shortcut(saved, 'p'), 'Inicio', 'Alta');
     expect(writes[0]?.body).toMatchObject({
         steps: [{ rules: plan_rules }],
+    });
+    api.chambers[0]!.code = 'villarroya-01-01-102';
+    Object.assign(api, { planDraft: () => undefined });
+    const salting = await editor(api, { kind: 'draft', chamber: 1 });
+    expect(salting.rows[0]!.keys?.map((k) => k.key)).toEqual(['d']);
+    expect(salting.keys?.map((k) => k.key)).toEqual(['p']);
+    await submit(api, shortcut(salting, 'p'), 'Salado', 'Alertas');
+    expect(writes[1]?.body).toMatchObject({
+        steps: [{ name: 'Salado', duration_days: null, humidity_min: '80', rules: plan_rules }],
     });
 });
 
@@ -342,7 +440,7 @@ test('2, Enter, c explains read-only access and opens the applied limits after a
     }
 });
 
-test('la confirmación de cámara consulta el paso de la fecha real antes de enviar', async () => {
+test('aplicar la consigna consulta el paso de esa fecha y solo escribe al aplicar', async () => {
     const { api, writes } = client((path, q) => {
         if (path.endsWith('/setpoint')) return { on: '2026-12-15', state: { mode: 'pending', applied: null } };
         expect(path).toBe('/chambers/1/setpoint-confirmations/create');
@@ -353,12 +451,41 @@ test('la confirmación de cámara consulta el paso de la fecha real antes de env
             nominal: { temperature_min: '3', temperature_max: '3', humidity_min: '75', humidity_max: '80' },
         };
     }, true);
-    await submit(api, shortcut({ keys: manualKeys(1) }, 'a'), '2026-12-12');
+    const target = shortcut({ keys: manualKeys(1) }, 'a');
+    if (target.kind !== 'edit') throw Error('Expected a form');
+    const form = new Form(await target.prepare(api));
+    expect(form.title).toContain('Aplicar consigna del plan');
+    form.current.value = '2026-12-12';
+    await form.advance();
+    expect(writes).toHaveLength(0);
+    expect(form.submitLabel).toBe('Aplicar');
+    expect(JSON.stringify(form.lines)).not.toMatch(/confirm/i);
+    await form.confirm();
     expect(writes).toEqual([
         {
             path: '/chambers/1/setpoint-confirmations',
             method: 'POST',
             body: { expected_revision: 4, step_id: 33, applied_on: '2026-12-12' },
+        },
+    ]);
+});
+
+test('x retira únicamente la consigna vigente sin elegir un ajuste del historial', async () => {
+    const { api, writes } = client((path) => {
+        expect(path).toBe('/chambers/1/setpoint');
+        return { revision: 9, on: '2026-03-10', state: { mode: 'manual', active_manual_id: 14 } };
+    }, true);
+    await submit(api, shortcut({ keys: manualKeys(1) }, 'x'));
+    expect(writes).toEqual([
+        {
+            path: '/chambers/1/manual-setpoint-withdrawals',
+            method: 'POST',
+            body: {
+                manual_id: 14,
+                expected_revision: 9,
+                ends_on: '2026-03-10',
+                reason: 'Retirada de la consigna manual',
+            },
         },
     ]);
 });
@@ -377,7 +504,7 @@ test('a now empty chamber accepts a historical adjustment and an earlier withdra
     );
     const menu = { keys: manualKeys(1) };
     await submit(api, shortcut(menu, 'c'), '4', '6', '50', '80', '2026-03-01', '2026-03-06', 'Ajuste');
-    await submit(api, shortcut(menu, 'x'), '5', '2026-03-05', 'Retirada');
+    await submit(api, shortcut(menu, 'X'), '5', '2026-03-05', 'Retirada');
     expect(writes[0]?.body).toMatchObject({
         expected_revision: 9,
         starts_on: '2026-03-01',

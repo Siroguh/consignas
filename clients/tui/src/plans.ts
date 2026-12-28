@@ -1,7 +1,18 @@
-import type { Api } from './api';
+import type { Api, Limits } from './api';
 import { explore, history, chamberHistory, inspect } from './history';
 import type { Rule, Step, SensorRule } from './commands';
-import { change, climate, decimal, edit, positive, select, text, type Field, type Spec } from './operations';
+import {
+    change,
+    climate,
+    decimal,
+    edit,
+    initialRoom,
+    positive,
+    select,
+    text,
+    type Field,
+    type Spec,
+} from './operations';
 import {
     cell,
     col,
@@ -275,10 +286,21 @@ export const planKeys = (
             ),
         );
     if (chamber) keys.push(key('y', 'Historial de cámara', chamberHistory(chamber)));
-    if (
-        api.can('plans') &&
-        (!chamber || api.chambers.some((c) => c.id === chamber && c.kind === 'chamber' && !c.archived_at))
-    ) {
+    const room = api.chambers.find((c) => c.id === chamber);
+    if (room?.code === initialRoom) {
+        if (api.can('plans') && !room.archived_at)
+            keys.unshift(
+                key('d', 'Alertas por lote en salado', {
+                    kind: 'draft',
+                    chamber,
+                    plan,
+                    version,
+                    expectedRevision: version?.revision ?? expectedRevision,
+                }),
+            );
+        return keys;
+    }
+    if (api.can('plans') && (!chamber || (room?.kind === 'chamber' && !room.archived_at))) {
         const saved = api.planDraft(draftTarget({ chamber, plan }));
         keys.unshift(
             key(
@@ -409,6 +431,7 @@ function local(title: string, fields: Field[], apply: () => void, check?: () => 
     };
 }
 type PlanDefaults = {
+    salting_limits: Limits;
     plan_rules: Rule[];
     max_duration_minutes: number;
 };
@@ -550,11 +573,20 @@ export async function editor(api: Api, page: DraftPage): Promise<Sheet> {
         api.get<PlanDefaults>('/alert-conditions'),
     ]);
     const { steps, chamber, revision } = draft;
+    const fixed = api.chambers.some((c) => c.id === chamber && c.code === initialRoom);
+    if (fixed) {
+        steps.splice(0, steps.length, {
+            name: 'Salado',
+            duration_days: null,
+            ...defaults.salting_limits,
+            rules: steps[0]?.rules ?? structuredClone(defaults.plan_rules),
+        });
+    }
     const rows: Row[] = [];
     for (const [i, s] of steps.entries()) {
         const target = stage(draft, defaults, i);
         rows.push({
-            ...line(`step:${i}`, `${i + 1}  ${s.name} · ${limits(s)}`, target, [
+            ...line(`step:${i}`, `${i + 1}  ${s.name} · ${limits(s)}`, fixed ? undefined : target, [
                 section(s.name),
                 { label: 'Duración', text: duration(s) },
                 { label: 'Consigna', text: limits(s) },
@@ -562,15 +594,17 @@ export async function editor(api: Api, page: DraftPage): Promise<Sheet> {
             ]),
             tone: 'accent',
             indicator: { value: duration(s) },
-            keys: [
-                key('e', 'Editar etapa', target),
-                key('d', 'Añadir regla', rule(s, defaults)),
-                key(
-                    'x',
-                    'Quitar etapa',
-                    remove(s.name, () => steps.splice(i, 1)),
-                ),
-            ],
+            keys: fixed
+                ? [key('d', 'Añadir regla', rule(s, defaults))]
+                : [
+                      key('e', 'Editar etapa', target),
+                      key('d', 'Añadir regla', rule(s, defaults)),
+                      key(
+                          'x',
+                          'Quitar etapa',
+                          remove(s.name, () => steps.splice(i, 1)),
+                      ),
+                  ],
         });
         for (const [j, r] of s.rules.entries()) {
             const target = rule(s, defaults, j);
@@ -588,8 +622,11 @@ export async function editor(api: Api, page: DraftPage): Promise<Sheet> {
             });
         }
     }
-    rows.push(line('new', '＋ Añadir etapa', stage(draft, defaults)));
-    const keys = [key('a', 'Añadir etapa', stage(draft, defaults)), key('p', 'Publicar', publish(draft))];
+    const keys = [key('p', fixed ? 'Guardar reglas' : 'Publicar', publish(draft))];
+    if (!fixed) {
+        rows.push(line('new', '＋ Añadir etapa', stage(draft, defaults)));
+        keys.unshift(key('a', 'Añadir etapa', stage(draft, defaults)));
+    }
     if (existing)
         keys.push(
             key(

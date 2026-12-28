@@ -166,6 +166,8 @@ const terms: Record<string, string> = {
     humidity: 'Humedad',
     uncertain: 'Incierta',
     confirmed: 'Confirmada',
+    fixed: 'Fija de salado',
+    confirm_setpoint: 'Aplicación de consigna',
     withdrawn: 'Retirada',
     replaced: 'Sustituida',
     stage_changed: 'Cambio de etapa',
@@ -174,6 +176,7 @@ const terms: Record<string, string> = {
     reference_replaced: 'Cambio de referencia',
     empty: 'Cámara vacía',
     manual_applied: 'Ajuste manual',
+    setpoint_confirmed: 'Consigna del plan aplicada',
     manual_withdrawn: 'Retirada manual',
 };
 const label = (k: string) => labels[k] ?? k.replaceAll('_', ' ');
@@ -185,7 +188,22 @@ function value(api: Api, k: string, v: unknown): string {
     if (typeof v === 'boolean') return v ? 'Sí' : 'No';
     if (typeof v === 'number' && k.endsWith('_microseconds')) return `${hours(v)} · ${v} µs`;
     if (typeof v === 'number' && ['destination_id', 'chamber_id'].includes(k)) return `${api.chamber(v)} (#${v})`;
-    if (['status', 'state', 'fact_status', 'metric', 'certainty', 'classification', 'cause'].includes(k))
+    if (k === 'mode' && v === 'confirmed') return 'Aplicada';
+    if (k === 'mode' && v === 'pending') return 'Pendiente de aplicar';
+    if (
+        [
+            'status',
+            'state',
+            'mode',
+            'kind',
+            'operation',
+            'fact_status',
+            'metric',
+            'certainty',
+            'classification',
+            'cause',
+        ].includes(k)
+    )
         return terms[String(v)] ?? String(v);
     return String(v);
 }
@@ -201,7 +219,7 @@ function summary(api: Api, r: Entry) {
     return [
         r.revision != null ? `r${r.revision}` : r.id != null ? `#${r.id}` : null,
         typeof date === 'string' && date.includes('T') && Number.isFinite(Date.parse(date)) ? stamp(date) : date,
-        r.kind ?? r.operation ?? r.name ?? r.code ?? r.title,
+        r.kind || r.operation ? value(api, 'kind', r.kind ?? r.operation) : (r.name ?? r.code ?? r.title),
         r.lot_id ? `Lote #${r.lot_id}` : null,
         r.sensor_id ? `Sensor #${r.sensor_id}` : null,
         ...['metric', 'chamber_id', 'destination_id', 'fact_status', 'status', 'state']

@@ -34,7 +34,7 @@ async fn setup(app: &Application) -> laravel::Result<(String, i64, i64, i64)> {
         .await
         .assert_ok();
     let chambers =
-        db::query!("SELECT id FROM chambers WHERE kind='chamber' AND archived_at IS NULL ORDER BY id LIMIT 2")
+        db::query!("SELECT id FROM chambers WHERE kind='chamber' AND code <> 'villarroya-01-01-102' AND archived_at IS NULL ORDER BY id LIMIT 2")
             .select_as::<i64>()
             .await?;
     Ok((token, source, chambers[0], chambers[1]))

@@ -1,6 +1,6 @@
 import type { Api } from './api';
 import type { Branch, Definition, Descendant, ReferenceChoice } from './commands';
-import { choice, date, destinations, pieces, positive, select, type Field, type Spec } from './operations';
+import { choice, date, destinations, initialRoom, pieces, positive, select, type Field, type Spec } from './operations';
 import { occupancy } from './views';
 
 export type Movement = {
@@ -133,7 +133,7 @@ export async function corrections(api: Api, root: Root) {
         }
     const ties = new Map<number, Field>();
     for (const room of snapshot?.chambers ?? []) {
-        if (room.state?.reference_lot_id !== root.lot) continue;
+        if (room.code === initialRoom || room.state?.reference_lot_id !== root.lot) continue;
         const lot = room.lots.find((l) => l.id === root.lot);
         if (!lot || leaves.get(room.id) !== pieces(lot.quantity)) continue;
         const remaining = room.lots.filter((l) => l.id !== root.lot);

@@ -61,6 +61,7 @@ pub fn catalogue() -> Value {
         {"key":"outside","limits":["minimum","maximum"]}, {"key":"missing","limits":[]}, {"key":"invalid","limits":[]}],
         "metrics":["temperature","humidity"],"severity":["warning","error"],"measurement_minutes":5,
         "max_duration_minutes":525600,"plan_condition":"plan_outside",
+        "salting_limits":super::chamber_control::salting_limits(),
         "plan_rules":super::plans::rule_templates()})
 }
 

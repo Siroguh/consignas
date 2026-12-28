@@ -125,13 +125,14 @@ async function mount(
     name: string,
     respond: (n: number) => Data = () => ({}),
     reads: Record<string, Data | number[]> = {},
+    chamber_code = 'c408',
 ) {
     const writes: Data[] = [];
     const card = document.createElement(`consignas-${name}-card`) as HTMLElement & {
         hass: Hass;
         setConfig(config: Data): void;
     };
-    card.setConfig({ entry_id: 'connection', chamber_code: 'c408' });
+    card.setConfig({ entry_id: 'connection', chamber_code });
     card.hass = {
         states: {},
         async callWS<T>(message: Record<string, unknown>) {
@@ -340,16 +341,25 @@ test('Un reparto valida cámaras y piezas exactas y reintenta todas las filas ju
         ],
     });
 });
-test('Un reparto total ofrece solo los lotes empatados en origen antes de confirmar', async () => {
-    const { root, click, submit, writes } = await mount('movement', () => ({}), {
-        ...pendingReads(),
-        '/lot-portions/14/departure-reference-choices': [8, 9],
-    });
+test('La salida completa de salado no pide elegir referencia', async () => {
+    const { root, click, submit, writes } = await mount('movement', () => ({}), pendingReads());
     assert.match(root.textContent!, /Reparto pendiente en 102/);
     await click('L-7');
     await submit('Registrar reparto', { destination: '30', reason: 'Salida completa', date: '2025-01-18' });
+    assert.equal((writes[0]!.data as Data).next_reference_lot_id, null);
+});
+test('Un reparto total desde otra cámara ofrece solo los lotes empatados en origen', async () => {
+    const { root, click, submit, writes } = await mount('movement', () => ({}), {
+        '/chambers': pendingReads()['/chambers'],
+        '/lots/7/portions': {
+            data: [{ id: 14, quantity: '555', chamber_id: 30, occurred_on: '2025-01-01', finished: false }],
+        },
+        '/lot-portions/14/departure-reference-choices': [8, 9],
+    });
+    await click('L-7');
+    await submit('Registrar reparto', { destination: '31', reason: 'Salida completa', date: '2025-01-18' });
     assert.equal(writes.length, 0);
-    const reference = root.querySelector<HTMLSelectElement>('[name=reference]')!;
+    const reference = root.querySelector<HTMLSelectElement>('[name=reference][required]')!;
     assert.equal(reference.required, true);
     assert.deepEqual(
         Array.from(reference.options, (o) => o.value),
@@ -400,7 +410,58 @@ test('La corrección de entrada solo confirma los cambios revisados', async () =
     await click('Confirmar cambios');
     assert.deepEqual(writes[1].data, { ...(writes[0].data as Data), reviewed_changes: changes });
 });
-test('La confirmación revisa el plan de la fecha elegida y no guarda hasta confirmar', async () => {
+test('La 102 conserva alertas y ocupación sin controles de consigna ni cambio de etapa', async () => {
+    const fixed = { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' };
+    for (const occupied of [true, false]) {
+        const state: Data = occupied
+            ? {
+                  mode: 'fixed',
+                  step_id: 1,
+                  applied: fixed,
+                  nominal: fixed,
+                  participants: [{ lot_id: 7, quantity: '555', portion_ids: [14] }],
+              }
+            : { mode: 'empty', participants: [] };
+        const { root, writes } = await mount(
+            'camera',
+            undefined,
+            {
+                '/chambers/3/setpoint': { revision: 1, on: '2026-12-15', state },
+            },
+            'villarroya-01-01-102',
+        );
+        const text = root.querySelector('.body')!.textContent!;
+        assert.match(text, occupied ? /Consigna fija de salado.*1–3 °C80–100 %.*555 piezas/ : /Cámara vacía/);
+        assert.match(text, /Alertas de cámara/);
+        assert.doesNotMatch(
+            text,
+            /Pendiente|Aplicar|Confirmar|Retirar|Consignas manuales|Plan de la cámara|Registrar consigna|Etapa/i,
+        );
+        assert.equal(writes.length, 0);
+    }
+});
+test('La 102 permite configurar las alertas por lote sin editar la consigna ni la duración', async () => {
+    const salting_limits = { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' };
+    const { root, click, submit, writes } = await mount(
+        'camera',
+        undefined,
+        {
+            '/chambers/3/setpoint': { revision: 0, on: '2026-12-15', state: { mode: 'empty', participants: [] } },
+            '/chambers/3/plan': { plan: null, current_version: null },
+            '/alert-conditions': { salting_limits, plan_rules: rules, max_duration_minutes: 525600 },
+        },
+        'villarroya-01-01-102',
+    );
+    await click('Alertas por lote en salado');
+    assert.equal(root.querySelector('[name=tmin],[name=hmax],[name=days],[name=source]'), null);
+    assert.equal(root.querySelectorAll('[name=duration_hours]').length, 2);
+    await submit('Guardar reglas', { reason: 'Vigilancia de salado' });
+    assert.equal(writes[0]!.path, '/chambers/3/plan');
+    assert.deepEqual((writes[0]!.data as Data).steps, [
+        { name: 'Salado', duration_days: null, ...salting_limits, rules },
+    ]);
+});
+test('Aplicar la consigna del plan registra una sola vez los valores de la fecha elegida', async () => {
     const plan = '/chambers/30/setpoint-confirmations';
     const reads: Record<string, Data> = {
         '/chambers/30/setpoint': {
@@ -418,7 +479,9 @@ test('La confirmación revisa el plan de la fecha elegida y no guarda hasta conf
     };
     const { root, click, submit, writes } = await mount('camera', undefined, reads);
     assert.match(root.textContent!, /Pendiente de aplicar/);
-    await click('Confirmar consigna aplicada');
+    assert.equal(root.querySelector('.actions button.primary')?.textContent, 'Aplicar consigna del plan');
+    assert.match(root.querySelector('.actions')!.textContent!, /Aplicar consigna del planAplicar otros valores/);
+    await click('Aplicar consigna del plan');
     const date = root.querySelector<HTMLInputElement>('[name=applied_on]')!;
     assert.equal(date.max, '2026-12-15');
     assert.equal(date.value, date.max);
@@ -427,7 +490,9 @@ test('La confirmación revisa el plan de la fecha elegida y no guarda hasta conf
     await setImmediate();
     assert.match(root.textContent!, /Plan del 10\/12\/2026.*61–75 %/);
     assert.equal(writes.length, 0);
-    await submit('Guardar confirmación', {});
+    assert.doesNotMatch(root.textContent!, /confirm/i);
+    await submit('Aplicar', {});
+    assert.equal(writes.length, 1);
     assert.equal(writes[0]!.path, plan);
     assert.deepEqual(writes[0]!.data, {
         command_id: (writes[0]!.data as Data).command_id,
@@ -437,10 +502,10 @@ test('La confirmación revisa el plan de la fecha elegida y no guarda hasta conf
     });
     assert.match(root.textContent!, /Guardado/);
 });
-test('Cámara confirmada: compara la consigna con el plan y permite ajustar y editar el plan', async () => {
+test('Consigna aplicada: compara los valores con el plan y permite ajustar y editar el plan', async () => {
     const { root, click, submit, writes } = await mount('camera');
     const body = root.querySelector('.body')!;
-    assert.equal(body.querySelector('.badge')!.textContent!.trim(), 'Consigna confirmada');
+    assert.equal(body.querySelector('.badge')!.textContent!.trim(), 'Consigna aplicada');
     assert.doesNotMatch(body.textContent!, /Motivo:/);
     assert.deepEqual(
         Array.from(body.querySelectorAll('section'), (node) => node.textContent),
@@ -502,8 +567,8 @@ test('La cámara usa el nombre de la cámara y no pide sensores ni históricos a
     await setImmediate();
     card.hass = { ...hass, states: { 'sensor.hum': { state: '72', attributes: {} } } };
     const text = card.shadowRoot!.querySelector('ha-card')!.textContent!;
-    assert.match(text, /Consigna confirmada/);
-    assert.doesNotMatch(text, /Cámara 408|Media|Historial|sensor|4,8 °C|72 %/i);
+    assert.match(text, /Consigna aplicada/);
+    assert.doesNotMatch(text, /Cámara 408|Media|Retirar|sensor|4,8 °C|72 %/i);
     assert.ok(!requests.some((path) => path.includes('/sensors') || path.endsWith('/manual-setpoints')));
     assert.equal(attempts, 2);
 });
@@ -530,12 +595,40 @@ test('Una cámara vacía admite un periodo histórico y la retirada anticipada d
     });
     assert.equal((writes[0]!.data as Data).starts_on, '2026-12-01');
     assert.equal((writes[0]!.data as Data).ends_on, '2026-12-10');
-    await click('Retirar ajuste');
+    await click('Historial de consignas manuales');
     await click('#4 · 01/12/2026 → 10/12/2026 · Ajuste');
-    await submit('Confirmar retirada', { ends_on: '2026-12-04', reason: 'Retirada' });
+    await submit('Corregir fecha de retirada', { ends_on: '2026-12-04', reason: 'Retirada' });
     assert.equal(writes[1]!.path, '/chambers/30/manual-setpoint-withdrawals');
     assert.equal((writes[1]!.data as Data).manual_id, 4);
     assert.equal((writes[1]!.data as Data).ends_on, '2026-12-04');
+});
+
+test('Retirar consigna manual identifica el ajuste vigente y deja el plan pendiente', async () => {
+    const { root, click, submit, writes } = await mount('camera', undefined, {
+        '/chambers/30/setpoint': {
+            revision: 9,
+            on: '2026-12-15',
+            state: { mode: 'manual', active_manual_id: 14, nominal: limits, applied: limits, participants: [] },
+        },
+        '/chambers/30/manual-setpoints': {
+            data: [
+                { id: 12, starts_on: '2026-12-01', reason: 'Anterior', ending: { effective_on: '2026-12-02' } },
+                { id: 14, starts_on: '2026-12-03', reason: 'Ajuste de humedad', ending: null },
+            ],
+        },
+    });
+    assert.match(root.textContent!, /Historial de consignas manuales/);
+    await click('Retirar consigna manual');
+    assert.equal(root.querySelector('form h3')?.textContent, '#14 · 03/12/2026 → vigente · Ajuste de humedad');
+    assert.doesNotMatch(root.textContent!, /Anterior/);
+    assert.equal(writes.length, 0);
+    assert.match(root.textContent!, /quedará pendiente de aplicar/);
+    await submit('Retirar consigna manual', { ends_on: '2026-12-14' });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0]!.path, '/chambers/30/manual-setpoint-withdrawals');
+    assert.equal((writes[0]!.data as Data).manual_id, 14);
+    assert.equal((writes[0]!.data as Data).reason, 'Retirada de la consigna manual');
+    assert.equal((writes[0]!.data as Data).ends_on, '2026-12-14');
 });
 
 test('Cámara manual: compara los límites y muestra el motivo vigente justo antes de la siguiente etapa', async () => {
@@ -556,7 +649,7 @@ test('Cámara manual: compara los límites y muestra el motivo vigente justo ant
             data: [{ id: 14, starts_on: '2026-12-03', reason: 'Ajuste de humedad', ending: null }],
         },
     };
-    const { root, click } = await mount('camera', undefined, reads);
+    const { root, click, submit, writes } = await mount('camera', undefined, reads);
     assert.equal(root.querySelector('.badge')!.textContent!.trim(), 'Consigna manual · 12 días');
     assert.deepEqual(
         Array.from(root.querySelectorAll('.body p'), (p) => p.textContent),
@@ -573,6 +666,35 @@ test('Cámara manual: compara los límites y muestra el motivo vigente justo ant
     assert.equal(root.querySelector('.badge')!.textContent!.trim(), 'Consigna manual');
     assert.doesNotMatch(root.textContent!, /Otro ajuste|Ajuste de humedad/);
     assert.match(root.textContent!, /Siguiente etapa: 13\/01\/2027/);
+    await click('Retirar consigna manual');
+    assert.match(root.textContent!, /Consigna manual vigente #14/);
+    await submit('Retirar consigna manual', {});
+    assert.equal((writes[0]!.data as Data).manual_id, 14);
+    assert.equal((writes[0]!.data as Data).expected_revision, 9);
+});
+
+test('Tras la retirada se distinguen el último ajuste y el plan pendiente', async () => {
+    const { root } = await mount('camera', undefined, {
+        '/chambers/30/setpoint': {
+            revision: 10,
+            on: '2026-12-15',
+            state: {
+                mode: 'pending',
+                withdrawn_manual_id: 14,
+                active_manual_id: null,
+                pending_since: '2026-12-15T10:00:00Z',
+                applied_at: '2026-12-03T11:00:00Z',
+                applied: { ...limits, humidity_max: '80' },
+                nominal: limits,
+                participants: [],
+            },
+        },
+    });
+    assert.equal(root.querySelector('.badge')!.textContent!.trim(), 'Pendiente de aplicar');
+    assert.match(root.textContent!, /Último ajuste físico/);
+    assert.match(root.textContent!, /Consigna anterior/);
+    assert.match(root.textContent!, /Aplicar consigna del plan/);
+    assert.doesNotMatch(root.textContent!, /Retirar consigna manual|Aplicada el/);
 });
 test('La etapa final no tiene plazo y una división conserva la fecha de entrada de las piezas restantes', async () => {
     const { root } = await mount('camera', undefined, {

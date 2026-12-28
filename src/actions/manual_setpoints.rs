@@ -48,7 +48,7 @@ pub async fn apply(chamber: i64, actor: i64, input: &Apply) -> laravel::Result<V
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
         }
-        control::lock(chamber).await?;
+        control::lock_adjustable(chamber).await?;
         let today = commands::today()?;
         let on = input.starts_on.unwrap_or(today);
         if on.year() < 1 || on > today {
@@ -110,7 +110,7 @@ pub async fn withdraw(chamber: i64, actor: i64, input: &Withdrawal) -> laravel::
         if let Some(receipt) = commands::replay(input.command_id, &payload).await? {
             return Ok(receipt);
         }
-        control::lock(chamber).await?;
+        control::lock_adjustable(chamber).await?;
         let today = commands::today()?;
         let on = input.ends_on.unwrap_or(today);
         if on.year() < 1 || on > today {

@@ -9,6 +9,7 @@ type Config = {
     chamber_code?: string;
 };
 type Room = { id: number; name: string; code: string; kind: string };
+const saltingRoom = 'villarroya-01-01-102';
 type Lot = { id: number; code: string; initial_quantity: string; created_on: string; revision: number };
 type Portion = {
     id: number;
@@ -44,6 +45,7 @@ type State = {
     mode: string;
     pending_since?: string;
     applied_at?: string;
+    withdrawn_manual_id?: number;
     applied: Limits | null;
     nominal: Limits | null;
     active_manual_id: number | null;
@@ -170,8 +172,9 @@ function showLimits(root: ParentNode, l: Limits) {
 }
 const reason = `<label class="field">Motivo<input name="reason" required maxlength="4096"></label>`;
 const modes: Record<string, string> = {
+    fixed: 'Consigna fija de salado',
     manual: 'Consigna manual',
-    confirmed: 'Consigna confirmada',
+    confirmed: 'Consigna aplicada',
     pending: 'Pendiente de aplicar',
     empty: 'Cámara vacía',
     unassigned: 'Sin plan',
@@ -319,7 +322,7 @@ abstract class Card extends HTMLElement {
     }
     private retry() {
         this.notice.replaceChildren(
-            element('p', 'Sin confirmación. Reintenta el mismo envío antes de continuar.'),
+            element('p', 'Sin respuesta del servidor. Reintenta el mismo envío antes de continuar.'),
             button('Reintentar', () => void this.send(this.pending!)),
         );
     }
@@ -391,7 +394,7 @@ abstract class Card extends HTMLElement {
         return this.rooms.find((c) => c.id === id)?.name || `#${id}`;
     }
     get destinations() {
-        return this.rooms.filter((r) => r.kind === 'chamber' && r.code !== 'villarroya-01-01-102');
+        return this.rooms.filter((r) => r.kind === 'chamber' && r.code !== saltingRoom);
     }
     async receive() {
         const form = element('form');
@@ -736,7 +739,7 @@ abstract class Card extends HTMLElement {
             `<label>Referencia en origen si hay empate<select name="reference"></select></label>${reason}`,
         );
         const reference = f.querySelector<HTMLSelectElement>('[name=reference]')!;
-        let checked = false;
+        let checked = this.rooms.some((r) => r.id === p.chamber_id && r.code === saltingRoom);
         let checking = false;
         f.append(submit);
         const allocations = () =>
@@ -844,10 +847,13 @@ abstract class Card extends HTMLElement {
             f.querySelector('select')!,
             this.rooms.filter((r) => r.id !== p.chamber_id),
         );
-        options(
-            f.querySelector('[name=reference]')!,
-            this.lots.map((l) => ({ id: l.id, name: l.code })),
-        );
+        const fixed = this.rooms.some((r) => r.id === p.chamber_id && r.code === saltingRoom);
+        if (fixed) f.querySelector('details')!.remove();
+        else
+            options(
+                f.querySelector('[name=reference]')!,
+                this.lots.map((l) => ({ id: l.id, name: l.code })),
+            );
         f.onsubmit = (e) => {
             e.preventDefault();
             void this.save(`/lot-portions/${p.id}/movements`, {
@@ -855,7 +861,7 @@ abstract class Card extends HTMLElement {
                 destination_id: number(f, 'destination'),
                 occurred_on: value(f, 'date'),
                 reason: value(f, 'reason'),
-                next_reference_lot_id: number(f, 'reference') || null,
+                next_reference_lot_id: fixed ? null : number(f, 'reference') || null,
             });
         };
         box.append(f);
@@ -938,8 +944,11 @@ abstract class Card extends HTMLElement {
     async camera(room: Room) {
         const root = element('div');
         const path = `/chambers/${room.id}`;
-        const snapshot = await this.client.get<{ revision: number; on: string; state: State }>(path + '/setpoint');
+        const snapshot = await this.client.get<{ revision: number; on: string; state: State; outside_plan: boolean }>(
+            path + '/setpoint',
+        );
         const { state: s, on } = snapshot;
+        const adjustable = room.kind === 'chamber' && room.code !== saltingRoom && s.mode !== 'fixed';
         const [manual, stage, stays] = await Promise.all([
             s.mode === 'manual' && s.active_manual_id
                 ? this.client
@@ -947,7 +956,7 @@ abstract class Card extends HTMLElement {
                       .then(({ data }) => data.find((m) => m.id === s.active_manual_id && !m.ending))
                       .catch(() => undefined)
                 : undefined,
-            s.step_id
+            adjustable && s.step_id
                 ? this.client
                       .get<{ current_version: { steps: Step[] } | null }>(path + '/plan', { on })
                       .then(({ current_version }) => stageProgress(current_version?.steps ?? [], s, on))
@@ -957,7 +966,7 @@ abstract class Card extends HTMLElement {
         ]);
         if (!this.config.chamber_code) root.append(element('h3', room.name));
         const mode = element('h3', modes[s.mode] || s.mode, 'badge');
-        if (s.nominal) {
+        if (adjustable && s.nominal) {
             const icon = document.createElement('ha-icon');
             icon.setAttribute(
                 'icon',
@@ -968,11 +977,13 @@ abstract class Card extends HTMLElement {
                       : 'mdi:hand-back-right-outline',
             );
             icon.setAttribute('aria-hidden', 'true');
-            icon.style.color = s.mode === 'confirmed' ? 'var(--success-color)' : 'var(--warning-color)';
+            icon.style.color =
+                s.mode === 'confirmed' && !snapshot.outside_plan ? 'var(--success-color)' : 'var(--warning-color)';
             mode.prepend(icon, ' ');
         }
         if (manual) mode.append(` · ${dayCount(days(manual.starts_on, on))}`);
         root.append(mode);
+        if (snapshot.outside_plan) root.append(element('p', 'Consigna fuera del rango de uno o más lotes.', 'status'));
         if (s.pending_since)
             root.append(
                 element(
@@ -981,26 +992,28 @@ abstract class Card extends HTMLElement {
                     'status',
                 ),
             );
-        if (s.applied_at) root.append(element('p', `Aplicada el ${this.time(s.applied_at)}`));
-        if (s.applied || s.nominal) {
+        if (s.applied_at)
+            root.append(
+                element(
+                    'p',
+                    `${s.withdrawn_manual_id ? 'Último ajuste físico' : 'Aplicada el'} ${this.time(s.applied_at)}`,
+                ),
+            );
+        if (s.mode === 'fixed') {
+            root.append(setpointColumn('Durante toda la estancia', s.applied));
+        } else if (s.applied || s.nominal) {
             const comparison = element('div', undefined, 'metrics');
             comparison.append(
                 setpointColumn(
-                    s.applied && !s.applied_at && !s.active_manual_id ? 'Anterior sin confirmar' : 'Aplicada',
+                    s.withdrawn_manual_id || (s.applied && !s.applied_at && !s.active_manual_id)
+                        ? 'Consigna anterior'
+                        : 'Aplicada',
                     s.applied,
                 ),
                 setpointColumn('Según el plan', s.nominal),
             );
             root.append(comparison);
         }
-        if (room.kind === 'chamber')
-            root.append(
-                button(
-                    s.nominal ? 'Confirmar consigna aplicada' : 'Confirmar consigna pasada',
-                    () => this.open(() => this.confirmation(room, on, !!s.nominal)),
-                    s.nominal && s.mode !== 'confirmed' ? 'primary' : '',
-                ),
-            );
         if (stage) root.append(stage);
         if (s.mode === 'manual') root.append(element('p', `Motivo: ${manual?.reason || 'no disponible'}`, 'status'));
         if (s.next_stage_on) root.append(element('p', `Siguiente etapa: ${calendarDate(s.next_stage_on)}`));
@@ -1021,15 +1034,22 @@ abstract class Card extends HTMLElement {
             button('Reglas de cámara', () => this.open(() => this.chamberRules(room))),
             button('Alertas de cámara', () => this.open(() => this.alerts(true, undefined, room.id))),
         );
-        if (room.kind === 'chamber')
+        if (room.code === saltingRoom)
+            actions.append(button('Alertas por lote en salado', () => this.open(() => this.plan(room))));
+        if (adjustable)
             actions.append(
                 button('Plan de la cámara', () => this.open(() => this.plan(room))),
+                button(
+                    s.nominal ? 'Aplicar consigna del plan' : 'Aplicar consigna del plan de otra fecha',
+                    () => this.open(() => this.applyPlan(room, on, !!s.nominal)),
+                    s.nominal && s.mode !== 'confirmed' ? 'primary' : '',
+                ),
                 button(s.nominal ? 'Aplicar otros valores' : 'Registrar consigna pasada', () =>
                     this.open(async () => {
                         const f = element('form');
                         f.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
-                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. El ajuste se mantiene hasta que confirmes el plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. Si indicas una retirada, el plan quedará pendiente de aplicar desde esa fecha. Se conservarán los últimos valores hasta el siguiente ajuste o vaciado.</p>
                             ${limitsMarkup}${reason}<button class="primary">Aplicar</button>`;
                         const start = f.querySelector<HTMLInputElement>('[name=starts_on]')!;
                         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
@@ -1057,17 +1077,29 @@ abstract class Card extends HTMLElement {
                         return f;
                     }),
                 ),
-                button('Retirar ajuste', () => this.open(() => this.withdrawals(path, on, snapshot.revision))),
+            );
+        const activeId = s.active_manual_id;
+        if (adjustable && activeId)
+            actions.append(
+                button('Retirar consigna manual', () =>
+                    this.open(async () => this.withdrawal(path, on, snapshot.revision, activeId, manual)),
+                ),
+            );
+        if (adjustable)
+            actions.append(
+                button('Historial de consignas manuales', () =>
+                    this.open(() => this.withdrawals(path, on, snapshot.revision)),
+                ),
             );
         root.append(actions);
         return root;
     }
-    async confirmation(room: Room, on: string, occupied: boolean) {
+    async applyPlan(room: Room, on: string, occupied: boolean) {
         const path = `/chambers/${room.id}/setpoint-confirmations`;
         const f = element('form');
         f.innerHTML = `<label>Fecha de ajuste<input type="date" name="applied_on" required></label>
             <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. Se respetan los ajustes posteriores.</p>
-            <div aria-live="polite"></div><button class="primary" disabled>Guardar confirmación</button>`;
+            <div aria-live="polite"></div><button class="primary" disabled>Aplicar</button>`;
         f.prepend(element('h3', room.name));
         const date = f.querySelector('input')!;
         date.max = on;
@@ -1092,7 +1124,7 @@ abstract class Card extends HTMLElement {
                     setpointColumn(`Plan del ${calendarDate(applied_on)}`, nominal),
                     element(
                         'p',
-                        'Confirma solo si ya has puesto estos valores en la cámara. Esto sustituye el ajuste vigente en esa fecha.',
+                        'Se registrarán estos valores como aplicados en la fecha elegida. El equipo se ajusta en la cámara.',
                     ),
                 );
                 save.disabled = false;
@@ -1115,39 +1147,46 @@ abstract class Card extends HTMLElement {
         f.append(button('Volver a la cámara', () => this.open(() => this.cameras(room.code))));
         return f;
     }
+    manualLabel(m: Manual) {
+        const until = m.ending ? calendarDate(String(m.ending.effective_on)) : 'vigente';
+        return `#${m.id} · ${calendarDate(m.starts_on)} → ${until} · ${m.reason}`;
+    }
+    withdrawal(path: string, on: string, revision: number, id: number, m?: Manual) {
+        const f = element('form');
+        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>La consigna del plan quedará pendiente de aplicar. Se conservarán los últimos valores hasta el siguiente ajuste o vaciado.</p><p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">${m?.ending ? 'Corregir fecha de retirada' : 'Retirar consigna manual'}</button>`;
+        f.prepend(element('h3', m ? this.manualLabel(m) : `Consigna manual vigente #${id}`));
+        const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
+        if (m) end.min = m.starts_on;
+        end.max = m?.ending ? String(m.ending.effective_on) : on;
+        if (!m?.ending) {
+            end.value = on;
+            f.querySelector<HTMLInputElement>('[name=reason]')!.value = 'Retirada de la consigna manual';
+        }
+        f.onsubmit = (e) => {
+            e.preventDefault();
+            void this.save(path + '/manual-setpoint-withdrawals', {
+                manual_id: id,
+                ends_on: end.value,
+                reason: value(f, 'reason'),
+                expected_revision: revision,
+            });
+        };
+        return f;
+    }
     async withdrawals(path: string, on: string, revision: number, before?: number) {
         const page = await this.client.get<{ data: Manual[]; next_before: number | null }>(path + '/manual-setpoints', {
             ...(before ? { before } : {}),
             limit: 25,
         });
         const root = element('div');
-        root.append(element('h3', 'Retirar ajuste'));
+        root.append(element('h3', 'Consignas manuales'));
         if (!page.data.length) root.append(element('p', 'No hay consignas manuales registradas.'));
         for (const m of page.data) {
-            const until = m.ending ? calendarDate(String(m.ending.effective_on)) : 'vigente';
-            const label = `#${m.id} · ${calendarDate(m.starts_on)} → ${until} · ${m.reason}`;
+            const label = this.manualLabel(m);
             root.append(
-                button(label, () =>
-                    this.open(async () => {
-                        const f = element('form');
-                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Confirma que volviste a los valores del plan en esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">Confirmar retirada</button>`;
-                        f.prepend(element('h3', label));
-                        const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
-                        end.min = m.starts_on;
-                        end.max = m.ending ? String(m.ending.effective_on) : on;
-                        if (!m.ending) end.value = on;
-                        f.onsubmit = (e) => {
-                            e.preventDefault();
-                            void this.save(path + '/manual-setpoint-withdrawals', {
-                                manual_id: m.id,
-                                ends_on: end.value,
-                                reason: value(f, 'reason'),
-                                expected_revision: revision,
-                            });
-                        };
-                        return f;
-                    }),
-                ),
+                m.ending
+                    ? button(label, () => this.open(async () => this.withdrawal(path, on, revision, m.id, m)))
+                    : element('p', label),
             );
         }
         if (page.next_before)
@@ -1301,21 +1340,28 @@ abstract class Card extends HTMLElement {
     }
     async plan(room: Room) {
         const path = `/chambers/${room.id}/plan`;
+        const fixed = room.code === saltingRoom;
         const [{ plan, current_version: v }, defaults] = await Promise.all([
             this.client.get<{
                 plan: { id: number } | null;
                 current_version: { title: string; steps: Step[]; revision: number } | null;
             }>(path),
-            this.client.get<{ plan_rules: Data[]; max_duration_minutes: number }>('/alert-conditions'),
+            this.client.get<{ plan_rules: Data[]; max_duration_minutes: number; salting_limits: Limits }>(
+                '/alert-conditions',
+            ),
         ]);
         const f = element('form');
-        f.innerHTML = `<label>Título<input name="title" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>`;
-        f.querySelector('input')!.value = v?.title || room.name;
+        if (fixed) f.append(setpointColumn('Consigna fija de salado', defaults.salting_limits));
+        else {
+            f.innerHTML = `<label>Título<input name="title" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>`;
+            f.querySelector('input')!.value = v?.title || room.name;
+        }
         const stages = element('div');
         const stage = (step?: Step) => {
             const box = element('fieldset');
-            box.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${limitsMarkup}`;
-            if (step) {
+            if (!fixed)
+                box.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${limitsMarkup}`;
+            if (step && !fixed) {
                 box.querySelector('input')!.value = step.name;
                 box.querySelector<HTMLInputElement>('[name=days]')!.value = String(step.duration_days || '');
                 showLimits(box, step);
@@ -1332,25 +1378,25 @@ abstract class Card extends HTMLElement {
             };
             for (const r of step ? step.rules : defaults.plan_rules) add(r);
             rules.append(button('Añadir regla', () => add(defaults.plan_rules[0])));
-            box.append(
-                rules,
-                button('Quitar etapa', () => box.remove()),
-            );
+            box.append(rules);
+            if (!fixed) box.append(button('Quitar etapa', () => box.remove()));
             stages.append(box);
         };
-        if (v) v.steps.forEach(stage);
+        if (fixed) stage(v?.steps[0]);
+        else if (v) v.steps.forEach(stage);
         else stage();
-        f.append(
-            stages,
-            button('Añadir etapa', () => stage()),
+        f.append(stages);
+        if (!fixed) f.append(button('Añadir etapa', () => stage()));
+        f.insertAdjacentHTML(
+            'beforeend',
+            `${reason}<button class="primary">${fixed ? 'Guardar reglas' : 'Publicar versión'}</button>`,
         );
-        f.insertAdjacentHTML('beforeend', `${reason}<button class="primary">Publicar versión</button>`);
         f.onsubmit = (e) => {
             e.preventDefault();
             const steps = Array.from(stages.children, (box) => ({
-                name: value(box, 'name'),
-                duration_days: number(box, 'days') || null,
-                ...limits(box),
+                name: fixed ? 'Salado' : value(box, 'name'),
+                duration_days: fixed ? null : number(box, 'days') || null,
+                ...(fixed ? defaults.salting_limits : limits(box)),
                 rules: Array.from(box.querySelectorAll('details fieldset'), (row) => ({
                     metric: value(row, 'metric'),
                     mode: value(row, 'mode'),
@@ -1362,15 +1408,20 @@ abstract class Card extends HTMLElement {
                 })),
             }));
             void this.save(plan ? `/plans/${plan.id}/versions` : path, {
-                title: value(f, 'title'),
+                title: fixed ? 'Salado' : value(f, 'title'),
                 steps,
                 reason: value(f, 'reason'),
                 ...(plan ? { expected_revision: v!.revision } : {}),
             });
         };
         const root = element('div');
-        root.append(element('h3', `${room.name} · ${v ? `Versión ${v.revision}` : 'Nuevo plan'}`));
-        if (!plan) {
+        root.append(
+            element(
+                'h3',
+                fixed ? 'Alertas por lote en salado' : `${room.name} · ${v ? `Versión ${v.revision}` : 'Nuevo plan'}`,
+            ),
+        );
+        if (!plan && !fixed) {
             const sources = await this.client.list<{ id: number; name: string }>('/plans');
             if (sources.length) {
                 const copy = element('form');

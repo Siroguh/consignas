@@ -97,6 +97,8 @@ async fn boundaries(chamber: i64, from: Timestamp) -> laravel::Result<Vec<Timest
 struct Prior {
     id: i64,
     starts_at: Timestamp,
+    #[db(json)]
+    limits: Value,
     ending_command: Option<i64>,
 }
 
@@ -119,7 +121,7 @@ pub(super) async fn record(
         Operation::Withdraw(_) | Operation::Confirm => (None, None),
     };
     let prior = db::query!(
-        "SELECT m.id,m.starts_at,e.command_id AS ending_command FROM manual_setpoints m LEFT JOIN effective_manual_endings e ON e.manual_id=m.id
+        "SELECT m.id,m.starts_at,m.limits,e.command_id AS ending_command FROM manual_setpoints m LEFT JOIN effective_manual_endings e ON e.manual_id=m.id
         WHERE m.chamber_id={chamber} AND m.id IS DISTINCT FROM {new}::bigint AND m.starts_at<={from}
         AND (e.effective_at IS NULL OR e.effective_at>{from}) ORDER BY m.starts_at DESC,m.id DESC LIMIT 1"
     )
@@ -154,12 +156,26 @@ pub(super) async fn record(
         AND (m.id IS NOT NULL OR (h.snapshot->>'mode'='empty' AND h.cause IN
                 ('portion_departed','portion_distributed','automatic_intake_transfer','movement_corrected','lot_corrected','historical_registration'))
             OR h.cause IN ('manual_applied','setpoint_confirmed')
-            OR (h.cause IN ('manual_withdrawn','withdrawn') AND ({corrected}::bigint IS NULL OR h.command_id IS DISTINCT FROM {corrected})))
+            OR (h.cause IN ('manual_withdrawn','withdrawn') AND h.snapshot->>'withdrawn_manual_id' IS NULL
+                AND ({corrected}::bigint IS NULL OR h.command_id IS DISTINCT FROM {corrected})))
         ORDER BY h.effective_at,h.revision LIMIT 1"
     )
     .select_one_as::<(Timestamp, String)>()
     .await?;
     let stop = replacement.as_ref().map(|r| r.0);
+    // A later withdrawal ends a backfilled override, but supplies no new physical limits.
+    let withdrawal = if new.is_some() {
+        db::query!(
+            "SELECT effective_at FROM effective_setpoint_history WHERE chamber_id={chamber}
+            AND effective_at>{from} AND cause='manual_withdrawn' AND snapshot->>'withdrawn_manual_id' IS NOT NULL
+            AND ({stop}::timestamptz IS NULL OR effective_at<{stop}) ORDER BY effective_at LIMIT 1"
+        )
+        .scalar::<Timestamp>()
+        .await?
+    } else {
+        None
+    };
+    let withdraw_at = requested_end.into_iter().chain(withdrawal).min();
     let mut boundaries = boundaries(chamber, from).await?;
     let mut points = Vec::new();
     let mut point = start;
@@ -180,7 +196,7 @@ pub(super) async fn record(
             "synchronized"
         };
         if let Some(id) = active
-            && (empty || replaced || Some(at) == requested_end)
+            && (empty || replaced || Some(at) == withdraw_at)
         {
             let why = if empty {
                 "empty"
@@ -200,16 +216,19 @@ pub(super) async fn record(
         if replaced {
             break;
         }
-        if at == from {
-            if let Operation::Apply { manual, limits, .. } = &operation {
+        match &operation {
+            Operation::Apply { manual, limits, .. } if at == from => {
                 control::override_limits(&mut point.state, *manual, limits, at);
-            } else {
-                control::confirm(&mut point.state, at);
             }
-        } else if Some(at) == requested_end {
-            control::confirm(&mut point.state, at);
-        } else {
-            control::carry(&mut point.state, points.last().map(|(_, _, s)| s), at);
+            Operation::Apply { manual, limits, .. } if cause == "manual_withdrawn" => {
+                control::withdraw(&mut point.state, *manual, limits, json!(from), at);
+            }
+            Operation::Withdraw(id) if at == from => {
+                let prior = prior.as_ref().or_abort(409)?;
+                control::withdraw(&mut point.state, *id, &prior.limits, json!(prior.starts_at), at);
+            }
+            Operation::Confirm if at == from => control::confirm(&mut point.state, at),
+            _ => control::carry(&mut point.state, points.last().map(|(_, _, s)| s), at),
         }
         let reference = point.state["reference_lot_id"].as_i64();
         if points.last().is_none_or(|(_, _, s)| s != &point.state) {
@@ -222,7 +241,7 @@ pub(super) async fn record(
         let next = [
             boundaries.last().copied(),
             point.next.filter(|_| !empty),
-            requested_end,
+            withdraw_at,
             stop,
         ]
         .into_iter()

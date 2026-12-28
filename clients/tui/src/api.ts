@@ -34,9 +34,10 @@ export type Portion = {
 };
 export type Limits = { temperature_min: string; temperature_max: string; humidity_min: string; humidity_max: string };
 export type State = {
-    mode: 'manual' | 'automatic' | 'pending' | 'confirmed' | 'empty' | 'unassigned';
+    mode: 'manual' | 'automatic' | 'pending' | 'confirmed' | 'empty' | 'unassigned' | 'fixed';
     pending_since?: string;
     applied_at?: string;
+    withdrawn_manual_id?: number;
     applied: Limits | null;
     active_manual_id: number | null;
     nominal: Limits | null;

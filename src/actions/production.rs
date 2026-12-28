@@ -233,6 +233,7 @@ pub async fn departure_choices(portion: i64) -> laravel::Result<Vec<i64>> {
     .or_abort(409)?;
     let candidates = reference_candidates(chamber, Some(portion)).await?;
     if candidates.len() < 2
+        || chamber == super::lot_intakes::initial_chamber().await?
         || control::load(chamber)
             .await?
             .reference_lot_id
@@ -265,6 +266,12 @@ async fn reselect_with_policy(
     let next = match (candidates.as_slice(), chosen) {
         ([], None) => None,
         ([only], None) => Some(*only),
+        ([first, ..], choice) if chamber == super::lot_intakes::initial_chamber().await? => {
+            if choice.is_some_and(|id| id != *first) {
+                invalid!(next_reference_lot_id => "La referencia de salado se selecciona automáticamente.");
+            }
+            Some(*first)
+        }
         (_, Some(id)) if candidates.contains(&id) => Some(id),
         _ => invalid!(next_reference_lot_id => "Choose one of the oldest remaining lots when their origin dates tie."),
     };

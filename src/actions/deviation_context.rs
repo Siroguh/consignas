@@ -224,7 +224,7 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
         let lots: BTreeSet<_> = present.iter().map(|p| p.lot_id).collect();
         for lot in lots {
             let affected = present.iter().find(|p| p.lot_id == lot).or_abort(500)?;
-            let stage = plan_stages::apply(version, affected.created_on, day).await?;
+            let stage = assignment.stage(version, affected.created_on, day).await?;
             let step = stage.definition["id"].as_i64().or_abort(500)?;
             let rules = stage.definition["rules"].as_array().or_abort(500)?;
             for definition in rules {
@@ -319,7 +319,7 @@ pub async fn period(chamber: i64, since: Option<Timestamp>, through: Timestamp) 
     if let Some(version) = assignment.plan_version_id {
         for lot in present.iter().map(|p| p.lot_id).collect::<BTreeSet<_>>() {
             let origin = present.iter().find(|p| p.lot_id == lot).or_abort(500)?.created_on;
-            let stage = plan_stages::apply(version, origin, on).await?;
+            let stage = assignment.stage(version, origin, on).await?;
             for definition in stage.definition["rules"].as_array().or_abort(500)? {
                 let id = definition["id"].as_i64().or_abort(500)?;
                 if let Some(stream) = result.streams.get_mut(&format!("measured:{chamber}:{lot}:{id}")) {

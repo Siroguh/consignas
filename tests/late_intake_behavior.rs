@@ -4,6 +4,7 @@ use app::actions::{
     chamber_control, chamber_plans, deviation_context, deviation_processing, lot_intakes, manual_setpoints,
     plan_stages, plans, production,
 };
+use laravel::testing::InteractsWithDatabase;
 use laravel::{db, prelude::*, str, testing::MakesHttpRequests, time::Timestamp};
 use serde_json::json;
 
@@ -390,14 +391,15 @@ async fn late_three_lots_publish_only_their_actual_current_occupancy(app: Applic
 }
 
 #[laravel::test]
-async fn late_initial_reception_preserves_the_manual_for_the_real_current_102_lot(
+async fn late_initial_reception_preserves_the_fixed_setting_for_the_real_current_102_lot(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app, "2026-12-10T00:00:00Z").await?;
     app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
     let current_lot = receive(&s, "CURRENT-102", "2026-12-09", "10").await?;
     let state = chamber_control::current(s.initial).await?;
-    let applied = manual_setpoints::apply(
+    assert_eq!(state["state"]["mode"], "fixed");
+    let attempt = manual_setpoints::apply(
         s.initial,
         s.actor,
         &manual_setpoints::Apply {
@@ -414,17 +416,15 @@ async fn late_initial_reception_preserves_the_manual_for_the_real_current_102_lo
             },
         },
     )
-    .await?;
-    let manual = applied["state"]["active_manual_id"].as_i64().unwrap();
+    .await;
+    assert!(attempt.is_err());
     receive(&s, "LATE-OLD", "2026-10-15", "555").await?;
     assert_eq!(lot_intakes::sync_due().await?, 0);
     let final_state = chamber_control::load(s.initial).await?;
     assert_eq!(final_state.reference_lot_id, Some(current_lot));
-    assert_eq!(final_state.active_manual_id, Some(manual));
-    let ending = db::query!("SELECT cause FROM manual_setpoint_endings WHERE manual_id={manual}")
-        .scalar::<String>()
-        .await?;
-    assert!(ending.is_none());
+    assert!(final_state.active_manual_id.is_none());
+    assert_eq!(final_state.snapshot.unwrap(), state["state"]);
+    app.assert_database_count("manual_setpoints", 0).await;
     Ok(())
 }
 
