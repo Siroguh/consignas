@@ -622,6 +622,43 @@ async fn a_recorded_arrival_after_a_gap_keeps_its_effective_instant(app: Applica
 }
 
 #[laravel::test]
+async fn replay_stops_at_a_quantity_correction_that_emptied_the_room_before_a_new_intake(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"PART","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    app.travel(2.days());
+    let mut input = movement(s.other, "5");
+    input["occurred_on"] = json!("2026-12-10");
+    app.post(format!("/api/lot-portions/{}/movements", lot["portion_id"]))
+        .token(&s.token)
+        .json(input)
+        .await
+        .assert_ok();
+    let id = lot["lot_id"].as_i64().unwrap();
+    let path = format!("/api/lots/{id}/quantity");
+    let route = app::actions::movement_replay::route_revision(id).await?;
+    let mut body = json!({"command_id":str::uuid(),"expected_revision":0,"expected_route_revision":route,"initial_quantity":"5","reason":"Recuento"});
+    let preview = app
+        .patch(&path)
+        .token(&s.token)
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .json();
+    body["reviewed_changes"] = preview["changes"].clone();
+    app.patch(&path).token(&s.token).json(body).await.assert_ok();
+    assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "empty");
+    app.travel(1.hour());
+    app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"NEW","quantity":"10","occurred_on":"2026-12-10","reason":"Nueva entrada"})).await.assert_ok();
+    let before = current(&app, &s, s.chamber).await;
+    let saved = confirm(&app, &s, "2026-12-09").await;
+    assert_eq!(saved["state"], before["state"]);
+    assert!(saved["state"]["applied"].is_null());
+    Ok(())
+}
+
+#[laravel::test]
 async fn correcting_a_withdrawal_does_not_confirm_the_next_stage(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-12-01", "10").await;

@@ -151,7 +151,7 @@ pub(super) async fn record(
             AND m.id=(h.snapshot->>'active_manual_id')::bigint AND m.starts_at=h.effective_at
         WHERE h.chamber_id={chamber} AND h.effective_at>{from}
         AND (m.id IS NOT NULL OR (h.snapshot->>'mode'='empty' AND h.cause IN
-                ('portion_departed','portion_distributed','automatic_intake_transfer','movement_corrected'))
+                ('portion_departed','portion_distributed','automatic_intake_transfer','movement_corrected','lot_corrected','historical_registration'))
             OR h.cause IN ('manual_applied','setpoint_confirmed')
             OR (h.cause IN ('manual_withdrawn','withdrawn') AND ({corrected}::bigint IS NULL OR h.command_id IS DISTINCT FROM {corrected})))
         ORDER BY h.effective_at,h.revision LIMIT 1"
