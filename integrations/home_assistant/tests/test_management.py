@@ -240,6 +240,7 @@ async def test_chamber_entities_preserve_missing_state_and_decimal_piece_counts(
         {
             7: {
                 "chamber": {"name": "407", "code": "407"},
+                "outside_plan": True,
                 "revision": 4,
                 "state": {
                     "mode": "pending",
@@ -256,6 +257,7 @@ async def test_chamber_entities_preserve_missing_state_and_decimal_piece_counts(
     assert entity.available
     assert entity.extra_state_attributes["quantity"] == 747
     assert entity.native_value == "pending"
+    assert entity.extra_state_attributes["outside_plan"] is True
     assert entity.extra_state_attributes["limits"]["humidity_min"] == "80"
     assert entity.extra_state_attributes["nominal"]["humidity_min"] == "75"
     assert entity.extra_state_attributes["pending_since"] == "2026-12-15T23:00:00Z"

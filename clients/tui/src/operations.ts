@@ -70,6 +70,7 @@ export function climate(l?: Limits | null) {
 }
 export type Spec = {
     title: string;
+    submitLabel?: string;
     fields: Field[];
     context?: Detail[];
     local?: 'save' | 'discard' | 'query';
@@ -328,6 +329,9 @@ export class Form {
     get title() {
         return this.spec.title;
     }
+    get submitLabel() {
+        return this.spec.submitLabel ?? 'Confirmar';
+    }
     get local() {
         return this.spec.local;
     }
@@ -346,7 +350,7 @@ export class Form {
                 this.local === 'query'
                     ? 'Parámetros de consulta'
                     : this.reviewing
-                      ? 'Confirmación'
+                      ? 'Resumen'
                       : 'Datos de la operación',
             ),
             ...this.fields.map((f, index): Detail & { option?: number } => ({

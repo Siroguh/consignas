@@ -4,7 +4,18 @@ use laravel::prelude::*;
 use laravel::time::{Timestamp, civil::Date};
 use serde_json::{Value, json};
 
-use super::{chamber_plans, plan_stages, production_commands};
+use super::{chamber_plans, lot_intakes, plan_stages, production_commands};
+
+pub(super) fn salting_limits() -> Value {
+    json!({"temperature_min":"1","temperature_max":"3","humidity_min":"80","humidity_max":"100"})
+}
+
+pub(super) async fn lock_adjustable(chamber: i64) -> laravel::Result<()> {
+    if chamber == lot_intakes::initial_chamber().await? {
+        laravel::validation::invalid!(chamber => "La cámara 102 de salado tiene consigna fija.");
+    }
+    lock(chamber).await
+}
 
 #[derive(db::FromRow)]
 pub struct Control {
@@ -36,14 +47,20 @@ pub async fn load(chamber: i64) -> laravel::Result<Control> {
 pub async fn current(chamber: i64) -> laravel::Result<Value> {
     db::transaction(async |_| {
         lock(chamber).await?;
-        sync(
+        let mut result = sync(
             chamber,
             production_commands::today()?,
             system_actor().await?,
             "synchronized",
             None,
         )
-        .await
+        .await?;
+        let outside = db::query!("SELECT EXISTS(SELECT 1 FROM incidents i
+            JOIN LATERAL (SELECT fact_status FROM incident_revisions WHERE incident_id=i.id AND sealed_at IS NOT NULL ORDER BY revision DESC LIMIT 1) r ON true
+            WHERE i.chamber_id={chamber} AND i.category IN ('manual_setpoint','setpoint_mismatch') AND r.fact_status='active')")
+            .scalar::<bool>().await?.or_abort(500)?;
+        result["outside_plan"] = json!(outside);
+        Ok(result)
     })
     .await
 }
@@ -76,7 +93,7 @@ pub(super) async fn synchronize(
     let mut boundary = control
         .snapshot
         .as_ref()
-        .filter(|_| command.is_none())
+        .filter(|_| command.is_none() && !assignment.fixed)
         .and_then(|s| s["next_stage_on"].as_str())
         .map(|day| plan_stages::midnight(day.parse()?))
         .transpose()?;
@@ -178,7 +195,7 @@ pub(super) fn confirm(state: &mut Value, at: Timestamp) {
     }
 }
 
-fn same_limits(a: &Value, b: &Value) -> bool {
+pub(super) fn same_limits(a: &Value, b: &Value) -> bool {
     ["temperature_min", "temperature_max", "humidity_min", "humidity_max"]
         .iter()
         .all(|&key| {
@@ -188,7 +205,7 @@ fn same_limits(a: &Value, b: &Value) -> bool {
 }
 
 pub(super) fn carry(state: &mut Value, previous: Option<&Value>, at: Timestamp) {
-    if state["mode"] == "empty" {
+    if matches!(state["mode"].as_str(), Some("empty" | "fixed")) {
         return;
     }
     let prior = previous.unwrap_or(&Value::Null);
@@ -233,7 +250,7 @@ pub(super) async fn nominal_state(
     let mut participants = Vec::new();
     for occupant in occupants {
         let natural = match assignment.plan_version_id {
-            Some(version) => Some(plan_stages::apply(version, occupant.created_on, on).await?),
+            Some(version) => Some(assignment.stage(version, occupant.created_on, on).await?),
             None => None,
         };
         if let Some(at) = natural.as_ref().and_then(|s| s.next_stage_at) {
@@ -256,11 +273,16 @@ pub(super) async fn nominal_state(
     } else {
         "pending"
     };
-    let state = json!({"mode": mode, "participants":participants,"reference_lot_id": reference, "reference_created_on": origin,
+    let mut state = json!({"mode": mode, "participants":participants,"reference_lot_id": reference, "reference_created_on": origin,
         "reference_lot_revision_id": lot_revision,
         "plan_revision_id": assignment.revision_id, "plan_version_id": assignment.plan_version_id,
         "step_id": stage.as_ref().map(|s| &s.definition["id"]), "nominal": nominal, "applied": null, "applied_at":null,
         "active_manual_id": null, "next_stage_on": stage.as_ref().and_then(|s| s.next_stage_on)});
+    if assignment.fixed && reference.is_some() {
+        state["mode"] = json!("fixed");
+        state["nominal"] = salting_limits();
+        state["applied"] = state["nominal"].clone();
+    }
     Ok((state, next))
 }
 

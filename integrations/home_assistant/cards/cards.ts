@@ -9,6 +9,7 @@ type Config = {
     chamber_code?: string;
 };
 type Room = { id: number; name: string; code: string; kind: string };
+const saltingRoom = 'villarroya-01-01-102';
 type Lot = { id: number; code: string; initial_quantity: string; created_on: string; revision: number };
 type Portion = {
     id: number;
@@ -170,8 +171,9 @@ function showLimits(root: ParentNode, l: Limits) {
 }
 const reason = `<label class="field">Motivo<input name="reason" required maxlength="4096"></label>`;
 const modes: Record<string, string> = {
+    fixed: 'Consigna fija de salado',
     manual: 'Consigna manual',
-    confirmed: 'Consigna confirmada',
+    confirmed: 'Consigna aplicada',
     pending: 'Pendiente de aplicar',
     empty: 'Cámara vacía',
     unassigned: 'Sin plan',
@@ -319,7 +321,7 @@ abstract class Card extends HTMLElement {
     }
     private retry() {
         this.notice.replaceChildren(
-            element('p', 'Sin confirmación. Reintenta el mismo envío antes de continuar.'),
+            element('p', 'Sin respuesta del servidor. Reintenta el mismo envío antes de continuar.'),
             button('Reintentar', () => void this.send(this.pending!)),
         );
     }
@@ -391,7 +393,7 @@ abstract class Card extends HTMLElement {
         return this.rooms.find((c) => c.id === id)?.name || `#${id}`;
     }
     get destinations() {
-        return this.rooms.filter((r) => r.kind === 'chamber' && r.code !== 'villarroya-01-01-102');
+        return this.rooms.filter((r) => r.kind === 'chamber' && r.code !== saltingRoom);
     }
     async receive() {
         const form = element('form');
@@ -938,8 +940,11 @@ abstract class Card extends HTMLElement {
     async camera(room: Room) {
         const root = element('div');
         const path = `/chambers/${room.id}`;
-        const snapshot = await this.client.get<{ revision: number; on: string; state: State }>(path + '/setpoint');
+        const snapshot = await this.client.get<{ revision: number; on: string; state: State; outside_plan: boolean }>(
+            path + '/setpoint',
+        );
         const { state: s, on } = snapshot;
+        const adjustable = room.kind === 'chamber' && room.code !== saltingRoom && s.mode !== 'fixed';
         const [manual, stage, stays] = await Promise.all([
             s.mode === 'manual' && s.active_manual_id
                 ? this.client
@@ -947,7 +952,7 @@ abstract class Card extends HTMLElement {
                       .then(({ data }) => data.find((m) => m.id === s.active_manual_id && !m.ending))
                       .catch(() => undefined)
                 : undefined,
-            s.step_id
+            adjustable && s.step_id
                 ? this.client
                       .get<{ current_version: { steps: Step[] } | null }>(path + '/plan', { on })
                       .then(({ current_version }) => stageProgress(current_version?.steps ?? [], s, on))
@@ -957,7 +962,7 @@ abstract class Card extends HTMLElement {
         ]);
         if (!this.config.chamber_code) root.append(element('h3', room.name));
         const mode = element('h3', modes[s.mode] || s.mode, 'badge');
-        if (s.nominal) {
+        if (adjustable && s.nominal) {
             const icon = document.createElement('ha-icon');
             icon.setAttribute(
                 'icon',
@@ -968,11 +973,13 @@ abstract class Card extends HTMLElement {
                       : 'mdi:hand-back-right-outline',
             );
             icon.setAttribute('aria-hidden', 'true');
-            icon.style.color = s.mode === 'confirmed' ? 'var(--success-color)' : 'var(--warning-color)';
+            icon.style.color =
+                s.mode === 'confirmed' && !snapshot.outside_plan ? 'var(--success-color)' : 'var(--warning-color)';
             mode.prepend(icon, ' ');
         }
         if (manual) mode.append(` · ${dayCount(days(manual.starts_on, on))}`);
         root.append(mode);
+        if (snapshot.outside_plan) root.append(element('p', 'Consigna fuera del rango de uno o más lotes.', 'status'));
         if (s.pending_since)
             root.append(
                 element(
@@ -982,22 +989,24 @@ abstract class Card extends HTMLElement {
                 ),
             );
         if (s.applied_at) root.append(element('p', `Aplicada el ${this.time(s.applied_at)}`));
-        if (s.applied || s.nominal) {
+        if (s.mode === 'fixed') {
+            root.append(setpointColumn('Durante toda la estancia', s.applied));
+        } else if (s.applied || s.nominal) {
             const comparison = element('div', undefined, 'metrics');
             comparison.append(
                 setpointColumn(
-                    s.applied && !s.applied_at && !s.active_manual_id ? 'Anterior sin confirmar' : 'Aplicada',
+                    s.applied && !s.applied_at && !s.active_manual_id ? 'Consigna anterior' : 'Aplicada',
                     s.applied,
                 ),
                 setpointColumn('Según el plan', s.nominal),
             );
             root.append(comparison);
         }
-        if (room.kind === 'chamber')
+        if (adjustable)
             root.append(
                 button(
-                    s.nominal ? 'Confirmar consigna aplicada' : 'Confirmar consigna pasada',
-                    () => this.open(() => this.confirmation(room, on, !!s.nominal)),
+                    s.nominal ? 'Aplicar consigna del plan' : 'Aplicar consigna del plan de otra fecha',
+                    () => this.open(() => this.applyPlan(room, on, !!s.nominal)),
                     s.nominal && s.mode !== 'confirmed' ? 'primary' : '',
                 ),
             );
@@ -1021,7 +1030,7 @@ abstract class Card extends HTMLElement {
             button('Reglas de cámara', () => this.open(() => this.chamberRules(room))),
             button('Alertas de cámara', () => this.open(() => this.alerts(true, undefined, room.id))),
         );
-        if (room.kind === 'chamber')
+        if (adjustable)
             actions.append(
                 button('Plan de la cámara', () => this.open(() => this.plan(room))),
                 button(s.nominal ? 'Aplicar otros valores' : 'Registrar consigna pasada', () =>
@@ -1029,7 +1038,7 @@ abstract class Card extends HTMLElement {
                         const f = element('form');
                         f.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
-                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. El ajuste se mantiene hasta que confirmes el plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. El ajuste se mantiene hasta que apliques la consigna del plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
                             ${limitsMarkup}${reason}<button class="primary">Aplicar</button>`;
                         const start = f.querySelector<HTMLInputElement>('[name=starts_on]')!;
                         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
@@ -1062,12 +1071,12 @@ abstract class Card extends HTMLElement {
         root.append(actions);
         return root;
     }
-    async confirmation(room: Room, on: string, occupied: boolean) {
+    async applyPlan(room: Room, on: string, occupied: boolean) {
         const path = `/chambers/${room.id}/setpoint-confirmations`;
         const f = element('form');
         f.innerHTML = `<label>Fecha de ajuste<input type="date" name="applied_on" required></label>
             <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. Se respetan los ajustes posteriores.</p>
-            <div aria-live="polite"></div><button class="primary" disabled>Guardar confirmación</button>`;
+            <div aria-live="polite"></div><button class="primary" disabled>Aplicar</button>`;
         f.prepend(element('h3', room.name));
         const date = f.querySelector('input')!;
         date.max = on;
@@ -1092,7 +1101,7 @@ abstract class Card extends HTMLElement {
                     setpointColumn(`Plan del ${calendarDate(applied_on)}`, nominal),
                     element(
                         'p',
-                        'Confirma solo si ya has puesto estos valores en la cámara. Esto sustituye el ajuste vigente en esa fecha.',
+                        'Se registrarán estos valores como aplicados en la fecha elegida. El equipo se ajusta en la cámara.',
                     ),
                 );
                 save.disabled = false;
@@ -1130,7 +1139,7 @@ abstract class Card extends HTMLElement {
                 button(label, () =>
                     this.open(async () => {
                         const f = element('form');
-                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Confirma que volviste a los valores del plan en esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">Confirmar retirada</button>`;
+                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se aplicará la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">Retirar ajuste</button>`;
                         f.prepend(element('h3', label));
                         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
                         end.min = m.starts_on;

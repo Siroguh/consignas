@@ -34,7 +34,7 @@ export function manualKeys(id: number): Shortcut[] {
                 { text: 'Hoy: al guardar. Días anteriores: 00:00 de Madrid o primera entrada si estaba vacía.' },
             ];
             if (withdraw) {
-                context.push({ text: 'La retirada confirma que volviste a los valores del plan de esa fecha.' });
+                context.push({ text: 'La retirada aplica la consigna del plan de esa fecha.' });
                 type Manual = {
                     id: number;
                     starts_on: string;
@@ -52,7 +52,7 @@ export function manualKeys(id: number): Shortcut[] {
                     state.active_manual_id ?? '',
                 );
                 const end = date('Retirada', state.active_manual_id ? on : '');
-                return change(
+                const spec = change(
                     api,
                     `Retirar manual · ${api.chamber(id)}`,
                     `${path}/manual-setpoint-withdrawals`,
@@ -60,12 +60,15 @@ export function manualKeys(id: number): Shortcut[] {
                     () => ({ expected_revision: revision, manual_id: Number(manual.value), ends_on: end.value }),
                     context,
                 );
+                return { ...spec, submitLabel: 'Retirar ajuste' };
             }
             const range = climate(state.applied ?? state.nominal);
             const start = date('Inicio', state.nominal ? on : ''),
                 end = date('Retirada opcional', '', true);
-            context.push({ text: 'Sin retirada: hasta confirmar el plan, sustituir el ajuste o vaciar la cámara.' });
-            return change(
+            context.push({
+                text: 'Sin retirada: hasta aplicar la consigna del plan, sustituir el ajuste o vaciar la cámara.',
+            });
+            const spec = change(
                 api,
                 `Consigna manual · ${api.chamber(id)}`,
                 `${path}/manual-setpoints`,
@@ -81,14 +84,16 @@ export function manualKeys(id: number): Shortcut[] {
                 },
                 context,
             );
+            return { ...spec, submitLabel: 'Aplicar' };
         });
-    const confirm = edit('production', async (api) => {
+    const applyPlan = edit('production', async (api) => {
         const path = `/chambers/${id}/setpoint-confirmations` as const;
         const { on, state } = await api.get<{ on: string; state: State }>(`/chambers/${id}/setpoint`);
         const day = date('Fecha de ajuste', state.nominal ? on : '');
         let target: { revision: number; step_id: number; nominal: State['nominal'] } | undefined;
         return {
-            title: `Confirmar consigna aplicada · ${api.chamber(id)}`,
+            title: `Aplicar consigna del plan · ${api.chamber(id)}`,
+            submitLabel: 'Aplicar',
             fields: [day],
             context: [
                 { label: 'Registrada', text: limits(state.applied) },
@@ -102,7 +107,7 @@ export function manualKeys(id: number): Shortcut[] {
                 target
                     ? [
                           { label: 'Plan de esa fecha', text: limits(target.nominal), tone: 'accent' },
-                          { text: 'Confirma solo si ya has puesto estos valores en la cámara.' },
+                          { text: 'Se registrarán estos valores como aplicados en la fecha elegida.' },
                       ]
                     : [],
             submit: (summary) =>
@@ -114,7 +119,7 @@ export function manualKeys(id: number): Shortcut[] {
         };
     });
     return [
-        key('a', 'Confirmar consigna aplicada', confirm),
+        key('a', 'Aplicar consigna del plan', applyPlan),
         key('c', 'Consigna manual', operation(false)),
         key('x', 'Retirar manual', operation(true)),
     ];

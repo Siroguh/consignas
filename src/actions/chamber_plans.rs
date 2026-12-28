@@ -6,6 +6,8 @@ use laravel::time::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::lot_intakes::INITIAL_CHAMBER_CODE;
+
 pub async fn activate(
     chamber: i64,
     version: i64,
@@ -40,6 +42,7 @@ pub async fn activate(
 
 #[derive(Debug, Deserialize, Serialize, db::FromRow)]
 pub struct Assignment {
+    pub fixed: bool,
     pub revision_id: Option<i64>,
     pub revision: Option<i32>,
     pub interval_id: Option<i64>,
@@ -50,6 +53,20 @@ pub struct Assignment {
     pub starts_at: Option<Timestamp>,
     pub ends_at: Option<Timestamp>,
     pub next_assignment_at: Option<Timestamp>,
+}
+
+impl Assignment {
+    pub async fn stage(&self, version: i64, created_on: Date, on: Date) -> laravel::Result<super::plan_stages::Stage> {
+        // Salting follows the first step for the entire stay, without changing the lot's age.
+        if !self.fixed {
+            return super::plan_stages::apply(version, created_on, on).await;
+        }
+        let mut stage = super::plan_stages::apply(version, created_on, created_on).await?;
+        stage.age_day = created_on.diff_in_days(&on) + 1;
+        stage.next_stage_on = None;
+        stage.next_stage_at = None;
+        Ok(stage)
+    }
 }
 
 pub fn instant(on: Date) -> laravel::Result<Timestamp> {
@@ -66,7 +83,7 @@ pub fn instant(on: Date) -> laravel::Result<Timestamp> {
 
 pub async fn resolve_at(chamber: i64, at: Timestamp) -> laravel::Result<Assignment> {
     let result = db::query!(
-        "SELECT r.id AS revision_id, r.revision, i.id AS interval_id, i.plan_version_id, i.starts_on, i.ends_on,
+        "SELECT c.code={INITIAL_CHAMBER_CODE} AS fixed, r.id AS revision_id, r.revision, i.id AS interval_id, i.plan_version_id, i.starts_on, i.ends_on,
             i.starts_at,i.ends_at,
             (SELECT min(boundary) FROM (
                 SELECT starts_at AS boundary FROM chamber_plan_intervals WHERE revision_id=r.id AND starts_at>{at}

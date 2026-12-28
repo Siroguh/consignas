@@ -79,6 +79,7 @@ class Chambers(DataUpdateCoordinator):
 class ChamberState(CoordinatorEntity, SensorEntity):
     _attr_has_entity_name = True
     _attr_name = "Consigna"
+    _attr_translation_key = "setpoint"
     _attr_icon = "mdi:thermometer-auto"
 
     def __init__(self, coordinator, entry, chamber):
@@ -117,6 +118,7 @@ class ChamberState(CoordinatorEntity, SensorEntity):
             "quantity": sum(int(Decimal(p["quantity"])) for p in participants) if state else None,
             "reference_lot_id": state.get("reference_lot_id"),
             "manual_active": state.get("active_manual_id") is not None,
+            "outside_plan": data.get("outside_plan"),
             "pending_since": state.get("pending_since"),
             "applied_at": state.get("applied_at"),
             "nominal": state.get("nominal"),

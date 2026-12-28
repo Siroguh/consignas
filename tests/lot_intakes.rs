@@ -141,12 +141,100 @@ async fn migration_preserves_existing_movements_and_only_executes_scheduled_depa
 }
 
 #[laravel::test]
+async fn salting_stays_fixed_until_distribution_and_the_destination_uses_the_real_age(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup(&app, "2026-12-01T10:00:00Z").await?;
+    let limits = json!({"temperature_min":"1","temperature_max":"3","humidity_min":"80","humidity_max":"100"});
+    let plan = json!({"title":"Plan de producción","reason":"Prueba de salado","steps":[
+        {"name":"Salado","duration_days":15,"temperature_min":"1.0","temperature_max":"3","humidity_min":"80","humidity_max":"100","rules":rules::continuous("2")},
+        {"name":"Postsalado","duration_days":null,"temperature_min":"3","temperature_max":"3","humidity_min":"80","humidity_max":"85","rules":rules::continuous("2")}
+    ]});
+    for id in [s.initial, s.destination] {
+        let mut body = plan.clone();
+        body["command_id"] = json!(str::uuid());
+        app.post(format!("/api/chambers/{id}/plan"))
+            .token(&s.token)
+            .json(body)
+            .await
+            .assert_ok();
+    }
+    let received = pending(&app, &s, "2026-12-01").await;
+    let first = &received["setpoint"]["state"];
+    assert_eq!(first["mode"], "fixed");
+    assert_eq!(first["applied"], limits);
+    assert_eq!(first["nominal"], limits);
+    for key in ["pending_since", "applied_at", "next_stage_on", "active_manual_id"] {
+        assert!(first[key].is_null());
+    }
+    app.travel(23.days());
+    assert_eq!(lot_intakes::sync_due().await?, 0);
+    let live = chamber_control::current(s.initial).await?;
+    assert_eq!(live["state"], *first);
+    assert_eq!(live["outside_plan"], false);
+    let context = app::actions::deviation_context::build(s.initial, laravel::now().timestamp()).await?;
+    assert_eq!(context.streams.len(), 2);
+    for stream in context.streams.values() {
+        assert_eq!(stream.rule.step_id, first["step_id"]);
+        assert!(stream.open_at_end);
+    }
+    let path = format!("/api/chambers/{}", s.initial);
+    app.get(format!("{path}/setpoint-confirmations/create?applied_on=2026-12-23"))
+        .token(&s.token)
+        .await
+        .assert_invalid(&["chamber"]);
+    for (route, mut body) in [
+        (
+            "setpoint-confirmations",
+            json!({"applied_on":"2026-12-23","step_id":first["step_id"]}),
+        ),
+        ("manual-setpoints", json!({"limits":limits,"reason":"Manual"})),
+        (
+            "manual-setpoint-withdrawals",
+            json!({"manual_id":1,"reason":"Retirada"}),
+        ),
+    ] {
+        body["command_id"] = json!(str::uuid());
+        body["expected_revision"] = live["revision"].clone();
+        app.post(format!("{path}/{route}"))
+            .token(&s.token)
+            .json(body)
+            .await
+            .assert_invalid(&["chamber"]);
+    }
+    let id = app.get(format!("{path}/plan")).token(&s.token).await.assert_ok().json()["plan"]["id"].clone();
+    let mut changed = plan;
+    changed["steps"][0]["humidity_min"] = json!("90");
+    changed["command_id"] = json!(str::uuid());
+    changed["expected_revision"] = json!(1);
+    app.post(format!("/api/plans/{id}/versions"))
+        .token(&s.token)
+        .json(changed)
+        .await
+        .assert_invalid(&["steps"]);
+    app.assert_database_count("production_commands", 1).await;
+    app.post(format!("/api/lot-portions/{}/distributions", received["portion_id"]))
+        .token(&s.token)
+        .json(distribution(1, "2026-12-24", &[(s.destination, "37")]))
+        .await
+        .assert_ok();
+    let remaining = chamber_control::current(s.initial).await?;
+    assert_eq!(remaining["state"]["mode"], "fixed");
+    assert_eq!(remaining["state"]["applied"], limits);
+    let arrival = chamber_control::current(s.destination).await?;
+    assert_eq!(arrival["state"]["mode"], "pending");
+    assert_eq!(arrival["state"]["nominal"]["humidity_max"], "85");
+    Ok(())
+}
+
+#[laravel::test]
 async fn unscheduled_intake_waits_for_a_real_distribution_and_preserves_every_piece(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app, "2026-12-01T10:00:00Z").await?;
     let other = another(&s).await?;
     let received = pending(&app, &s, "2026-12-01").await;
+    assert_eq!(received["setpoint"]["state"]["mode"], "fixed");
     let lot = received["lot_id"].as_i64().unwrap();
     let portion = received["portion_id"].as_i64().unwrap();
     assert_eq!(received["intake"]["pending_portion_id"], portion);
@@ -315,7 +403,7 @@ async fn distribution_rejects_invalid_or_stale_allocations_without_partial_write
 }
 
 #[laravel::test]
-async fn full_distribution_requires_the_reference_choice_and_rolls_back_both_branches(
+async fn full_distribution_resolves_salting_ties_without_asking_and_rolls_back_invalid_choices(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app, "2026-12-24T11:00:00Z").await?;
@@ -329,24 +417,21 @@ async fn full_distribution_requires_the_reference_choice_and_rolls_back_both_bra
     body["destination_id"] = Value::Null;
     let tied = app.post("/api/lots").token(&s.token).json(body).await;
     tied.assert_ok();
-    let choice = tied.json()["lot_id"].clone();
+    let choice = next["lot_id"].clone();
     app.get(format!("/api/lot-portions/{portion}/departure-reference-choices"))
         .token(&s.token)
         .await
         .assert_ok()
-        .assert_exact_json(json!([next["lot_id"], choice]));
+        .assert_exact_json(json!([]));
     let path = format!("/api/lot-portions/{portion}/distributions");
-    let mut split = distribution(1, "2026-12-18", &[(s.destination, "30"), (other, "70")]);
-    app.post(&path)
-        .token(&s.token)
-        .json(split.clone())
-        .await
-        .assert_status(422);
+    let split = distribution(1, "2026-12-18", &[(s.destination, "30"), (other, "70")]);
+    let mut invalid = split.clone();
+    invalid["next_reference_lot_id"] = json!(lot);
+    app.post(&path).token(&s.token).json(invalid).await.assert_status(422);
     app.assert_database_count("portion_consumptions", 0).await;
     app.assert_database_count("lot_portions", 3).await;
     app.assert_database_count("production_commands", 3).await;
     assert_eq!(chamber_control::load(s.initial).await?.reference_lot_id, Some(lot));
-    split["next_reference_lot_id"] = choice.clone();
     let saved = app.post(&path).token(&s.token).json(split).await;
     saved.assert_ok().assert_json_path("intake.status", "transferred");
     assert_eq!(

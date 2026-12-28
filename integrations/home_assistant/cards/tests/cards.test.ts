@@ -125,13 +125,14 @@ async function mount(
     name: string,
     respond: (n: number) => Data = () => ({}),
     reads: Record<string, Data | number[]> = {},
+    chamber_code = 'c408',
 ) {
     const writes: Data[] = [];
     const card = document.createElement(`consignas-${name}-card`) as HTMLElement & {
         hass: Hass;
         setConfig(config: Data): void;
     };
-    card.setConfig({ entry_id: 'connection', chamber_code: 'c408' });
+    card.setConfig({ entry_id: 'connection', chamber_code });
     card.hass = {
         states: {},
         async callWS<T>(message: Record<string, unknown>) {
@@ -400,7 +401,37 @@ test('La corrección de entrada solo confirma los cambios revisados', async () =
     await click('Confirmar cambios');
     assert.deepEqual(writes[1].data, { ...(writes[0].data as Data), reviewed_changes: changes });
 });
-test('La confirmación revisa el plan de la fecha elegida y no guarda hasta confirmar', async () => {
+test('La 102 conserva alertas y ocupación sin controles de consigna ni cambio de etapa', async () => {
+    const fixed = { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' };
+    for (const occupied of [true, false]) {
+        const state: Data = occupied
+            ? {
+                  mode: 'fixed',
+                  step_id: 1,
+                  applied: fixed,
+                  nominal: fixed,
+                  participants: [{ lot_id: 7, quantity: '555', portion_ids: [14] }],
+              }
+            : { mode: 'empty', participants: [] };
+        const { root, writes } = await mount(
+            'camera',
+            undefined,
+            {
+                '/chambers/3/setpoint': { revision: 1, on: '2026-12-15', state },
+            },
+            'villarroya-01-01-102',
+        );
+        const text = root.querySelector('.body')!.textContent!;
+        assert.match(text, occupied ? /Consigna fija de salado.*1–3 °C80–100 %.*555 piezas/ : /Cámara vacía/);
+        assert.match(text, /Alertas de cámara/);
+        assert.doesNotMatch(
+            text,
+            /Pendiente|Aplicar|Confirmar|Retirar ajuste|Plan de la cámara|Registrar consigna|Etapa/i,
+        );
+        assert.equal(writes.length, 0);
+    }
+});
+test('Aplicar la consigna del plan registra una sola vez los valores de la fecha elegida', async () => {
     const plan = '/chambers/30/setpoint-confirmations';
     const reads: Record<string, Data> = {
         '/chambers/30/setpoint': {
@@ -418,7 +449,7 @@ test('La confirmación revisa el plan de la fecha elegida y no guarda hasta conf
     };
     const { root, click, submit, writes } = await mount('camera', undefined, reads);
     assert.match(root.textContent!, /Pendiente de aplicar/);
-    await click('Confirmar consigna aplicada');
+    await click('Aplicar consigna del plan');
     const date = root.querySelector<HTMLInputElement>('[name=applied_on]')!;
     assert.equal(date.max, '2026-12-15');
     assert.equal(date.value, date.max);
@@ -427,7 +458,9 @@ test('La confirmación revisa el plan de la fecha elegida y no guarda hasta conf
     await setImmediate();
     assert.match(root.textContent!, /Plan del 10\/12\/2026.*61–75 %/);
     assert.equal(writes.length, 0);
-    await submit('Guardar confirmación', {});
+    assert.doesNotMatch(root.textContent!, /confirm/i);
+    await submit('Aplicar', {});
+    assert.equal(writes.length, 1);
     assert.equal(writes[0]!.path, plan);
     assert.deepEqual(writes[0]!.data, {
         command_id: (writes[0]!.data as Data).command_id,
@@ -437,10 +470,10 @@ test('La confirmación revisa el plan de la fecha elegida y no guarda hasta conf
     });
     assert.match(root.textContent!, /Guardado/);
 });
-test('Cámara confirmada: compara la consigna con el plan y permite ajustar y editar el plan', async () => {
+test('Consigna aplicada: compara los valores con el plan y permite ajustar y editar el plan', async () => {
     const { root, click, submit, writes } = await mount('camera');
     const body = root.querySelector('.body')!;
-    assert.equal(body.querySelector('.badge')!.textContent!.trim(), 'Consigna confirmada');
+    assert.equal(body.querySelector('.badge')!.textContent!.trim(), 'Consigna aplicada');
     assert.doesNotMatch(body.textContent!, /Motivo:/);
     assert.deepEqual(
         Array.from(body.querySelectorAll('section'), (node) => node.textContent),
@@ -502,7 +535,7 @@ test('La cámara usa el nombre de la cámara y no pide sensores ni históricos a
     await setImmediate();
     card.hass = { ...hass, states: { 'sensor.hum': { state: '72', attributes: {} } } };
     const text = card.shadowRoot!.querySelector('ha-card')!.textContent!;
-    assert.match(text, /Consigna confirmada/);
+    assert.match(text, /Consigna aplicada/);
     assert.doesNotMatch(text, /Cámara 408|Media|Historial|sensor|4,8 °C|72 %/i);
     assert.ok(!requests.some((path) => path.includes('/sensors') || path.endsWith('/manual-setpoints')));
     assert.equal(attempts, 2);
@@ -532,7 +565,7 @@ test('Una cámara vacía admite un periodo histórico y la retirada anticipada d
     assert.equal((writes[0]!.data as Data).ends_on, '2026-12-10');
     await click('Retirar ajuste');
     await click('#4 · 01/12/2026 → 10/12/2026 · Ajuste');
-    await submit('Confirmar retirada', { ends_on: '2026-12-04', reason: 'Retirada' });
+    await submit('Retirar ajuste', { ends_on: '2026-12-04', reason: 'Retirada' });
     assert.equal(writes[1]!.path, '/chambers/30/manual-setpoint-withdrawals');
     assert.equal((writes[1]!.data as Data).manual_id, 4);
     assert.equal((writes[1]!.data as Data).ends_on, '2026-12-04');

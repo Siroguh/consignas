@@ -38,7 +38,7 @@ async fn setup(app: &Application) -> laravel::Result<Setup> {
         .await?
         .unwrap();
     let (_, token) = api_tokens::issue(actor, "Production test", false, true, true, 365).await?;
-    let chamber = db::query!("SELECT id FROM chambers WHERE code = 'villarroya-01-01-102'")
+    let chamber = db::query!("SELECT id FROM chambers WHERE code = 'villarroya-01-01-406'")
         .scalar::<i64>()
         .await?
         .unwrap();
@@ -564,7 +564,13 @@ async fn backdated_replacement_and_withdrawal_update_live_control_without_revivi
 #[laravel::test]
 async fn historical_confirmation_does_not_revive_a_manual_after_a_gap(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    let lot = app
+        .post("/api/lots")
+        .token(&s.token)
+        .json(reception(s.chamber, "2026-11-20", "10"))
+        .await
+        .assert_ok()
+        .json();
     apply(&app, &s).await;
     app.travel(7.days());
     app.patch(format!("/api/lots/{}/history-knowledge",lot["lot_id"])).token(&s.token)
@@ -586,7 +592,13 @@ async fn historical_confirmation_does_not_revive_a_manual_after_a_gap(app: Appli
 #[laravel::test]
 async fn a_resolved_gap_no_longer_interrupts_a_replayed_confirmation(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    let lot = app
+        .post("/api/lots")
+        .token(&s.token)
+        .json(reception(s.chamber, "2026-11-20", "10"))
+        .await
+        .assert_ok()
+        .json();
     app.travel(7.days());
     let gap = json!({"from":"2026-12-10","to":"2026-12-11"});
     let path = format!("/api/lots/{}/history-knowledge", lot["lot_id"]);
@@ -657,9 +669,8 @@ async fn replay_keeps_the_setting_when_the_new_lot_arrived_before_the_old_one_le
     let s = setup(&app).await?;
     let old = receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     app.travel(2.days());
-    app.post("/api/lots").token(&s.token)
-        .json(json!({"command_id":str::uuid(),"code":"NEXT","quantity":"10","occurred_on":"2026-12-10","reason":"Entrada"}))
-        .await.assert_ok();
+    let day = "2026-12-10".parse()?;
+    stock::place(s.actor, s.chamber, "NEXT", "10", day, day).await?;
     app.travel(1.hour());
     let mut input = movement(s.terminal, "10");
     input["occurred_on"] = json!("2026-12-10");
@@ -689,10 +700,8 @@ async fn replay_keeps_each_arrival_time_in_an_occupied_chamber(app: Application)
     receive(&app, &s, s.chamber, "2026-11-20", "10").await;
     app.travel(2.days());
     for code in ["SECOND", "THIRD"] {
-        app.post("/api/lots")
-            .token(&s.token)
-            .json(json!({"command_id":str::uuid(),"code":code,"quantity":"10","occurred_on":"2026-12-10","reason":"Entrada"}))
-            .await.assert_ok();
+        let day = "2026-12-10".parse()?;
+        stock::place(s.actor, s.chamber, code, "10", day, day).await?;
         app.travel(1.hour());
     }
     app.travel(1.day());
@@ -714,9 +723,16 @@ async fn replay_keeps_each_arrival_time_in_an_occupied_chamber(app: Application)
 #[laravel::test]
 async fn a_recorded_arrival_after_a_gap_keeps_its_effective_instant(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    let lot = app
+        .post("/api/lots")
+        .token(&s.token)
+        .json(reception(s.chamber, "2026-11-20", "10"))
+        .await
+        .assert_ok()
+        .json();
     app.travel(4.days());
-    app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"RESUMED","quantity":"10","occurred_on":"2026-12-12","reason":"Nueva entrada"})).await.assert_ok();
+    let day = "2026-12-12".parse()?;
+    stock::place(s.actor, s.chamber, "RESUMED", "10", day, day).await?;
     app.travel(3.days());
     app.patch(format!("/api/lots/{}/history-knowledge",lot["lot_id"])).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Tramo desconocido","gaps":[{"from":"2026-12-10","to":"2026-12-14"}]})).await.assert_ok();
     confirm(&app, &s, "2026-12-09").await;
@@ -734,7 +750,13 @@ async fn replay_stops_at_a_quantity_correction_that_emptied_the_room_before_a_ne
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"PART","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    let lot = app
+        .post("/api/lots")
+        .token(&s.token)
+        .json(reception(s.chamber, "2026-11-20", "10"))
+        .await
+        .assert_ok()
+        .json();
     app.travel(2.days());
     let mut input = movement(s.other, "5");
     input["occurred_on"] = json!("2026-12-10");
@@ -758,7 +780,8 @@ async fn replay_stops_at_a_quantity_correction_that_emptied_the_room_before_a_ne
     app.patch(&path).token(&s.token).json(body).await.assert_ok();
     assert_eq!(current(&app, &s, s.chamber).await["state"]["mode"], "empty");
     app.travel(1.hour());
-    app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"NEW","quantity":"10","occurred_on":"2026-12-10","reason":"Nueva entrada"})).await.assert_ok();
+    let day = "2026-12-10".parse()?;
+    stock::place(s.actor, s.chamber, "NEW", "10", day, day).await?;
     let before = current(&app, &s, s.chamber).await;
     let saved = confirm(&app, &s, "2026-12-09").await;
     assert_eq!(saved["state"], before["state"]);
@@ -867,11 +890,12 @@ async fn publish_plan(s: &Setup, min: &str) -> laravel::Result<()> {
 }
 
 #[laravel::test]
-async fn an_initial_stay_without_live_history_can_be_corrected_but_gaps_cannot_be_filled_by_a_manual(
+async fn a_stay_without_live_history_can_be_corrected_but_gaps_cannot_be_filled_by_a_manual(
     app: Application,
 ) -> laravel::Result<()> {
     let s = setup(&app).await?;
-    let document = json!({"code":"GAPS","received_on":"2026-11-01","quantity":"12","destination_id":s.other,"current_confirmed":true,
+    let document = json!({"code":"GAPS","received_on":"2026-10-17","quantity":"12","destination_id":s.chamber,"current_confirmed":true,
+        "movements":[{"input":"intake","quantity":"12","destination_id":s.other,"occurred_on":"2026-11-16"}],
         "gaps":[{"from":"2026-11-20","to":"2026-12-01"}]});
     let draft = app
         .post("/api/lot-registrations")
@@ -905,7 +929,7 @@ async fn an_initial_stay_without_live_history_can_be_corrected_but_gaps_cannot_b
         .assert_ok()
         .assert_json_path("data.0.effective_on", "2026-11-16")
         .assert_json_path("data.0.snapshot.mode", "empty")
-        .assert_json_path("data.1.effective_on", "2026-11-11");
+        .assert_json_path("data.1.effective_on", "2026-11-06");
     let before = current(&app, &s, s.other).await;
     let path = format!("/api/chambers/{}/manual-setpoints", s.other);
     let mut body = manual(before["revision"].as_i64().unwrap(), "17");
@@ -1193,7 +1217,7 @@ async fn http_receptions_require_chamber_102_and_matching_origin_and_replay_the_
         .await
         .assert_ok()
         .assert_json_count_at("data", 1)
-        .assert_json_path("data.0.chamber_id", s.chamber);
+        .assert_json_path("data.0.chamber_id", app::actions::lot_intakes::initial_chamber().await?);
     app.assert_database_count("lots", 1).await;
     app.assert_database_count("production_commands", 1).await;
     Ok(())
@@ -2208,6 +2232,7 @@ async fn age_mismatch_incidents_follow_only_affected_portions_and_new_episodes(
         .assert_ok()
         .assert_json_count_at("data", 1)
         .assert_json_path("data.0.category", "setpoint_mismatch");
+    assert_eq!(current(&app, &s, s.chamber).await["outside_plan"], true);
     let id = first.json()["data"][0]["id"].as_i64().unwrap();
     app.get(format!("/api/incidents?lot_id={}", old["lot_id"]))
         .token(&s.token)
@@ -2231,6 +2256,7 @@ async fn age_mismatch_incidents_follow_only_affected_portions_and_new_episodes(
         .await
         .assert_ok()
         .assert_json_path("data.fact_status", "ended");
+    assert_eq!(current(&app, &s, s.chamber).await["outside_plan"], false);
     receive(&app, &s, s.chamber, "2026-11-19", "4").await;
     confirm(&app, &s, "2026-12-08").await;
     let episodes = app

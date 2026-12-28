@@ -190,6 +190,15 @@ pub async fn publish(plan: i64, actor: i64, input: &Publication) -> laravel::Res
         if archived {
             return Err(laravel::abort(409));
         }
+        if let Some(id) = chamber
+            && id == super::lot_intakes::initial_chamber().await?
+            && !super::chamber_control::same_limits(
+                &serde_json::to_value(&input.steps[0])?,
+                &super::chamber_control::salting_limits(),
+            )
+        {
+            invalid!(steps => "La cámara 102 de salado mantiene 1–3 °C y 80–100 % HR en el primer paso.");
+        }
         let previous =
             db::query!("SELECT id, revision FROM plan_versions WHERE plan_id = {plan} ORDER BY revision DESC LIMIT 1")
                 .select_one_as::<Previous>()

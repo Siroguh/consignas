@@ -39,7 +39,7 @@ async fn setup_lot(app: &Application, hours: &str, transferred: bool) -> laravel
         .await?
         .unwrap();
     let (_, token) = api_tokens::issue(actor, "Conditions", false, true, true, 30).await?;
-    let chamber = db::query!("SELECT id FROM chambers WHERE code = 'villarroya-01-01-102'")
+    let chamber = db::query!("SELECT id FROM chambers WHERE code = 'villarroya-01-01-406'")
         .scalar::<i64>()
         .await?
         .unwrap();

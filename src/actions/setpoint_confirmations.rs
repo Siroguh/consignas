@@ -13,7 +13,7 @@ pub struct Confirmation {
 }
 
 async fn target(chamber: i64, on: Date) -> laravel::Result<(control::Control, replay::Context)> {
-    control::lock(chamber).await?;
+    control::lock_adjustable(chamber).await?;
     let today = commands::today()?;
     if on.year() < 1 || on > today {
         invalid!(applied_on => "La fecha de ajuste no puede ser futura.");

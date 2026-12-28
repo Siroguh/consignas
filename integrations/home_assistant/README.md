@@ -17,11 +17,13 @@ Las tarjetas `custom:consignas-lot-card`, `custom:consignas-movement-card` y `cu
 
 En **Lotes → Recibir lote**, indica código, piezas, fecha y motivo. El lote queda en la 102. Al cumplir 15 días naturales, abre su ficha y selecciona **Repartir entre cámaras**. Indica la fecha real y las piezas de cada destino con **Añadir cámara**. Comprueba el saldo y pulsa **Registrar reparto**. Las piezas pendientes siguen en origen hasta el siguiente reparto.
 
-## Confirmar una consigna
+## Aplicar una consigna
 
-En **Cámaras**, compara **Aplicada** con **Según el plan**. Tras ajustar el equipo, pulsa **Confirmar consigna aplicada**, indica la **Fecha de ajuste**, revisa los valores del plan de ese día y pulsa **Guardar confirmación**. Para otros límites usa **Aplicar otros valores**. La tarjeta registra lo que hiciste en la cámara; no acciona el equipo.
+La **102 Salado** mantiene 1–3 °C y 80–100 % HR durante toda la estancia, incluso después del día 15 si aún no se ha repartido el lote. Muestra las piezas y las alertas climáticas sin pedir ajustes. La salida se registra con el reparto o se realiza en la fecha programada si ya tenía destino.
 
-Hoy cuenta desde el momento de guardar. Para un día anterior se usa la medianoche de Madrid o la primera recepción si la cámara estaba vacía. Se respetan las intervenciones posteriores. Los cambios de etapa, plan o lote de referencia conservan el ajuste anterior hasta que registres el cambio o se vacíe la cámara. **Retirar ajuste** indica que volviste al plan. Si hoy está vacía, usa **Confirmar consigna pasada** para registrar una intervención durante una estancia conocida.
+En las demás cámaras, compara **Aplicada** con **Según el plan**. Tras ajustar el equipo, pulsa **Aplicar consigna del plan**, indica la **Fecha de ajuste**, revisa los valores de ese día y pulsa **Aplicar**. Para otros límites usa **Aplicar otros valores**. La tarjeta registra lo que hiciste en la cámara; no acciona el equipo.
+
+Hoy cuenta desde el momento de guardar. Para un día anterior se usa la medianoche de Madrid o la primera recepción si la cámara estaba vacía. Se respetan las intervenciones posteriores. Los cambios de etapa, plan o lote de referencia conservan el ajuste anterior hasta que registres el cambio o se vacíe la cámara. **Retirar ajuste** indica que volviste al plan. Si hoy está vacía, usa **Aplicar consigna del plan de otra fecha** para registrar una intervención durante una estancia conocida.
 
 ## Alertas
 

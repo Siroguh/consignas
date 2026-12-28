@@ -1,5 +1,5 @@
 import type { Api, Limits, Lot, Portion, State } from './api';
-import { choice, distribute, query, select, text, type Edit, type Search } from './operations';
+import { choice, distribute, initialRoom, query, select, text, type Edit, type Search } from './operations';
 import { assign, catalogue, createResource, mapping, rename, type MappingPage } from './catalogue';
 import { chamberRules, editor, plans, planKeys, versions, type Draft, type PlanPage, type Version } from './plans';
 import { editAction, editGaps, editLot, editMovement, incidentKeys, manualKeys } from './production';
@@ -30,10 +30,11 @@ export const limits = (l?: Limits | null) =>
     l ? `${l.temperature_min}–${l.temperature_max} °C  ${l.humidity_min}–${l.humidity_max} %` : 'Sin consigna';
 export const metric = (s: string) => (s === 'temperature' ? 'Temperatura' : 'Humedad');
 export const modes = {
+    fixed: 'Fija de salado',
     automatic: 'Automática',
     manual: 'Manual',
-    pending: 'Pendiente',
-    confirmed: 'Confirmada',
+    pending: 'Pendiente de aplicar',
+    confirmed: 'Aplicada',
     empty: 'Vacía',
     unassigned: 'Sin plan',
 };
@@ -241,7 +242,7 @@ const measure = (text: string, value: string, ratio: number, tone?: Tone): Detai
 const modeTone = (s?: State | null): Tone =>
     s?.pending_since
         ? 'temperature'
-        : s?.mode === 'confirmed'
+        : s?.mode === 'confirmed' || s?.mode === 'fixed'
           ? 'accent'
           : s?.mode === 'manual'
             ? 'temperature'
@@ -265,6 +266,8 @@ const ranges = (l?: Limits | null) => [
 ];
 const lotPage = (id: number): Page => ({ kind: 'lot', id });
 const roomPage = (id: number): Page => ({ kind: 'room', id });
+const adjustmentKeys = (api: Api, id: number) =>
+    api.chambers.some((c) => c.id === id && c.kind === 'chamber' && c.code !== initialRoom) ? manualKeys(id) : [];
 const cases = (scope: Scope): Page => ({ kind: 'incidents', filter: 'Todas', scope });
 export const lotKeys = (id: number, code: string) => [
     key('h', 'Recorrido', { kind: 'route', id }),
@@ -942,13 +945,14 @@ async function room(api: Api, id: number): Promise<Sheet> {
     const c = snapshot.chambers.find((c) => c.id === id);
     if (!c) throw Error('Cámara fuera de la ocupación actual.');
     const s = c.state;
+    const fixed = c.code === initialRoom;
     const controls = [
         section('Control climático'),
         {
             ...line('state', limits(s?.applied), { kind: 'setpoints', id }),
-            label: s?.applied && !s.applied_at && !s.active_manual_id ? 'Sin confirmar' : 'Registrada',
+            label: fixed ? 'Salado' : s?.applied && !s.applied_at && !s.active_manual_id ? 'Anterior' : 'Registrada',
         },
-        { ...line('plan', limits(s?.nominal), { kind: 'plan', id }), label: 'Plan' },
+        ...(fixed ? [] : [{ ...line('plan', limits(s?.nominal), { kind: 'plan', id }), label: 'Plan' }]),
         ...fields([
             field('Modo', s ? modes[s.mode] : 'Sin registro'),
             ...(s?.pending_since
@@ -994,13 +998,16 @@ async function room(api: Api, id: number): Promise<Sheet> {
                     : undefined,
             }),
             stat('Consigna', s ? modes[s.mode] : '—', { tone: modeTone(s), target: { kind: 'setpoints', id } }),
-            stat('Próxima etapa', s?.next_stage_on ? day(s.next_stage_on) : '—', { target: { kind: 'plan', id } }),
+            ...(fixed
+                ? []
+                : [
+                      stat('Próxima etapa', s?.next_stage_on ? day(s.next_stage_on) : '—', {
+                          target: { kind: 'plan', id },
+                      }),
+                  ]),
         ],
         rows: [...rows, ...controls],
-        keys: [
-            ...roomKeys(id, c.name),
-            ...(api.chambers.some((room) => room.id === id && room.kind === 'chamber') ? manualKeys(id) : []),
-        ],
+        keys: [...roomKeys(id, c.name), ...adjustmentKeys(api, id)],
         charts: charts.flatMap((chart) => (chart.status === 'fulfilled' ? [chart.value] : [])),
     };
 }
@@ -1111,7 +1118,7 @@ async function setpoints(api: Api, id: number, before?: number): Promise<Sheet> 
                 'Historial de ajustes manuales',
                 history('Intervenciones manuales', `/chambers/${id}/manual-setpoints`),
             ),
-            ...(before || !api.chambers.some((c) => c.id === id && c.kind === 'chamber') ? [] : manualKeys(id)),
+            ...(before ? [] : adjustmentKeys(api, id)),
         ],
         rows,
         detailTitle: 'Registrada y nominal',

@@ -1,7 +1,18 @@
 import type { Api } from './api';
 import { explore, history, chamberHistory, inspect } from './history';
 import type { Rule, Step, SensorRule } from './commands';
-import { change, climate, decimal, edit, positive, select, text, type Field, type Spec } from './operations';
+import {
+    change,
+    climate,
+    decimal,
+    edit,
+    initialRoom,
+    positive,
+    select,
+    text,
+    type Field,
+    type Spec,
+} from './operations';
 import {
     cell,
     col,
@@ -277,7 +288,10 @@ export const planKeys = (
     if (chamber) keys.push(key('y', 'Historial de cámara', chamberHistory(chamber)));
     if (
         api.can('plans') &&
-        (!chamber || api.chambers.some((c) => c.id === chamber && c.kind === 'chamber' && !c.archived_at))
+        (!chamber ||
+            api.chambers.some(
+                (c) => c.id === chamber && c.kind === 'chamber' && c.code !== initialRoom && !c.archived_at,
+            ))
     ) {
         const saved = api.planDraft(draftTarget({ chamber, plan }));
         keys.unshift(

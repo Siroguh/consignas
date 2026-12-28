@@ -949,7 +949,7 @@ export class App {
                                             ? 'Descartar borrador'
                                             : form?.local
                                               ? 'Guardar en borrador'
-                                              : 'Confirmar',
+                                              : d.form.submitLabel,
                                     ),
                                 ];
                 } else if (form) {

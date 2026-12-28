@@ -1,5 +1,19 @@
 {
     "title": "Consignas · Cámaras y lotes",
+    "entity": {
+        "sensor": {
+            "setpoint": {
+                "state": {
+                    "fixed": "Consigna fija de salado",
+                    "pending": "Pendiente de aplicar",
+                    "confirmed": "Consigna aplicada",
+                    "manual": "Consigna manual",
+                    "empty": "Cámara vacía",
+                    "unassigned": "Sin plan"
+                }
+            }
+        }
+    },
     "options": {
         "step": {
             "init": {
