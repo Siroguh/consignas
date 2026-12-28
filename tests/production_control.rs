@@ -622,6 +622,35 @@ async fn late_adjustments_on_the_first_day_start_at_the_recorded_intake(app: App
 }
 
 #[laravel::test]
+async fn backdated_splits_cannot_move_a_remainder_before_its_arrival(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot = receive(&app, &s, s.other, "2026-11-20", "10").await;
+    app.travel(2.days());
+    let mut portion = lot["portion_id"].clone();
+    for (destination, quantity, output) in [
+        (s.chamber, "10", "moved_portion_id"),
+        (s.terminal, "4", "remainder_portion_id"),
+        (s.terminal, "2", "remainder_portion_id"),
+    ] {
+        let mut input = movement(destination, quantity);
+        input["occurred_on"] = json!("2026-12-10");
+        let saved = app
+            .post(format!("/api/lot-portions/{portion}/movements"))
+            .token(&s.token)
+            .json(input)
+            .await
+            .assert_ok()
+            .json();
+        portion = saved[output].clone();
+        app.travel(1.day());
+    }
+    let saved = confirm(&app, &s, "2026-12-10").await;
+    assert_eq!(saved["state"]["applied_at"], "2026-12-10T11:00:00Z");
+    assert_eq!(saved["state"]["participants"][0]["portion_ids"], json!([portion]));
+    Ok(())
+}
+
+#[laravel::test]
 async fn replay_keeps_the_setting_when_the_new_lot_arrived_before_the_old_one_left(
     app: Application,
 ) -> laravel::Result<()> {
