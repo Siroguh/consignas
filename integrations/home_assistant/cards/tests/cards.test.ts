@@ -426,7 +426,7 @@ test('La 102 conserva alertas y ocupación sin controles de consigna ni cambio d
         assert.match(text, /Alertas de cámara/);
         assert.doesNotMatch(
             text,
-            /Pendiente|Aplicar|Confirmar|Retirar ajuste|Plan de la cámara|Registrar consigna|Etapa/i,
+            /Pendiente|Aplicar|Confirmar|Retirar|Consignas manuales|Plan de la cámara|Registrar consigna|Etapa/i,
         );
         assert.equal(writes.length, 0);
     }
@@ -536,7 +536,7 @@ test('La cámara usa el nombre de la cámara y no pide sensores ni históricos a
     card.hass = { ...hass, states: { 'sensor.hum': { state: '72', attributes: {} } } };
     const text = card.shadowRoot!.querySelector('ha-card')!.textContent!;
     assert.match(text, /Consigna aplicada/);
-    assert.doesNotMatch(text, /Cámara 408|Media|Historial|sensor|4,8 °C|72 %/i);
+    assert.doesNotMatch(text, /Cámara 408|Media|Retirar|sensor|4,8 °C|72 %/i);
     assert.ok(!requests.some((path) => path.includes('/sensors') || path.endsWith('/manual-setpoints')));
     assert.equal(attempts, 2);
 });
@@ -563,12 +563,33 @@ test('Una cámara vacía admite un periodo histórico y la retirada anticipada d
     });
     assert.equal((writes[0]!.data as Data).starts_on, '2026-12-01');
     assert.equal((writes[0]!.data as Data).ends_on, '2026-12-10');
-    await click('Retirar ajuste');
+    await click('Historial de consignas manuales');
     await click('#4 · 01/12/2026 → 10/12/2026 · Ajuste');
-    await submit('Retirar ajuste', { ends_on: '2026-12-04', reason: 'Retirada' });
+    await submit('Corregir fecha de retirada', { ends_on: '2026-12-04', reason: 'Retirada' });
     assert.equal(writes[1]!.path, '/chambers/30/manual-setpoint-withdrawals');
     assert.equal((writes[1]!.data as Data).manual_id, 4);
     assert.equal((writes[1]!.data as Data).ends_on, '2026-12-04');
+});
+
+test('Retirar consigna manual identifica el ajuste vigente y la fecha de regreso al plan', async () => {
+    const { click, submit, writes } = await mount('camera', undefined, {
+        '/chambers/30/setpoint': {
+            revision: 9,
+            on: '2026-12-15',
+            state: { mode: 'manual', active_manual_id: 14, nominal: limits, applied: limits, participants: [] },
+        },
+        '/chambers/30/manual-setpoints': {
+            data: [{ id: 14, starts_on: '2026-12-03', reason: 'Ajuste de humedad', ending: null }],
+        },
+    });
+    await click('Retirar consigna manual');
+    await click('#14 · 03/12/2026 → vigente · Ajuste de humedad');
+    assert.equal(writes.length, 0);
+    await submit('Retirar consigna manual', { ends_on: '2026-12-14', reason: 'Vuelta al plan' });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0]!.path, '/chambers/30/manual-setpoint-withdrawals');
+    assert.equal((writes[0]!.data as Data).manual_id, 14);
+    assert.equal((writes[0]!.data as Data).ends_on, '2026-12-14');
 });
 
 test('Cámara manual: compara los límites y muestra el motivo vigente justo antes de la siguiente etapa', async () => {

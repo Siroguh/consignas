@@ -661,7 +661,7 @@ var A = class extends HTMLElement {
 					expected_revision: o.revision
 				});
 			}, e;
-		})), l("Retirar ajuste", () => this.open(() => this.withdrawals(i, u, o.revision)))), t.append(S), t;
+		})), l(s.active_manual_id ? "Retirar consigna manual" : "Historial de consignas manuales", () => this.open(() => this.withdrawals(i, u, o.revision)))), t.append(S), t;
 	}
 	async applyPlan(e, t, n) {
 		let i = `/chambers/${e.id}/setpoint-confirmations`, a = c("form");
@@ -696,12 +696,12 @@ var A = class extends HTMLElement {
 			...i ? { before: i } : {},
 			limit: 25
 		}), o = c("div");
-		o.append(c("h3", "Retirar ajuste")), a.data.length || o.append(c("p", "No hay consignas manuales registradas."));
+		o.append(c("h3", "Consignas manuales")), a.data.length || o.append(c("p", "No hay consignas manuales registradas."));
 		for (let i of a.data) {
 			let a = i.ending ? r(String(i.ending.effective_on)) : "vigente", s = `#${i.id} · ${r(i.starts_on)} → ${a} · ${i.reason}`;
 			o.append(l(s, () => this.open(async () => {
 				let r = c("form");
-				r.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se aplicará la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${E}<button class="primary">Retirar ajuste</button>`, r.prepend(c("h3", s));
+				r.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se registrará la vuelta a la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${E}<button class="primary">${i.ending ? "Corregir fecha de retirada" : "Retirar consigna manual"}</button>`, r.prepend(c("h3", s));
 				let a = r.querySelector("[name=ends_on]");
 				return a.min = i.starts_on, a.max = i.ending ? String(i.ending.effective_on) : t, i.ending || (a.value = t), r.onsubmit = (t) => {
 					t.preventDefault(), this.save(e + "/manual-setpoint-withdrawals", {

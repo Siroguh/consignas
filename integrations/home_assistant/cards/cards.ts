@@ -1066,7 +1066,9 @@ abstract class Card extends HTMLElement {
                         return f;
                     }),
                 ),
-                button('Retirar ajuste', () => this.open(() => this.withdrawals(path, on, snapshot.revision))),
+                button(s.active_manual_id ? 'Retirar consigna manual' : 'Historial de consignas manuales', () =>
+                    this.open(() => this.withdrawals(path, on, snapshot.revision)),
+                ),
             );
         root.append(actions);
         return root;
@@ -1130,7 +1132,7 @@ abstract class Card extends HTMLElement {
             limit: 25,
         });
         const root = element('div');
-        root.append(element('h3', 'Retirar ajuste'));
+        root.append(element('h3', 'Consignas manuales'));
         if (!page.data.length) root.append(element('p', 'No hay consignas manuales registradas.'));
         for (const m of page.data) {
             const until = m.ending ? calendarDate(String(m.ending.effective_on)) : 'vigente';
@@ -1139,7 +1141,7 @@ abstract class Card extends HTMLElement {
                 button(label, () =>
                     this.open(async () => {
                         const f = element('form');
-                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se aplicará la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">Retirar ajuste</button>`;
+                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se registrará la vuelta a la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">${m.ending ? 'Corregir fecha de retirada' : 'Retirar consigna manual'}</button>`;
                         f.prepend(element('h3', label));
                         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
                         end.min = m.starts_on;

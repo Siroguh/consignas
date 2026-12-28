@@ -54,13 +54,13 @@ export function manualKeys(id: number): Shortcut[] {
                 const end = date('Retirada', state.active_manual_id ? on : '');
                 const spec = change(
                     api,
-                    `Retirar manual · ${api.chamber(id)}`,
+                    `Retirar consigna manual · ${api.chamber(id)}`,
                     `${path}/manual-setpoint-withdrawals`,
                     [manual, end],
                     () => ({ expected_revision: revision, manual_id: Number(manual.value), ends_on: end.value }),
                     context,
                 );
-                return { ...spec, submitLabel: 'Retirar ajuste' };
+                return { ...spec, submitLabel: 'Retirar consigna manual' };
             }
             const range = climate(state.applied ?? state.nominal);
             const start = date('Inicio', state.nominal ? on : ''),
@@ -121,7 +121,7 @@ export function manualKeys(id: number): Shortcut[] {
     return [
         key('a', 'Aplicar consigna del plan', applyPlan),
         key('c', 'Consigna manual', operation(false)),
-        key('x', 'Retirar manual', operation(true)),
+        key('x', 'Retirar consigna manual', operation(true)),
     ];
 }
 
