@@ -31,7 +31,7 @@ export function manualKeys(id: number): Shortcut[] {
                     text: state.reference_lot_id ? `Lote #${state.reference_lot_id}` : 'Sin referencia',
                 },
                 { label: 'Aplicada hoy', text: limits(state.applied), tone: 'accent' },
-                { text: 'Hoy: al guardar. Fechas pasadas: 00:00 de Madrid.' },
+                { text: 'Hoy: al guardar. Días anteriores: 00:00 de Madrid o primera entrada si estaba vacía.' },
             ];
             if (withdraw) {
                 context.push({ text: 'La retirada confirma que volviste a los valores del plan de esa fecha.' });
@@ -92,7 +92,7 @@ export function manualKeys(id: number): Shortcut[] {
             fields: [day],
             context: [
                 { label: 'Registrada', text: limits(state.applied) },
-                { text: 'Hoy: al guardar. Fechas pasadas: 00:00 de Madrid.' },
+                { text: 'Hoy: al guardar. Días anteriores: 00:00 de Madrid o primera entrada si estaba vacía.' },
             ],
             async advance() {
                 target = undefined;

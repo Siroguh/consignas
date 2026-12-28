@@ -21,7 +21,7 @@ En **Lotes → Recibir lote**, indica código, piezas, fecha y motivo. El lote q
 
 En **Cámaras**, compara **Aplicada** con **Según el plan**. Tras ajustar el equipo, pulsa **Confirmar consigna aplicada**, indica la **Fecha de ajuste**, revisa los valores del plan de ese día y pulsa **Guardar confirmación**. Para otros límites usa **Aplicar otros valores**. La tarjeta registra lo que hiciste en la cámara; no acciona el equipo.
 
-Hoy cuenta desde el momento de guardar. Para un día anterior se usa la medianoche de Madrid y se respetan las intervenciones posteriores. Los cambios de etapa, plan o lote de referencia conservan el ajuste anterior hasta que registres el cambio o se vacíe la cámara. **Retirar ajuste** indica que volviste al plan. Si hoy está vacía, usa **Confirmar consigna pasada** para registrar una intervención durante una estancia conocida.
+Hoy cuenta desde el momento de guardar. Para un día anterior se usa la medianoche de Madrid o la primera recepción si la cámara estaba vacía. Se respetan las intervenciones posteriores. Los cambios de etapa, plan o lote de referencia conservan el ajuste anterior hasta que registres el cambio o se vacíe la cámara. **Retirar ajuste** indica que volviste al plan. Si hoy está vacía, usa **Confirmar consigna pasada** para registrar una intervención durante una estancia conocida.
 
 ## Alertas
 

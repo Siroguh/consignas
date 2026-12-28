@@ -22,7 +22,7 @@ async fn target(chamber: i64, on: Date) -> laravel::Result<(control::Control, re
     let mut current = control::load(chamber).await?;
     current.snapshot = Some(live["state"].clone());
     let at = chamber_plans::instant(on)?;
-    let start = replay::context(chamber, at, current.reference_lot_id.filter(|_| on == today)).await?;
+    let start = replay::start(chamber, at, current.reference_lot_id.filter(|_| on == today)).await?;
     if start.state["nominal"].is_null() {
         invalid!(applied_on => "No hay lote con plan conocido en esa fecha.");
     }

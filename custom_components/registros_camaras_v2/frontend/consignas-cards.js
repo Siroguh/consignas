@@ -647,7 +647,7 @@ var k = class extends HTMLElement {
 			let e = s("form");
 			e.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
-                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. El ajuste se mantiene hasta que confirmes el plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. El ajuste se mantiene hasta que confirmes el plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
                             ${C}${T}<button class="primary">Aplicar</button>`;
 			let t = e.querySelector("[name=starts_on]"), n = e.querySelector("[name=ends_on]");
 			return t.max = n.max = l, o.nominal && (t.value = l, w(e, o.applied ?? o.nominal)), e.oninput = () => n.setCustomValidity(""), e.onsubmit = (r) => {
@@ -663,7 +663,7 @@ var k = class extends HTMLElement {
 	}
 	async confirmation(e, t, n) {
 		let i = `/chambers/${e.id}/setpoint-confirmations`, a = s("form");
-		a.innerHTML = "<label>Fecha de ajuste<input type=\"date\" name=\"applied_on\" required></label>\n            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. Se respetan los ajustes posteriores.</p>\n            <div aria-live=\"polite\"></div><button class=\"primary\" disabled>Guardar confirmación</button>", a.prepend(s("h3", e.name));
+		a.innerHTML = "<label>Fecha de ajuste<input type=\"date\" name=\"applied_on\" required></label>\n            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. Se respetan los ajustes posteriores.</p>\n            <div aria-live=\"polite\"></div><button class=\"primary\" disabled>Guardar confirmación</button>", a.prepend(s("h3", e.name));
 		let o = a.querySelector("input");
 		o.max = t;
 		let l = a.querySelector("div"), u = a.querySelector("button"), d = 0, f = async () => {

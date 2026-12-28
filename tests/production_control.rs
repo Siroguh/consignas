@@ -604,6 +604,52 @@ async fn a_resolved_gap_no_longer_interrupts_a_replayed_confirmation(app: Applic
 }
 
 #[laravel::test]
+async fn late_adjustments_on_the_first_day_start_at_the_recorded_intake(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-08", "10").await;
+    app.travel(2.days());
+    let saved = confirm(&app, &s, "2026-12-08").await;
+    assert_eq!(saved["state"]["applied_at"], "2026-12-08T11:00:00Z");
+    let mut body = manual(saved["revision"].as_i64().unwrap(), "17");
+    body["starts_on"] = json!("2026-12-08");
+    app.post(format!("/api/chambers/{}/manual-setpoints", s.chamber))
+        .token(&s.token)
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("state.applied_at", "2026-12-08T11:00:00Z");
+    Ok(())
+}
+
+#[laravel::test]
+async fn replay_keeps_each_arrival_time_in_an_occupied_chamber(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    app.travel(2.days());
+    for code in ["SECOND", "THIRD"] {
+        app.post("/api/lots")
+            .token(&s.token)
+            .json(json!({"command_id":str::uuid(),"code":code,"quantity":"10","occurred_on":"2026-12-10","reason":"Entrada"}))
+            .await.assert_ok();
+        app.travel(1.hour());
+    }
+    app.travel(1.day());
+    for on in ["2026-12-09", "2026-12-10"] {
+        confirm(&app, &s, on).await;
+        app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+            .token(&s.token)
+            .await
+            .assert_ok()
+            .assert_json_path("data.0.effective_at", "2026-12-10T12:00:00+00:00")
+            .assert_json_path("data.0.participant_count", 3)
+            .assert_json_path("data.1.effective_at", "2026-12-10T11:00:00+00:00")
+            .assert_json_path("data.1.participant_count", 2)
+            .assert_json_path("data.2.participant_count", 1);
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_recorded_arrival_after_a_gap_keeps_its_effective_instant(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();

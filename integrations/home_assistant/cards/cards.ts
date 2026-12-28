@@ -1029,7 +1029,7 @@ abstract class Card extends HTMLElement {
                         const f = element('form');
                         f.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
-                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. El ajuste se mantiene hasta que confirmes el plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. El ajuste se mantiene hasta que confirmes el plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
                             ${limitsMarkup}${reason}<button class="primary">Aplicar</button>`;
                         const start = f.querySelector<HTMLInputElement>('[name=starts_on]')!;
                         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
@@ -1066,7 +1066,7 @@ abstract class Card extends HTMLElement {
         const path = `/chambers/${room.id}/setpoint-confirmations`;
         const f = element('form');
         f.innerHTML = `<label>Fecha de ajuste<input type="date" name="applied_on" required></label>
-            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. Se respetan los ajustes posteriores.</p>
+            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid o desde la primera recepción si la cámara estaba vacía. Se respetan los ajustes posteriores.</p>
             <div aria-live="polite"></div><button class="primary" disabled>Guardar confirmación</button>`;
         f.prepend(element('h3', room.name));
         const date = f.querySelector('input')!;

@@ -1,9 +1,4 @@
-use laravel::{
-    db,
-    prelude::*,
-    time::{Timestamp, civil::Date},
-    validation::invalid,
-};
+use laravel::{db, prelude::*, time::Timestamp, validation::invalid};
 use serde_json::{Value, json};
 
 use super::{
@@ -22,9 +17,30 @@ pub(super) enum Operation {
 }
 
 pub(super) struct Context {
-    at: Timestamp,
+    pub at: Timestamp,
     pub state: Value,
     next: Option<Timestamp>,
+}
+
+pub(super) async fn start(chamber: i64, at: Timestamp, previous: Option<i64>) -> laravel::Result<Context> {
+    let point = context(chamber, at, previous).await?;
+    let day = at.in_tz(plan_stages::TIMEZONE)?.date();
+    if point.state["mode"] != "empty" || day == production_commands::today()? {
+        return Ok(point);
+    }
+    let arrival = db::query!(
+        "SELECT h.effective_at FROM chamber_setpoint_history h
+        JOIN effective_lots l ON l.command_id=h.command_id AND l.created_on=h.effective_on
+        JOIN effective_portion_stays p ON p.lot_id=l.id AND p.chamber_id=h.chamber_id
+        WHERE h.chamber_id={chamber} AND h.cause='lot_received' AND h.effective_on={day}
+            AND p.starts_on={day} AND (p.ends_on IS NULL OR p.ends_on>{day}) ORDER BY h.effective_at LIMIT 1"
+    )
+    .scalar::<Timestamp>()
+    .await?;
+    match arrival {
+        Some(t) => context(chamber, t, None).await,
+        None => Ok(point),
+    }
 }
 
 pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) -> laravel::Result<Context> {
@@ -33,6 +49,8 @@ pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) 
         jsonb_agg(p.id ORDER BY p.id) AS portion_ids FROM effective_portion_stays p JOIN effective_lots l ON l.id=p.lot_id
         JOIN chambers c ON c.id=p.chamber_id AND c.kind<>'terminal'
         WHERE p.chamber_id={chamber} AND p.starts_on<={day} AND (p.ends_on IS NULL OR {day}<p.ends_on)
+        AND NOT EXISTS (SELECT 1 FROM chamber_setpoint_history h WHERE h.chamber_id={chamber}
+            AND h.command_id=l.command_id AND h.cause='lot_received' AND h.effective_on=l.created_on AND h.effective_at>{at})
         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements((SELECT gaps FROM lot_history_revisions WHERE lot_id=p.lot_id
             ORDER BY revision DESC LIMIT 1)) g WHERE (g->>'from')::date<={day} AND {day}<(g->>'to')::date)
         GROUP BY p.lot_id,l.created_on,l.revision_id ORDER BY p.lot_id").select_as::<Occupant>().await?;
@@ -66,30 +84,17 @@ pub(super) async fn context(chamber: i64, at: Timestamp, previous: Option<i64>) 
 }
 
 async fn boundaries(chamber: i64, from: Timestamp) -> laravel::Result<Vec<Timestamp>> {
-    let first = from.in_tz(plan_stages::TIMEZONE)?.date();
-    let dates = db::query!("WITH stays AS (SELECT lot_id,starts_on,ends_on FROM effective_portion_stays WHERE chamber_id={chamber}),
+    let timezone = plan_stages::TIMEZONE;
+    // Keep original receipt times even after earlier reconstructions supersede the snapshots.
+    db::query!("WITH stays AS (SELECT lot_id,starts_on,ends_on FROM effective_portion_stays WHERE chamber_id={chamber}),
         gaps AS (SELECT jsonb_array_elements(gaps) AS g FROM (SELECT DISTINCT ON (lot_id) gaps FROM lot_history_revisions
             WHERE lot_id IN (SELECT lot_id FROM stays) ORDER BY lot_id,revision DESC) latest),
         dates AS (SELECT starts_on AS d FROM stays UNION SELECT ends_on FROM stays UNION SELECT (g->>'from')::date FROM gaps
-            UNION SELECT (g->>'to')::date FROM gaps)
-        SELECT d FROM dates WHERE d>{first} ORDER BY d DESC").select_as::<Date>().await?;
-    dates.into_iter().map(plan_stages::midnight).collect()
-}
-
-// After a gap, retain the first recorded entry time when every returning lot arrived that day.
-async fn resumed_at(chamber: i64, point: &Context) -> laravel::Result<Timestamp> {
-    let day = point.at.in_tz(plan_stages::TIMEZONE)?.date();
-    let participants = &point.state["participants"];
-    let first = db::query!(
-        "SELECT min(COALESCE(h.effective_at,{point.at}))
-        FROM jsonb_to_recordset({participants}::jsonb) p(lot_id bigint)
-        JOIN effective_lots l ON l.id=p.lot_id
-        LEFT JOIN chamber_setpoint_history h ON h.command_id=l.command_id AND h.chamber_id={chamber}
-            AND h.cause='lot_received' AND h.effective_on={day} AND l.created_on={day}"
-    )
-    .scalar::<Timestamp>()
-    .await?;
-    Ok(first.unwrap_or(point.at))
+            UNION SELECT (g->>'to')::date FROM gaps),
+        instants AS (SELECT d::timestamp AT TIME ZONE {timezone} AS t FROM dates
+            UNION SELECT h.effective_at FROM chamber_setpoint_history h JOIN effective_lots l ON l.command_id=h.command_id
+            WHERE h.chamber_id={chamber} AND h.cause='lot_received' AND h.effective_on=l.created_on)
+        SELECT t FROM instants WHERE t>{from} ORDER BY t DESC").select_as::<Timestamp>().await
 }
 
 #[derive(db::FromRow)]
@@ -159,7 +164,7 @@ pub(super) async fn record(
     .select_one_as::<(Timestamp, String)>()
     .await?;
     let stop = replacement.as_ref().map(|r| r.0);
-    let mut days = boundaries(chamber, from).await?;
+    let mut boundaries = boundaries(chamber, from).await?;
     let mut points = Vec::new();
     let mut point = start;
     let mut active = new;
@@ -214,26 +219,22 @@ pub(super) async fn record(
         if points.last().is_none_or(|(_, _, s)| s != &point.state) {
             points.push((at, cause, point.state));
         }
-        if days.last() == Some(&at) {
-            days.pop();
+        if boundaries.last() == Some(&at) {
+            boundaries.pop();
         }
         // A gap interrupts the adjustment. Rebuild the next known stay from an empty state.
-        let next = [days.last().copied(), point.next.filter(|_| !empty), requested_end, stop]
-            .into_iter()
-            .flatten()
-            .filter(|date| *date > at && *date <= now)
-            .min();
+        let next = [
+            boundaries.last().copied(),
+            point.next.filter(|_| !empty),
+            requested_end,
+            stop,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|date| *date > at && *date <= now)
+        .min();
         let Some(next) = next else { break };
         point = context(chamber, next, reference).await?;
-        if empty && point.state["reference_lot_id"].is_number() && Some(next) != stop {
-            let arrival = resumed_at(chamber, &point).await?;
-            if arrival > next {
-                if days.last() == Some(&next) {
-                    days.pop();
-                }
-                point = context(chamber, stop.map_or(arrival, |s| s.min(arrival)), None).await?;
-            }
-        }
     }
     let until = stop.unwrap_or(now);
     let include_end = stop.is_none();
