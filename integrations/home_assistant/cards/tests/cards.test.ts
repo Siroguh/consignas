@@ -604,18 +604,23 @@ test('Una cámara vacía admite un periodo histórico y la retirada anticipada d
 });
 
 test('Retirar consigna manual identifica el ajuste vigente y la fecha de regreso al plan', async () => {
-    const { click, submit, writes } = await mount('camera', undefined, {
+    const { root, click, submit, writes } = await mount('camera', undefined, {
         '/chambers/30/setpoint': {
             revision: 9,
             on: '2026-12-15',
             state: { mode: 'manual', active_manual_id: 14, nominal: limits, applied: limits, participants: [] },
         },
         '/chambers/30/manual-setpoints': {
-            data: [{ id: 14, starts_on: '2026-12-03', reason: 'Ajuste de humedad', ending: null }],
+            data: [
+                { id: 12, starts_on: '2026-12-01', reason: 'Anterior', ending: { effective_on: '2026-12-02' } },
+                { id: 14, starts_on: '2026-12-03', reason: 'Ajuste de humedad', ending: null },
+            ],
         },
     });
+    assert.match(root.textContent!, /Historial de consignas manuales/);
     await click('Retirar consigna manual');
-    await click('#14 · 03/12/2026 → vigente · Ajuste de humedad');
+    assert.equal(root.querySelector('form h3')?.textContent, '#14 · 03/12/2026 → vigente · Ajuste de humedad');
+    assert.doesNotMatch(root.textContent!, /Anterior/);
     assert.equal(writes.length, 0);
     await submit('Retirar consigna manual', { ends_on: '2026-12-14', reason: 'Vuelta al plan' });
     assert.equal(writes.length, 1);

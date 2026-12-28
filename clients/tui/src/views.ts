@@ -1023,7 +1023,7 @@ async function plan(api: Api, id: number, definition = false): Promise<Sheet> {
     );
     const chamber = definition ? (data?.chamber_id ?? undefined) : id;
     const keys = planKeys(api, chamber, owned?.id ?? data?.id, v ?? undefined).filter(
-        (k) => !(owned ?? data)?.archived_at || !['e', 't'].includes(k.key),
+        (k) => !(owned ?? data)?.archived_at || !['e', 't', 'd'].includes(k.key),
     );
     const name = chamber ? api.chamber(chamber) : data!.name;
     if (!v) return { title: `▤ Plan · ${name}`, keys, rows: [], empty: 'Sin versión publicada' };

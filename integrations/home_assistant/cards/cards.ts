@@ -1068,7 +1068,16 @@ abstract class Card extends HTMLElement {
                         return f;
                     }),
                 ),
-                button(s.active_manual_id ? 'Retirar consigna manual' : 'Historial de consignas manuales', () =>
+            );
+        if (adjustable && manual)
+            actions.append(
+                button('Retirar consigna manual', () =>
+                    this.open(async () => this.withdrawal(path, on, snapshot.revision, manual)),
+                ),
+            );
+        if (adjustable)
+            actions.append(
+                button('Historial de consignas manuales', () =>
                     this.open(() => this.withdrawals(path, on, snapshot.revision)),
                 ),
             );
@@ -1128,6 +1137,29 @@ abstract class Card extends HTMLElement {
         f.append(button('Volver a la cámara', () => this.open(() => this.cameras(room.code))));
         return f;
     }
+    manualLabel(m: Manual) {
+        const until = m.ending ? calendarDate(String(m.ending.effective_on)) : 'vigente';
+        return `#${m.id} · ${calendarDate(m.starts_on)} → ${until} · ${m.reason}`;
+    }
+    withdrawal(path: string, on: string, revision: number, m: Manual) {
+        const f = element('form');
+        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se registrará la vuelta a la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">${m.ending ? 'Corregir fecha de retirada' : 'Retirar consigna manual'}</button>`;
+        f.prepend(element('h3', this.manualLabel(m)));
+        const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
+        end.min = m.starts_on;
+        end.max = m.ending ? String(m.ending.effective_on) : on;
+        if (!m.ending) end.value = on;
+        f.onsubmit = (e) => {
+            e.preventDefault();
+            void this.save(path + '/manual-setpoint-withdrawals', {
+                manual_id: m.id,
+                ends_on: end.value,
+                reason: value(f, 'reason'),
+                expected_revision: revision,
+            });
+        };
+        return f;
+    }
     async withdrawals(path: string, on: string, revision: number, before?: number) {
         const page = await this.client.get<{ data: Manual[]; next_before: number | null }>(path + '/manual-setpoints', {
             ...(before ? { before } : {}),
@@ -1137,30 +1169,11 @@ abstract class Card extends HTMLElement {
         root.append(element('h3', 'Consignas manuales'));
         if (!page.data.length) root.append(element('p', 'No hay consignas manuales registradas.'));
         for (const m of page.data) {
-            const until = m.ending ? calendarDate(String(m.ending.effective_on)) : 'vigente';
-            const label = `#${m.id} · ${calendarDate(m.starts_on)} → ${until} · ${m.reason}`;
+            const label = this.manualLabel(m);
             root.append(
-                button(label, () =>
-                    this.open(async () => {
-                        const f = element('form');
-                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Se registrará la vuelta a la consigna del plan de esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">${m.ending ? 'Corregir fecha de retirada' : 'Retirar consigna manual'}</button>`;
-                        f.prepend(element('h3', label));
-                        const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
-                        end.min = m.starts_on;
-                        end.max = m.ending ? String(m.ending.effective_on) : on;
-                        if (!m.ending) end.value = on;
-                        f.onsubmit = (e) => {
-                            e.preventDefault();
-                            void this.save(path + '/manual-setpoint-withdrawals', {
-                                manual_id: m.id,
-                                ends_on: end.value,
-                                reason: value(f, 'reason'),
-                                expected_revision: revision,
-                            });
-                        };
-                        return f;
-                    }),
-                ),
+                m.ending
+                    ? button(label, () => this.open(async () => this.withdrawal(path, on, revision, m)))
+                    : element('p', label),
             );
         }
         if (page.next_before)

@@ -290,7 +290,13 @@ export const planKeys = (
     if (room?.code === initialRoom) {
         if (api.can('plans') && !room.archived_at)
             keys.unshift(
-                key('r', 'Alertas por lote en salado', { kind: 'draft', chamber, plan, version, expectedRevision }),
+                key('d', 'Alertas por lote en salado', {
+                    kind: 'draft',
+                    chamber,
+                    plan,
+                    version,
+                    expectedRevision: version?.revision ?? expectedRevision,
+                }),
             );
         return keys;
     }

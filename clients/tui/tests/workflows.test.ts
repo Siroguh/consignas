@@ -66,7 +66,69 @@ test('la 102 muestra la consigna fija sin atajos de aplicación, retirada ni edi
         expect(page.keys?.some((k) => ['a', 'c', 'x'].includes(k.key))).toBe(false);
     }
     expect(planKeys(api, 1, 7).some((k) => k.key === 'e')).toBe(false);
-    expect(shortcut({ keys: planKeys(api, 1) }, 'r')).toMatchObject({ kind: 'draft', chamber: 1 });
+    expect(shortcut({ keys: planKeys(api, 1) }, 'd')).toMatchObject({ kind: 'draft', chamber: 1 });
+});
+
+test('en el plan de salado r actualiza y d abre las alertas con la revisión visible', async () => {
+    const code = 'villarroya-01-01-102';
+    const salting_limits = { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' };
+    const state = { mode: 'fixed', applied: salting_limits };
+    const version = {
+        plan_id: 7,
+        revision: 1,
+        title: 'Salado',
+        steps: [{ id: 14, name: 'Salado', duration_days: null, ...salting_limits, rules: [] }],
+    };
+    let revision = 1;
+    let reads = 0;
+    const { api, writes } = client((path) => {
+        if (path === '/occupancy')
+            return {
+                as_of: '2026-01-01T10:00:00Z',
+                quantity: '10',
+                chambers: [{ id: 1, name: 'Cámara 1', code, quantity: '10', sensors: [], lots: [], state }],
+            };
+        if (path.endsWith('/conditions')) return { processing: null };
+        if (path.endsWith('/setpoint')) return { state };
+        if (path === '/alert-conditions') return { salting_limits, plan_rules: [] };
+        if (path === '/chambers/1/plan') {
+            reads++;
+            return { plan: { id: 7 }, current_version: { ...version, revision } };
+        }
+        if (path === '/plans/7')
+            return { data: { chamber_id: 1 }, current_revision: revision, current_version: { ...version, revision } };
+        throw Error(path);
+    }, true);
+    api.chambers[0]!.code = code;
+    Object.assign(api, {
+        connect: async () => {},
+        favorites: () => new Set(),
+        close: () => {},
+        pending: () => null,
+        planDraft: () => undefined,
+    });
+    const ui = await createTestRenderer({ width: 140, height: 36 });
+    try {
+        new App(api, new Terminal(ui.renderer));
+        ui.mockInput.pressKey('2');
+        await ui.waitForFrame((f) => f.includes('Cámara 1'));
+        ui.mockInput.pressEnter();
+        await ui.waitForFrame((f) => f.includes('CONTROL CLIMÁTICO'));
+        ui.mockInput.pressKey('p');
+        await ui.waitForFrame((f) => f.includes('Alertas por lote en salado'));
+        const stale = shortcut(await load(api, { kind: 'plan', id: 1 }), 'd');
+        if (stale.kind !== 'draft') throw Error('Se esperaba el borrador de reglas');
+        revision = 2;
+        await expect(editor(api, stale)).rejects.toThrow('El plan ha cambiado');
+        const before = reads;
+        ui.mockInput.pressKey('r');
+        await ui.waitForFrame((f) => reads > before && f.includes('Alertas por lote en salado'));
+        ui.mockInput.pressKey('d');
+        await ui.waitForFrame((f) => f.includes('Guardar reglas'));
+        expect(writes).toHaveLength(0);
+    } finally {
+        await ui.dispose();
+    }
 });
 
 test('la recepción no pide destino y el reparto posterior permite conservar un resto exacto en 102', async () => {
