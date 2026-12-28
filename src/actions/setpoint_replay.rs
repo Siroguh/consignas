@@ -76,6 +76,22 @@ async fn boundaries(chamber: i64, from: Timestamp) -> laravel::Result<Vec<Timest
     dates.into_iter().map(plan_stages::midnight).collect()
 }
 
+// After a gap, retain the first recorded entry time when every returning lot arrived that day.
+async fn resumed_at(chamber: i64, point: &Context) -> laravel::Result<Timestamp> {
+    let day = point.at.in_tz(plan_stages::TIMEZONE)?.date();
+    let participants = &point.state["participants"];
+    let first = db::query!(
+        "SELECT min(COALESCE(h.effective_at,{point.at}))
+        FROM jsonb_to_recordset({participants}::jsonb) p(lot_id bigint)
+        JOIN effective_lots l ON l.id=p.lot_id
+        LEFT JOIN chamber_setpoint_history h ON h.command_id=l.command_id AND h.chamber_id={chamber}
+            AND h.cause='lot_received' AND h.effective_on={day} AND l.created_on={day}"
+    )
+    .scalar::<Timestamp>()
+    .await?;
+    Ok(first.unwrap_or(point.at))
+}
+
 #[derive(db::FromRow)]
 struct Prior {
     id: i64,
@@ -134,7 +150,8 @@ pub(super) async fn record(
         FROM effective_setpoint_history h LEFT JOIN manual_setpoints m ON m.chamber_id=h.chamber_id
             AND m.id=(h.snapshot->>'active_manual_id')::bigint AND m.starts_at=h.effective_at
         WHERE h.chamber_id={chamber} AND h.effective_at>{from}
-        AND (m.id IS NOT NULL OR h.snapshot->>'mode'='empty'
+        AND (m.id IS NOT NULL OR (h.snapshot->>'mode'='empty' AND h.cause IN
+                ('portion_departed','portion_distributed','automatic_intake_transfer','movement_corrected'))
             OR h.cause IN ('manual_applied','setpoint_confirmed')
             OR (h.cause IN ('manual_withdrawn','withdrawn') AND ({corrected}::bigint IS NULL OR h.command_id IS DISTINCT FROM {corrected})))
         ORDER BY h.effective_at,h.revision LIMIT 1"
@@ -208,6 +225,15 @@ pub(super) async fn record(
             .min();
         let Some(next) = next else { break };
         point = context(chamber, next, reference).await?;
+        if empty && point.state["reference_lot_id"].is_number() && Some(next) != stop {
+            let arrival = resumed_at(chamber, &point).await?;
+            if arrival > next {
+                if days.last() == Some(&next) {
+                    days.pop();
+                }
+                point = context(chamber, stop.map_or(arrival, |s| s.min(arrival)), None).await?;
+            }
+        }
     }
     let until = stop.unwrap_or(now);
     let include_end = stop.is_none();

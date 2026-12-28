@@ -584,6 +584,44 @@ async fn historical_confirmation_does_not_revive_a_manual_after_a_gap(app: Appli
 }
 
 #[laravel::test]
+async fn a_resolved_gap_no_longer_interrupts_a_replayed_confirmation(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    app.travel(7.days());
+    let gap = json!({"from":"2026-12-10","to":"2026-12-11"});
+    let path = format!("/api/lots/{}/history-knowledge", lot["lot_id"]);
+    app.patch(&path).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Dos lagunas","gaps":[gap,{"from":"2026-12-12","to":"2026-12-13"}]})).await.assert_ok();
+    assert_eq!(confirm(&app, &s, "2026-12-09").await["state"]["mode"], "pending");
+    app.patch(&path)
+        .token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":1,"reason":"Segunda estancia conocida","gaps":[gap]}))
+        .await
+        .assert_ok();
+    let saved = confirm(&app, &s, "2026-12-11").await;
+    assert_eq!(saved["state"]["mode"], "confirmed");
+    assert_eq!(saved["state"]["applied_at"], "2026-12-10T23:00:00Z");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_recorded_arrival_after_a_gap_keeps_its_effective_instant(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    app.travel(4.days());
+    app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"RESUMED","quantity":"10","occurred_on":"2026-12-12","reason":"Nueva entrada"})).await.assert_ok();
+    app.travel(3.days());
+    app.patch(format!("/api/lots/{}/history-knowledge",lot["lot_id"])).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Tramo desconocido","gaps":[{"from":"2026-12-10","to":"2026-12-14"}]})).await.assert_ok();
+    confirm(&app, &s, "2026-12-09").await;
+    app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.1.effective_at", "2026-12-12T11:00:00+00:00")
+        .assert_json_path("data.2.snapshot.mode", "empty");
+    Ok(())
+}
+
+#[laravel::test]
 async fn correcting_a_withdrawal_does_not_confirm_the_next_stage(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-12-01", "10").await;
