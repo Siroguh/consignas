@@ -80,6 +80,7 @@ async fn boundaries(chamber: i64, from: Timestamp) -> laravel::Result<Vec<Timest
 struct Prior {
     id: i64,
     starts_at: Timestamp,
+    ending_command: Option<i64>,
 }
 
 pub(super) async fn record(
@@ -101,7 +102,7 @@ pub(super) async fn record(
         Operation::Withdraw(_) | Operation::Confirm => (None, None),
     };
     let prior = db::query!(
-        "SELECT m.id,m.starts_at FROM manual_setpoints m LEFT JOIN effective_manual_endings e ON e.manual_id=m.id
+        "SELECT m.id,m.starts_at,e.command_id AS ending_command FROM manual_setpoints m LEFT JOIN effective_manual_endings e ON e.manual_id=m.id
         WHERE m.chamber_id={chamber} AND m.id IS DISTINCT FROM {new}::bigint AND m.starts_at<={from}
         AND (e.effective_at IS NULL OR e.effective_at>{from}) ORDER BY m.starts_at DESC,m.id DESC LIMIT 1"
     )
@@ -122,7 +123,11 @@ pub(super) async fn record(
         )
         .await?;
     }
-    // A later human decision is a hard boundary, even if its limits match the new ones.
+    let corrected = match operation {
+        Operation::Withdraw(_) => prior.as_ref().and_then(|p| p.ending_command),
+        _ => None,
+    };
+    // A later independent decision is a hard boundary, even if its limits match the new ones.
     let replacement = db::query!(
         "SELECT h.effective_at,CASE WHEN m.id IS NOT NULL THEN 'manual_applied'
             WHEN h.snapshot->>'mode'='empty' THEN 'empty' ELSE h.cause END
@@ -130,7 +135,8 @@ pub(super) async fn record(
             AND m.id=(h.snapshot->>'active_manual_id')::bigint AND m.starts_at=h.effective_at
         WHERE h.chamber_id={chamber} AND h.effective_at>{from}
         AND (m.id IS NOT NULL OR h.snapshot->>'mode'='empty'
-            OR h.cause IN ('manual_applied','setpoint_confirmed','manual_withdrawn','withdrawn'))
+            OR h.cause IN ('manual_applied','setpoint_confirmed')
+            OR (h.cause IN ('manual_withdrawn','withdrawn') AND ({corrected}::bigint IS NULL OR h.command_id IS DISTINCT FROM {corrected})))
         ORDER BY h.effective_at,h.revision LIMIT 1"
     )
     .select_one_as::<(Timestamp, String)>()
@@ -141,7 +147,6 @@ pub(super) async fn record(
     let mut point = start;
     let mut active = new;
     let mut end = matches!(operation, Operation::Withdraw(_)).then_some(from);
-    let mut empty_at = None;
     loop {
         let at = point.at;
         let replaced = Some(at) == stop;
@@ -192,14 +197,11 @@ pub(super) async fn record(
         if points.last().is_none_or(|(_, _, s)| s != &point.state) {
             points.push((at, cause, point.state));
         }
-        if empty {
-            empty_at = Some(at);
-            break;
-        }
         if days.last() == Some(&at) {
             days.pop();
         }
-        let next = [days.last().copied(), point.next, requested_end, stop]
+        // A gap interrupts the adjustment. Rebuild the next known stay from an empty state.
+        let next = [days.last().copied(), point.next.filter(|_| !empty), requested_end, stop]
             .into_iter()
             .flatten()
             .filter(|date| *date > at && *date <= now)
@@ -207,8 +209,8 @@ pub(super) async fn record(
         let Some(next) = next else { break };
         point = context(chamber, next, reference).await?;
     }
-    let until = empty_at.or(stop).unwrap_or(now);
-    let include_end = Some(until) != stop;
+    let until = stop.unwrap_or(now);
+    let include_end = stop.is_none();
     db::query!(
         "INSERT INTO setpoint_supersessions(history_id,command_id)
         SELECT id,{command} FROM effective_setpoint_history WHERE chamber_id={chamber} AND effective_at>={from}
@@ -216,7 +218,7 @@ pub(super) async fn record(
     )
     .insert()
     .await?;
-    let state = if empty_at.is_some() || stop.is_some() {
+    let state = if stop.is_some() {
         current.snapshot.or_abort(409)?
     } else {
         points.last().or_abort(409)?.2.clone()

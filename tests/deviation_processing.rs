@@ -632,6 +632,29 @@ async fn historical_manual_is_carried_across_the_exact_publication_time(app: App
 }
 
 #[laravel::test]
+async fn a_first_occupant_mid_window_leaves_the_interval_unknown(app: Application) -> laravel::Result<()> {
+    let s = setup(&app, "8").await?;
+    app.travel(2.minutes());
+    stock::place(
+        s.actor,
+        s.other,
+        "PENDING",
+        "5",
+        "2026-12-01".parse()?,
+        "2026-12-08".parse()?,
+    )
+    .await?;
+    app.travel(5.minutes());
+    app.get(format!("/api/chambers/{}/conditions", s.other))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("status", "unknown")
+        .assert_json_path("unknown_minutes_24h", 5);
+    Ok(())
+}
+
+#[laravel::test]
 async fn new_occupants_do_not_hide_a_deviation_but_changed_limits_make_it_unknown(
     app: Application,
 ) -> laravel::Result<()> {

@@ -562,42 +562,76 @@ async fn backdated_replacement_and_withdrawal_update_live_control_without_revivi
 }
 
 #[laravel::test]
+async fn historical_confirmation_does_not_revive_a_manual_after_a_gap(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    let lot=app.post("/api/lots").token(&s.token).json(json!({"command_id":str::uuid(),"code":"GAP","quantity":"10","occurred_on":"2026-11-20","reason":"Entrada"})).await.assert_ok().json();
+    apply(&app, &s).await;
+    app.travel(7.days());
+    app.patch(format!("/api/lots/{}/history-knowledge",lot["lot_id"])).token(&s.token)
+        .json(json!({"command_id":str::uuid(),"expected_revision":0,"reason":"Tramo desconocido","gaps":[{"from":"2026-12-10","to":"2026-12-12"}]})).await.assert_ok();
+    let saved = confirm(&app, &s, "2026-12-09").await;
+    assert_eq!(saved["state"]["mode"], "pending");
+    assert_eq!(saved["state"]["pending_since"], "2026-12-11T23:00:00Z");
+    assert!(saved["state"]["active_manual_id"].is_null());
+    assert!(saved["state"]["applied"].is_null());
+    assert_eq!(saved["state"], current(&app, &s, s.chamber).await["state"]);
+    app.get(format!("/api/chambers/{}/manual-setpoints", s.chamber))
+        .token(&s.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.ending.effective_on", "2026-12-09");
+    Ok(())
+}
+
+#[laravel::test]
+async fn correcting_a_withdrawal_does_not_confirm_the_next_stage(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-12-01", "10").await;
+    let manual = apply(&app, &s).await;
+    app.travel(7.days());
+    let path = format!("/api/chambers/{}/manual-setpoint-withdrawals", s.chamber);
+    for (date, mode, min) in [("2026-12-13", "confirmed", "12"), ("2026-12-10", "pending", "4")] {
+        let revision = current(&app, &s, s.chamber).await["revision"].clone();
+        app.post(&path).token(&s.token).json(json!({"command_id":str::uuid(),"expected_revision":revision,"reason":"Vuelta al plan","manual_id":manual["manual_id"],"ends_on":date})).await.assert_ok()
+            .assert_json_path("state.applied.temperature_min",min).assert_json_path("state.mode",mode);
+    }
+    assert_eq!(
+        current(&app, &s, s.chamber).await["state"]["pending_since"],
+        "2026-12-10T23:00:00Z"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn equivalent_decimals_preserve_confirmation_and_pending_time(app: Application) -> laravel::Result<()> {
+    let s = setup(&app).await?;
+    receive(&app, &s, s.chamber, "2026-11-20", "10").await;
+    let confirmed = confirm(&app, &s, "2026-12-08").await;
+    let mut pending = Value::Null;
+    for min in ["12.0", "13", "13.00"] {
+        app.travel(1.hour());
+        publish_plan(&s, min).await?;
+        let live = current(&app, &s, s.chamber).await;
+        assert_eq!(live["state"]["applied"], confirmed["state"]["applied"]);
+        match min {
+            "12.0" => assert_eq!(live["state"]["mode"], "confirmed"),
+            "13" => {
+                pending = live["state"]["pending_since"].clone();
+                assert!(pending.is_string());
+            }
+            _ => assert_eq!(live["state"]["pending_since"], pending),
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn delayed_stage_and_plan_publication_keep_the_last_manual_limits(app: Application) -> laravel::Result<()> {
     let s = setup(&app).await?;
     receive(&app, &s, s.chamber, "2026-12-01", "10").await;
     let original = apply(&app, &s).await;
     app.travel(5.days());
-    let plan = plans::register(
-        s.actor,
-        &plans::Registration {
-            command_id: str::uuid(),
-            code: "replacement".into(),
-            name: "Replacement".into(),
-            reason: "New stages".into(),
-        },
-    )
-    .await?;
-    let version = plans::publish(
-        plan.id,
-        s.actor,
-        &plans::Publication {
-            command_id: str::uuid(),
-            expected_revision: 0,
-            title: "New".into(),
-            reason: "New stages".into(),
-            steps: stages("15"),
-        },
-    )
-    .await?;
-    app::actions::chamber_plans::activate(
-        s.chamber,
-        version,
-        s.actor,
-        str::uuid(),
-        "New plan",
-        laravel::now().timestamp(),
-    )
-    .await?;
+    publish_plan(&s, "15").await?;
     app.get(format!("/api/chambers/{}/setpoint-history", s.chamber))
         .token(&s.token)
         .await
@@ -613,6 +647,40 @@ async fn delayed_stage_and_plan_publication_keep_the_last_manual_limits(app: App
             original["state"]["plan_revision_id"].clone(),
         );
     Ok(())
+}
+
+async fn publish_plan(s: &Setup, min: &str) -> laravel::Result<()> {
+    let plan = plans::register(
+        s.actor,
+        &plans::Registration {
+            command_id: str::uuid(),
+            code: format!("replacement-{}", str::uuid()),
+            name: format!("Replacement {min}"),
+            reason: "New stages".into(),
+        },
+    )
+    .await?;
+    let version = plans::publish(
+        plan.id,
+        s.actor,
+        &plans::Publication {
+            command_id: str::uuid(),
+            expected_revision: 0,
+            title: "New".into(),
+            reason: "New stages".into(),
+            steps: stages(min),
+        },
+    )
+    .await?;
+    app::actions::chamber_plans::activate(
+        s.chamber,
+        version,
+        s.actor,
+        str::uuid(),
+        "New plan",
+        laravel::now().timestamp(),
+    )
+    .await
 }
 
 #[laravel::test]
@@ -665,12 +733,14 @@ async fn an_initial_stay_without_live_history_can_be_corrected_but_gaps_cannot_b
         .await
         .assert_status(409);
     body["starts_on"] = json!("2026-11-17");
+    let mut resumed = before["state"].clone();
+    resumed["pending_since"] = json!("2026-11-30T23:00:00Z");
     app.post(&path)
         .token(&s.token)
         .json(body)
         .await
         .assert_ok()
-        .assert_json_path("state", before["state"].clone());
+        .assert_json_path("state", resumed);
     app.get(&path)
         .token(&s.token)
         .await

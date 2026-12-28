@@ -1,4 +1,5 @@
 use laravel::db;
+use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::time::{Timestamp, civil::Date};
 use serde_json::{Value, json};
@@ -177,6 +178,15 @@ pub(super) fn confirm(state: &mut Value, at: Timestamp) {
     }
 }
 
+fn same_limits(a: &Value, b: &Value) -> bool {
+    ["temperature_min", "temperature_max", "humidity_min", "humidity_max"]
+        .iter()
+        .all(|&key| {
+            let value = |limits: &Value| limits[key].as_str()?.parse::<Decimal>().ok();
+            matches!((value(a),value(b)),(Some(left),Some(right)) if left==right)
+        })
+}
+
 pub(super) fn carry(state: &mut Value, previous: Option<&Value>, at: Timestamp) {
     if state["mode"] == "empty" {
         return;
@@ -192,13 +202,13 @@ pub(super) fn carry(state: &mut Value, previous: Option<&Value>, at: Timestamp) 
     if manual {
         state["mode"] = json!("manual");
     }
-    if state["applied"] == state["nominal"] && (manual || state["applied_at"].is_string()) {
+    if same_limits(&state["applied"], &state["nominal"]) && (manual || state["applied_at"].is_string()) {
         if !manual {
             state["mode"] = json!("confirmed");
         }
         return;
     }
-    if prior["nominal"] == state["nominal"] {
+    if same_limits(&prior["nominal"], &state["nominal"]) {
         if manual && prior["pending_since"].is_null() {
             return;
         }
