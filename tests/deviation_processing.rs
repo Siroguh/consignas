@@ -1,3 +1,5 @@
+#[path = "../database/migrations/2026_12_28_162812_reevaluate_fixed_salting_limits.rs"]
+mod fixed_salting;
 #[path = "support/rules.rs"]
 mod rules;
 #[path = "support/schedule.rs"]
@@ -28,10 +30,10 @@ struct Setup {
 }
 
 async fn setup(app: &Application, hours: &str) -> laravel::Result<Setup> {
-    setup_lot(app, hours, false).await
+    setup_lot(app, hours, "villarroya-01-01-406", false).await
 }
 
-async fn setup_lot(app: &Application, hours: &str, transferred: bool) -> laravel::Result<Setup> {
+async fn setup_lot(app: &Application, hours: &str, code: &str, transferred: bool) -> laravel::Result<Setup> {
     app.travel_to("2026-12-08T11:00:00Z".parse::<Timestamp>()?);
     app.freeze_time();
     let actor = db::query!("INSERT INTO actors(kind,label) VALUES ('person','Conditions operator') RETURNING id")
@@ -39,7 +41,7 @@ async fn setup_lot(app: &Application, hours: &str, transferred: bool) -> laravel
         .await?
         .unwrap();
     let (_, token) = api_tokens::issue(actor, "Conditions", false, true, true, 30).await?;
-    let chamber = db::query!("SELECT id FROM chambers WHERE code = 'villarroya-01-01-406'")
+    let chamber = db::query!("SELECT id FROM chambers WHERE code = {code}")
         .scalar::<i64>()
         .await?
         .unwrap();
@@ -205,6 +207,48 @@ async fn temperature_incident(s: &Setup) -> laravel::Result<Value> {
         }
     }
     panic!("No current temperature incident")
+}
+
+#[laravel::test]
+async fn upgrading_salting_recalculates_past_exposure_before_another_lot_arrives(
+    app: Application,
+) -> laravel::Result<()> {
+    let s = setup_lot(&app, "2", "villarroya-01-01-102", false).await?;
+    let mut windows = Vec::new();
+    for i in 0..144 {
+        let at = "2026-12-07T23:00:00Z"
+            .parse::<Timestamp>()?
+            .checked_add((i * 5).minutes())?;
+        windows.push(window("temperature", if i < 36 { "6" } else { "2.5" }, at));
+        windows.push(window("humidity", "80", at));
+    }
+    receive(&s, windows).await?;
+    // The old 4–8 °C plan had already evaluated the first three hours without an alert.
+    db::query!(
+        "UPDATE deviation_work SET evaluated_generation=input_version, pending_from=NULL,
+        evaluated_through='2026-12-08T02:00:00Z' WHERE chamber_id={s.chamber}"
+    )
+    .update()
+    .await?;
+    process().await?;
+    app.assert_database_count("alerts", 0).await;
+    db::transaction(async |tx| fixed_salting::migrate(tx).await).await?;
+    process().await?;
+    let initial = temperature_incident(&s).await?;
+    assert_eq!(initial["fact_status"], "ended");
+    app.assert_database_count("alerts", 1).await;
+    stock::place(
+        s.actor,
+        s.chamber,
+        "NEW-SALTING",
+        "2",
+        "2026-12-08".parse()?,
+        "2026-12-08".parse()?,
+    )
+    .await?;
+    process().await?;
+    assert_eq!(temperature_incident(&s).await?, initial);
+    Ok(())
 }
 
 #[laravel::test]
@@ -1511,7 +1555,7 @@ async fn publish_plan(s: &Setup, steps: Value) -> laravel::Result<i64> {
 async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_without_erasing_actions(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup_lot(&app, "8", true).await?;
+    let s = setup_lot(&app, "8", "villarroya-01-01-406", true).await?;
     replace_plan(&s,json!([
         {"name":"Young","duration_days":25,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")},
         {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}
@@ -1573,7 +1617,7 @@ async fn origin_corrections_invalidate_stale_calculations_and_pin_lot_versions_w
 async fn corrected_origin_recalculates_finished_lot_exposure_in_former_chambers(
     app: Application,
 ) -> laravel::Result<()> {
-    let s = setup_lot(&app, "8", true).await?;
+    let s = setup_lot(&app, "8", "villarroya-01-01-406", true).await?;
     replace_plan(&s,json!([
         {"name":"Young","duration_days":25,"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")},
         {"name":"Older","duration_days":null,"temperature_min":"20","temperature_max":"25","humidity_min":"60","humidity_max":"80","rules":rules::continuous("8")}
