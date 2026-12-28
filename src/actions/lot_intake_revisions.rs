@@ -141,7 +141,7 @@ pub async fn patch(lot: i64, actor: i64, input: Patch) -> laravel::Result<Value>
             lot_intakes::transfer_due_without_initial_sync(lot).await?;
             None
         };
-        let lot_receipt = lot_revisions::complete(actor, &lot_correction, staged_lot, &chambers).await?;
+        let lot_receipt = lot_revisions::complete(actor, staged_lot, &chambers).await?;
         commands::seal(command, json!({"operation_id":command,"lot_id":lot,"revision_id":revision_id,
             "revision":revision,"previous_id":intake.revision_id,"before":before,
             "data":lot_intakes::snapshot(lot).await?,"lot_revision":lot_receipt,"movement_revision":movement_receipt,

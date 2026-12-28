@@ -132,6 +132,16 @@ fn resources(route: &mut Router) {
         .post("/lot-portions/{portion}/movements", portion_movements::store)
         .middleware(LimitBody::megabytes(1));
     route.get("/chambers/{chamber}/setpoint", chamber_setpoints::show);
+    route.get(
+        "/chambers/{chamber}/setpoint-confirmations/create",
+        setpoint_confirmations::create,
+    );
+    route
+        .post(
+            "/chambers/{chamber}/setpoint-confirmations",
+            setpoint_confirmations::store,
+        )
+        .middleware(LimitBody::megabytes(1));
     route.get("/chambers/{chamber}/setpoint-history", chamber_setpoint_history::index);
     route.get("/chambers/{chamber}/manual-setpoints", manual_setpoints::index);
     route

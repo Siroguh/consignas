@@ -68,7 +68,8 @@ const paths: Record<string, Data> = {
         revision: 8,
         on: '2026-12-15',
         state: {
-            mode: 'automatic',
+            mode: 'confirmed',
+            applied_at: '2026-12-10T11:00:00Z',
             reference_lot_id: 7,
             reference_created_on: lot.created_on,
             step_id: 102,
@@ -399,10 +400,47 @@ test('La corrección de entrada solo confirma los cambios revisados', async () =
     await click('Confirmar cambios');
     assert.deepEqual(writes[1].data, { ...(writes[0].data as Data), reviewed_changes: changes });
 });
-test('Cámara automática: compara la consigna con el plan y permite ajustar y editar el plan', async () => {
+test('La confirmación revisa el plan de la fecha elegida y no guarda hasta confirmar', async () => {
+    const plan = '/chambers/30/setpoint-confirmations';
+    const reads: Record<string, Data> = {
+        '/chambers/30/setpoint': {
+            revision: 8,
+            on: '2026-12-15',
+            state: {
+                mode: 'pending',
+                pending_since: '2026-12-11T23:00:00Z',
+                nominal: limits,
+                applied: null,
+                participants: [],
+            },
+        },
+        [plan + '/create']: { revision: 8, step_id: 101, nominal: { ...limits, humidity_min: '61' } },
+    };
+    const { root, click, submit, writes } = await mount('camera', undefined, reads);
+    assert.match(root.textContent!, /Pendiente de aplicar/);
+    await click('Confirmar consigna aplicada');
+    const date = root.querySelector<HTMLInputElement>('[name=applied_on]')!;
+    assert.equal(date.max, '2026-12-15');
+    assert.equal(date.value, date.max);
+    date.value = '2026-12-10';
+    date.dispatchEvent(new Event('input'));
+    await setImmediate();
+    assert.match(root.textContent!, /Plan del 10\/12\/2026.*61–75 %/);
+    assert.equal(writes.length, 0);
+    await submit('Guardar confirmación', {});
+    assert.equal(writes[0]!.path, plan);
+    assert.deepEqual(writes[0]!.data, {
+        command_id: (writes[0]!.data as Data).command_id,
+        expected_revision: 8,
+        step_id: 101,
+        applied_on: '2026-12-10',
+    });
+    assert.match(root.textContent!, /Guardado/);
+});
+test('Cámara confirmada: compara la consigna con el plan y permite ajustar y editar el plan', async () => {
     const { root, click, submit, writes } = await mount('camera');
     const body = root.querySelector('.body')!;
-    assert.equal(body.querySelector('.badge')!.textContent!.trim(), 'Consigna automática');
+    assert.equal(body.querySelector('.badge')!.textContent!.trim(), 'Consigna confirmada');
     assert.doesNotMatch(body.textContent!, /Motivo:/);
     assert.deepEqual(
         Array.from(body.querySelectorAll('section'), (node) => node.textContent),
@@ -414,7 +452,7 @@ test('Cámara automática: compara la consigna con el plan y permite ajustar y e
     assert.equal(progress.max, 35);
     assert.match(body.textContent!, /Siguiente etapa.*22\/12\/2026/);
     assert.match(body.textContent!, /555 piezas · 1 lote.*L-7 · 555 piezas · 46 días · Referencia/);
-    await click('Ajustar consigna');
+    await click('Aplicar otros valores');
     await submit('Aplicar', { tmin: '4', reason: 'Ajuste' });
     assert.equal(writes[0].path, '/chambers/30/manual-setpoints');
     assert.deepEqual((writes[0].data as Data).limits, { ...limits, temperature_min: '4' });
@@ -464,7 +502,7 @@ test('La cámara usa el nombre de la cámara y no pide sensores ni históricos a
     await setImmediate();
     card.hass = { ...hass, states: { 'sensor.hum': { state: '72', attributes: {} } } };
     const text = card.shadowRoot!.querySelector('ha-card')!.textContent!;
-    assert.match(text, /Consigna automática/);
+    assert.match(text, /Consigna confirmada/);
     assert.doesNotMatch(text, /Cámara 408|Media|Historial|sensor|4,8 °C|72 %/i);
     assert.ok(!requests.some((path) => path.includes('/sensors') || path.endsWith('/manual-setpoints')));
     assert.equal(attempts, 2);
@@ -542,7 +580,7 @@ test('La etapa final no tiene plazo y una división conserva la fecha de entrada
             revision: 10,
             on: '2026-12-22',
             state: {
-                mode: 'automatic',
+                mode: 'confirmed',
                 reference_lot_id: 7,
                 reference_created_on: lot.created_on,
                 step_id: 103,
@@ -585,7 +623,7 @@ test('Copia un plan de la segunda página en una cámara sin plan', async () => 
     });
     assert.match(root.querySelector('.body')!.textContent!, /Sin plan/);
     assert.match(root.querySelector('.body')!.textContent!, /L-7 · 555 piezas · 1 día/);
-    assert.doesNotMatch(root.querySelector('.body')!.textContent!, /Aplicada|Ajustar consigna/);
+    assert.doesNotMatch(root.querySelector('.body')!.textContent!, /Aplicada|Aplicar otros valores/);
     await click('Plan de la cámara');
     await submit('Copiar y aplicar', { source: '9', reason: 'Nuevo secadero' });
     assert.equal(writes[0].path, '/chambers/30/plan');

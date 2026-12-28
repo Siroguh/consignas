@@ -117,6 +117,9 @@ class ChamberState(CoordinatorEntity, SensorEntity):
             "quantity": sum(int(Decimal(p["quantity"])) for p in participants) if state else None,
             "reference_lot_id": state.get("reference_lot_id"),
             "manual_active": state.get("active_manual_id") is not None,
+            "pending_since": state.get("pending_since"),
+            "applied_at": state.get("applied_at"),
+            "nominal": state.get("nominal"),
             "next_stage_on": state.get("next_stage_on"),
             "limits": state.get("applied"),
         }

@@ -19,13 +19,13 @@
 - Las etapas anteriores a la última duran un número positivo de días. La última continúa hasta finalizar el lote; no tiene un cambio siguiente inventado.
 - La fecha de origen del lote es el día 1. La edad avanza por días naturales a medianoche de Europe/Madrid, también durante los cambios de hora.
 - El traslado no reinicia la edad. Cada porción tiene la consigna natural correspondiente a su edad y al plan de la cámara donde está.
-- La cámara aplica las condiciones del lote más antiguo presente. Una entrada más antigua sustituye la referencia; una entrada más joven no lo hace.
+- El lote más antiguo presente determina la consigna nominal de la cámara. Una entrada más antigua sustituye la referencia; una entrada más joven no lo hace.
 - Si varios lotes más antiguos tienen la misma fecha, se mantiene la referencia existente cuando sigue entre ellos. En movimientos manuales decide el encargado cuando hace falta elegir entre empatados; en la transición inicial automática se elige de forma determinista el identificador menor entre los más antiguos y se registra la decisión.
 - Cuando sale la referencia, se adopta el lote más antiguo restante. Una salida parcial o la salida de otro lote conserva la referencia mientras siga siendo elegible.
 - Cuando la cámara queda vacía, se reinicia su control para la siguiente entrada y se conserva la historia anterior.
 - `Finalizado` es un destino terminal. `108 Producto terminado` es almacenamiento.
 - Cada cámara tiene su propio plan independiente. Copiar otro plan copia sus valores una sola vez; los cambios posteriores no se propagan entre cámaras.
-- Publicar una versión de un plan de cámara la aplica automáticamente desde ese instante, también a los lotes que ya estaban dentro. La antigüedad del lote selecciona el paso y nunca se reinicia al cambiar de versión o cámara.
+- Publicar una versión de un plan de cámara actualiza los objetivos y las reglas desde ese instante, también para los lotes que ya estaban dentro. La antigüedad del lote selecciona el paso y nunca se reinicia al cambiar de versión o cámara.
 - Los registros anteriores conservan la versión aplicada entonces. Los cambios de versión dividen las evaluaciones en el instante exacto de publicación, incluso dentro de un mismo día.
 - Toda versión publicada conserva su contenido, aunque todavía no existan lotes registrados. «Modificar y aplicar plan» crea y aplica una nueva versión desde el instante exacto de publicación, sin alterar condiciones anteriores que puedan necesitar las altas tardías. Cada cambio registra motivo y contenido anterior, y comprueba la revisión esperada.
 
@@ -59,17 +59,17 @@
 - Una laguna de recorrido no es una cantidad cero, una finalización ni una estancia en una cámara inventada. No se atribuyen lecturas ni desviaciones de una cámara a un tramo cuya presencia allí no se conoce. La ausencia de lecturas durante una estancia conocida mantiene su tratamiento específico.
 - Al completar información o corregirla se conservan la declaración anterior y la fecha real de registro, además de las fechas efectivas de los hechos. Completar la historia no autoriza a inventar consignas registradas ni actuaciones físicas pasadas.
 
-## Consignas manuales
+## Consignas aplicadas y confirmaciones
 
-- Consigna aplicada y lectura medida son evidencias diferentes. Una consigna que se aparta de la natural del lote genera su propia incidencia, sin esperar una lectura fuera de rango.
+- La consigna nominal, el ajuste físico registrado y la lectura medida son evidencias diferentes. Una consigna aplicada fuera del rango natural del lote genera su propia incidencia, sin esperar una lectura fuera de rango.
+- Una cámara recién ocupada queda pendiente, sin límites aplicados. Los valores automáticos heredados se conservan como anteriores sin confirmar. El historial distingue la fecha de ajuste de la de registro.
+- Confirmar la consigna registra los límites del plan correspondientes a la fecha elegida (`applied_on`), previa consulta del paso y comprobación de la revisión. Para otros valores se registra una intervención manual. Ninguna operación acciona el equipo.
 - Una excepción manual conserva condiciones previstas y aplicadas, motivo, vigencia efectiva y momento real de registro. El alta permite indicar el inicio (`starts_on`) y una retirada opcional (`ends_on`). Se puede adelantar la retirada de una excepción ya terminada identificándola por `manual_id`.
-- Hoy se aplica el cambio al registrarlo; una fecha pasada empieza a las 00:00 de Europe/Madrid. La retirada es el primer instante sin el ajuste. Se rechazan fechas futuras, periodos vacíos y retiradas posteriores al vencimiento.
+- Hoy se aplica el cambio al registrarlo; una fecha pasada empieza a las 00:00 de Europe/Madrid. La retirada registra el regreso a los valores del plan de esa fecha. Se rechazan fechas futuras, periodos vacíos y retiradas posteriores al final del ajuste.
 - Para un inicio pasado se usan las estancias conocidas, la referencia y la versión del plan vigentes entonces, aunque hoy la cámara esté vacía. Se respetan las elecciones entre lotes empatados, las divisiones, las lagunas de recorrido y los cambios de versión dentro del día.
-- Termina en el siguiente cambio de etapa, al entrar en vigor otro plan, al cambiar la referencia, al vaciarse la cámara o al retirarla/sustituirla expresamente.
-- En la etapa final no hay un vencimiento de etapa ficticio; siguen aplicándose las otras causas de terminación.
-- Una corrección de origen actualiza el control al registrarse. Si cambia la referencia o su etapa, termina la excepción activa. Si conserva ambas, mantiene sus límites hasta la nueva frontera de calendario.
+- Los cambios de etapa, plan, referencia o edad conservan los últimos valores aplicados. Si el nuevo objetivo requiere un cambio, se indica desde cuándo está pendiente. La consigna aplicada termina al confirmar otra, registrar una intervención, retirar el ajuste o vaciar la cámara.
 - Registrar un ajuste tardío conserva las intervenciones posteriores y no reactiva el ajuste sustituido. El historial efectivo y las incidencias de consigna se reconstruyen conservando las revisiones originales, las actuaciones y la gestión humana. El resumen de cámara compara las mediciones con los límites efectivos de cada intervalo de cinco minutos. Si los límites cambian dentro del intervalo, su resultado es desconocido.
-- El vencimiento revisado conserva su atribución y el plazo original. Una excepción ya terminada no se reactiva al corregir la edad.
+- Una excepción ya terminada no se reactiva al corregir la edad.
 
 ## Desviaciones e incidencias
 

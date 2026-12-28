@@ -42,6 +42,8 @@ type Participant = { lot_id: number; quantity: string; portion_ids: number[] };
 type Manual = { id: number; starts_on: string; reason: string; ending: Data | null };
 type State = {
     mode: string;
+    pending_since?: string;
+    applied_at?: string;
     applied: Limits | null;
     nominal: Limits | null;
     active_manual_id: number | null;
@@ -102,6 +104,11 @@ function details(title: string) {
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Madrid' }).format(new Date());
 const days = (from: string, to = today()) => (Date.parse(to) - Date.parse(from)) / 86400000;
 const dayCount = (n: number) => `${n} ${n === 1 ? 'día' : 'días'}`;
+function elapsed(since: string) {
+    const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60000));
+    const hours = Math.floor(minutes / 60);
+    return hours >= 24 ? `${dayCount(Math.floor(hours / 24))} y ${hours % 24} h` : `${hours} h ${minutes % 60} min`;
+}
 const incidentFields =
     '<label>Título<input required name="title" maxlength="255"></label><label>Fecha<input type="date" name="date"></label><label>Descripción<textarea required name="description" maxlength="10000"></textarea></label>';
 // Home Assistant can be served over local HTTP, where randomUUID is unavailable.
@@ -164,7 +171,8 @@ function showLimits(root: ParentNode, l: Limits) {
 const reason = `<label class="field">Motivo<input name="reason" required maxlength="4096"></label>`;
 const modes: Record<string, string> = {
     manual: 'Consigna manual',
-    automatic: 'Consigna automática',
+    confirmed: 'Consigna confirmada',
+    pending: 'Pendiente de aplicar',
     empty: 'Cámara vacía',
     unassigned: 'Sin plan',
     open: 'Abierta',
@@ -362,7 +370,7 @@ abstract class Card extends HTMLElement {
                 return;
             }
             this.busy = false;
-            const manual = cmd.path.match(/^\/chambers\/(\d+)\/manual-/);
+            const manual = cmd.path.match(/^\/chambers\/(\d+)\/(?:manual-|setpoint-confirmations)/);
             if (manual)
                 this.open(() => this.cameras(this.rooms.find((r) => r.id === Number(manual[1]))?.code), 'Guardado.');
             else if (cmd.path.startsWith('/lot-registrations')) this.open(() => this.registrations(), 'Guardado.');
@@ -949,20 +957,50 @@ abstract class Card extends HTMLElement {
         ]);
         if (!this.config.chamber_code) root.append(element('h3', room.name));
         const mode = element('h3', modes[s.mode] || s.mode, 'badge');
-        if (s.mode === 'automatic' || s.mode === 'manual') {
+        if (s.nominal) {
             const icon = document.createElement('ha-icon');
-            icon.setAttribute('icon', s.mode === 'automatic' ? 'mdi:autorenew' : 'mdi:hand-back-right-outline');
+            icon.setAttribute(
+                'icon',
+                s.pending_since
+                    ? 'mdi:clock-outline'
+                    : s.mode === 'confirmed'
+                      ? 'mdi:check-circle-outline'
+                      : 'mdi:hand-back-right-outline',
+            );
             icon.setAttribute('aria-hidden', 'true');
-            icon.style.color = s.mode === 'automatic' ? 'var(--success-color)' : 'var(--warning-color)';
+            icon.style.color = s.mode === 'confirmed' ? 'var(--success-color)' : 'var(--warning-color)';
             mode.prepend(icon, ' ');
         }
         if (manual) mode.append(` · ${dayCount(days(manual.starts_on, on))}`);
         root.append(mode);
+        if (s.pending_since)
+            root.append(
+                element(
+                    'p',
+                    `${s.mode === 'manual' ? 'Cambio pendiente desde' : 'Desde'} ${this.time(s.pending_since)} · ${elapsed(s.pending_since)}`,
+                    'status',
+                ),
+            );
+        if (s.applied_at) root.append(element('p', `Aplicada el ${this.time(s.applied_at)}`));
         if (s.applied || s.nominal) {
             const comparison = element('div', undefined, 'metrics');
-            comparison.append(setpointColumn('Aplicada', s.applied), setpointColumn('Según el plan', s.nominal));
+            comparison.append(
+                setpointColumn(
+                    s.applied && !s.applied_at && !s.active_manual_id ? 'Anterior sin confirmar' : 'Aplicada',
+                    s.applied,
+                ),
+                setpointColumn('Según el plan', s.nominal),
+            );
             root.append(comparison);
         }
+        if (room.kind === 'chamber')
+            root.append(
+                button(
+                    s.nominal ? 'Confirmar consigna aplicada' : 'Confirmar consigna pasada',
+                    () => this.open(() => this.confirmation(room, on, !!s.nominal)),
+                    s.nominal && s.mode !== 'confirmed' ? 'primary' : '',
+                ),
+            );
         if (stage) root.append(stage);
         if (s.mode === 'manual') root.append(element('p', `Motivo: ${manual?.reason || 'no disponible'}`, 'status'));
         if (s.next_stage_on) root.append(element('p', `Siguiente etapa: ${calendarDate(s.next_stage_on)}`));
@@ -986,19 +1024,19 @@ abstract class Card extends HTMLElement {
         if (room.kind === 'chamber')
             actions.append(
                 button('Plan de la cámara', () => this.open(() => this.plan(room))),
-                button(s.applied ? 'Ajustar consigna' : 'Registrar consigna pasada', () =>
+                button(s.nominal ? 'Aplicar otros valores' : 'Registrar consigna pasada', () =>
                     this.open(async () => {
                         const f = element('form');
                         f.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
-                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. Sin retirada, el ajuste termina al cambiar la etapa, el plan, la referencia o la consigna.</p>
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. El ajuste se mantiene hasta que confirmes el plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
                             ${limitsMarkup}${reason}<button class="primary">Aplicar</button>`;
                         const start = f.querySelector<HTMLInputElement>('[name=starts_on]')!;
                         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
                         start.max = end.max = on;
-                        if (s.applied) {
+                        if (s.nominal) {
                             start.value = on;
-                            showLimits(f, s.applied);
+                            showLimits(f, s.applied ?? s.nominal);
                         }
                         f.oninput = () => end.setCustomValidity('');
                         f.onsubmit = (e) => {
@@ -1024,6 +1062,59 @@ abstract class Card extends HTMLElement {
         root.append(actions);
         return root;
     }
+    async confirmation(room: Room, on: string, occupied: boolean) {
+        const path = `/chambers/${room.id}/setpoint-confirmations`;
+        const f = element('form');
+        f.innerHTML = `<label>Fecha de ajuste<input type="date" name="applied_on" required></label>
+            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. Se respetan los ajustes posteriores.</p>
+            <div aria-live="polite"></div><button class="primary" disabled>Guardar confirmación</button>`;
+        f.prepend(element('h3', room.name));
+        const date = f.querySelector('input')!;
+        date.max = on;
+        const preview = f.querySelector('div')!;
+        const save = f.querySelector('button')!;
+        let request = 0;
+        const update = async () => {
+            const seq = ++request;
+            save.disabled = true;
+            const applied_on = date.value;
+            preview.replaceChildren();
+            if (!applied_on || applied_on > on) return;
+            preview.textContent = 'Consultando el plan…';
+            try {
+                const { revision, step_id, nominal } = await this.client.get<{
+                    revision: number;
+                    step_id: number;
+                    nominal: Limits;
+                }>(path + '/create', { applied_on });
+                if (seq !== request) return;
+                preview.replaceChildren(
+                    setpointColumn(`Plan del ${calendarDate(applied_on)}`, nominal),
+                    element(
+                        'p',
+                        'Confirma solo si ya has puesto estos valores en la cámara. Esto sustituye el ajuste vigente en esa fecha.',
+                    ),
+                );
+                save.disabled = false;
+                f.onsubmit = (e) => {
+                    e.preventDefault();
+                    if (!save.disabled && applied_on === date.value && seq === request)
+                        void this.save(path, { expected_revision: revision, step_id, applied_on });
+                };
+            } catch (error) {
+                if (seq === request)
+                    preview.textContent = error instanceof Error ? error.message : 'No se pudo consultar el plan.';
+            }
+        };
+        f.onsubmit = (e) => e.preventDefault();
+        date.oninput = () => void update();
+        if (occupied) {
+            date.value = on;
+            await update();
+        }
+        f.append(button('Volver a la cámara', () => this.open(() => this.cameras(room.code))));
+        return f;
+    }
     async withdrawals(path: string, on: string, revision: number, before?: number) {
         const page = await this.client.get<{ data: Manual[]; next_before: number | null }>(path + '/manual-setpoints', {
             ...(before ? { before } : {}),
@@ -1039,7 +1130,7 @@ abstract class Card extends HTMLElement {
                 button(label, () =>
                     this.open(async () => {
                         const f = element('form');
-                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">Confirmar retirada</button>`;
+                        f.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Confirma que volviste a los valores del plan en esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${reason}<button class="primary">Confirmar retirada</button>`;
                         f.prepend(element('h3', label));
                         const end = f.querySelector<HTMLInputElement>('[name=ends_on]')!;
                         end.min = m.starts_on;

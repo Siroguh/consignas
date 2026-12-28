@@ -105,11 +105,10 @@ pub(crate) async fn move_declared(
             actor,
             command,
             input.next_reference_lot_id,
-            "reference_departed",
         )
         .await?;
         if !terminal {
-            reselect(input.destination_id, today, actor, command, None, "reference_replaced").await?;
+            reselect(input.destination_id, today, actor, command, None).await?;
         }
         for chamber in chambers {
             touch(chamber, input.occurred_on).await?;
@@ -199,13 +198,12 @@ pub(super) async fn reselect(
     actor: i64,
     command: i64,
     chosen: Option<i64>,
-    cause: &str,
 ) -> laravel::Result<()> {
-    reselect_with_policy(chamber, on, actor, command, ReferenceSelection::Manual(chosen), cause).await
+    reselect_with_policy(chamber, on, actor, command, ReferenceSelection::Manual(chosen)).await
 }
 
-pub async fn reselect_automatic(chamber: i64, on: Date, actor: i64, command: i64, cause: &str) -> laravel::Result<()> {
-    reselect_with_policy(chamber, on, actor, command, ReferenceSelection::Automatic, cause).await
+pub async fn reselect_automatic(chamber: i64, on: Date, actor: i64, command: i64) -> laravel::Result<()> {
+    reselect_with_policy(chamber, on, actor, command, ReferenceSelection::Automatic).await
 }
 
 enum ReferenceSelection {
@@ -251,7 +249,6 @@ async fn reselect_with_policy(
     actor: i64,
     command: i64,
     selection: ReferenceSelection,
-    cause: &str,
 ) -> laravel::Result<()> {
     if control::deferred().await? {
         return Ok(());
@@ -271,16 +268,10 @@ async fn reselect_with_policy(
         (_, Some(id)) if candidates.contains(&id) => Some(id),
         _ => invalid!(next_reference_lot_id => "Choose one of the oldest remaining lots when their origin dates tie."),
     };
-    if let Some(manual) = state.active_manual_id {
-        control::end_manual(
-            chamber,
-            manual,
-            on,
-            actor,
-            if next.is_some() { cause } else { "empty" },
-            Some(command),
-        )
-        .await?;
+    if next.is_none()
+        && let Some(manual) = state.active_manual_id
+    {
+        control::end_manual(chamber, manual, on, actor, "empty", Some(command)).await?;
     }
     db::query!("UPDATE chamber_controls SET reference_lot_id = {next} WHERE chamber_id = {chamber}")
         .update()

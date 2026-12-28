@@ -136,17 +136,9 @@ pub async fn distribute(portion: i64, actor: i64, input: Distribution) -> larave
         let mut setpoints = Vec::new();
         for id in chambers {
             if id == source.chamber_id {
-                production::reselect(
-                    id,
-                    today,
-                    actor,
-                    root,
-                    input.next_reference_lot_id,
-                    "reference_departed",
-                )
-                .await?;
+                production::reselect(id, today, actor, root, input.next_reference_lot_id).await?;
             } else {
-                production::reselect(id, today, actor, root, None, "reference_replaced").await?;
+                production::reselect(id, today, actor, root, None).await?;
             }
             production::touch(id, input.occurred_on).await?;
             setpoints.push(control::sync(id, today, actor, "portion_distributed", Some(root)).await?);

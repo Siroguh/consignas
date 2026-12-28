@@ -72,22 +72,13 @@ pub(super) async fn synchronize(
         return Ok(json!({"chamber_id":chamber,"deferred":true}));
     }
     let assignment = chamber_plans::resolve_at(chamber, chamber_plans::instant(on)?).await?;
-    let mut active = control.active_manual_id;
-    let mut expired = None;
-    if let Some(manual) = active {
-        let expiry = due(manual, &assignment, now).await?;
-        if let Some((at, why)) = expiry {
-            end_at(chamber, manual, at, actor, why, command).await?;
-            expired = Some((at, why));
-            active = None;
-        }
-    } else if command.is_none()
-        && let Some(previous) = &control.snapshot
-        && previous["mode"] == "automatic"
-        && let Some(day) = previous["next_stage_on"].as_str()
-    {
-        expired = Some((plan_stages::midnight(day.parse()?)?, "stage_changed"));
-    }
+    let mut boundary = control
+        .snapshot
+        .as_ref()
+        .filter(|_| command.is_none())
+        .and_then(|s| s["next_stage_on"].as_str())
+        .map(|day| plan_stages::midnight(day.parse()?))
+        .transpose()?;
     let occupants = db::query!(
         "SELECT p.lot_id,l.created_on,l.revision_id,sum(p.quantity)::text AS quantity,
         jsonb_agg(p.id ORDER BY p.id) AS portion_ids FROM lot_portions p JOIN effective_lots l ON l.id=p.lot_id
@@ -103,30 +94,49 @@ pub(super) async fn synchronize(
     };
     let mut revision = control.revision;
     let mut previous = control.snapshot;
+    let mut restored_start = false;
+    // Older manual snapshots keep the effective timestamp only on the intervention.
+    if let Some(snapshot) = previous.as_mut()
+        && snapshot["applied_at"].is_null()
+        && let Some(id) = snapshot["active_manual_id"].as_i64()
+    {
+        let start = db::query!("SELECT starts_at FROM manual_setpoints WHERE id={id} AND chamber_id={chamber}")
+            .scalar::<Timestamp>()
+            .await?
+            .or_abort(500)?;
+        snapshot["applied_at"] = json!(start);
+        restored_start = true;
+    }
     // A delayed refresh may cross more than one stage or plan publication.
-    while let Some((at, why)) = expired.filter(|(at, _)| *at < now) {
+    while let Some(at) = boundary.filter(|at| *at < now) {
         let day = at.in_tz(plan_stages::TIMEZONE)?.date();
         let then = historical_assignment(chamber, at).await?;
-        let (snapshot, next) = nominal_state(day, &then, control.reference_lot_id, &occupants).await?;
+        let (mut snapshot, next) = nominal_state(day, &then, control.reference_lot_id, &occupants).await?;
+        carry(&mut snapshot, previous.as_ref(), at);
         if previous.as_ref() != Some(&snapshot) {
             revision += 1;
-            change.record_live(revision, at, why, &snapshot).await?;
+            change.record_live(revision, at, "stage_changed", &snapshot).await?;
             previous = Some(snapshot);
         }
-        expired = next.map(|date| (date, "synchronized"));
+        boundary = next;
     }
     let mut state = nominal_state(on, &assignment, control.reference_lot_id, &occupants)
         .await?
         .0;
-    if let Some(manual) = active {
+    if matches!(cause, "manual_withdrawn" | "setpoint_confirmed") {
+        confirm(&mut state, now);
+    } else if cause == "manual_applied" {
+        let manual = control.active_manual_id.or_abort(500)?;
         let limits = db::query!("SELECT limits FROM manual_setpoints WHERE id = {manual}")
             .scalar::<Value>()
             .await?
             .or_abort(500)?;
-        override_limits(&mut state, manual, &limits);
+        override_limits(&mut state, manual, &limits, now);
+    } else {
+        carry(&mut state, previous.as_ref(), now);
     }
     let has_production = previous.is_some() || control.reference_lot_id.is_some();
-    if has_production && previous.as_ref() != Some(&state) {
+    if has_production && (previous.as_ref() != Some(&state) || (restored_start && revision == control.revision)) {
         revision += 1;
         change.record_live(revision, now, cause, &state).await?;
     }
@@ -152,10 +162,52 @@ pub(super) async fn historical_assignment(chamber: i64, at: Timestamp) -> larave
     Ok(assignment)
 }
 
-pub(super) fn override_limits(state: &mut Value, manual: i64, limits: &Value) {
+pub(super) fn override_limits(state: &mut Value, manual: i64, limits: &Value, at: Timestamp) {
     state["mode"] = json!("manual");
     state["active_manual_id"] = json!(manual);
     state["applied"] = limits.clone();
+    state["applied_at"] = json!(at);
+}
+
+pub(super) fn confirm(state: &mut Value, at: Timestamp) {
+    if state["nominal"].is_object() {
+        state["mode"] = json!("confirmed");
+        state["applied"] = state["nominal"].clone();
+        state["applied_at"] = json!(at);
+    }
+}
+
+pub(super) fn carry(state: &mut Value, previous: Option<&Value>, at: Timestamp) {
+    if state["mode"] == "empty" {
+        return;
+    }
+    let prior = previous.unwrap_or(&Value::Null);
+    for key in ["applied", "active_manual_id", "applied_at"] {
+        state[key] = prior[key].clone();
+    }
+    if state["nominal"].is_null() {
+        return;
+    }
+    let manual = state["active_manual_id"].is_number();
+    if manual {
+        state["mode"] = json!("manual");
+    }
+    if state["applied"] == state["nominal"] && (manual || state["applied_at"].is_string()) {
+        if !manual {
+            state["mode"] = json!("confirmed");
+        }
+        return;
+    }
+    if prior["nominal"] == state["nominal"] {
+        if manual && prior["pending_since"].is_null() {
+            return;
+        }
+        if !prior["pending_since"].is_null() {
+            state["pending_since"] = prior["pending_since"].clone();
+            return;
+        }
+    }
+    state["pending_since"] = json!(at);
 }
 
 pub(super) async fn nominal_state(
@@ -192,12 +244,12 @@ pub(super) async fn nominal_state(
     } else if nominal.is_none() {
         "unassigned"
     } else {
-        "automatic"
+        "pending"
     };
     let state = json!({"mode": mode, "participants":participants,"reference_lot_id": reference, "reference_created_on": origin,
         "reference_lot_revision_id": lot_revision,
         "plan_revision_id": assignment.revision_id, "plan_version_id": assignment.plan_version_id,
-        "step_id": stage.as_ref().map(|s| &s.definition["id"]), "nominal": nominal, "applied": nominal,
+        "step_id": stage.as_ref().map(|s| &s.definition["id"]), "nominal": nominal, "applied": null, "applied_at":null,
         "active_manual_id": null, "next_stage_on": stage.as_ref().and_then(|s| s.next_stage_on)});
     Ok((state, next))
 }
@@ -238,44 +290,6 @@ pub(crate) async fn deferred() -> laravel::Result<bool> {
             .await?
             .unwrap_or(false),
     )
-}
-
-async fn due(
-    manual: i64,
-    assignment: &chamber_plans::Assignment,
-    now: Timestamp,
-) -> laravel::Result<Option<(Timestamp, &'static str)>> {
-    let row = db::query!(
-        "SELECT m.starts_at,m.plan_version_id,
-        CASE WHEN h.id IS NULL THEN m.next_stage_on ELSE (h.snapshot->>'next_stage_on')::date END AS next_stage_on
-        FROM manual_setpoints m LEFT JOIN LATERAL (SELECT id,snapshot FROM effective_setpoint_history
-            WHERE chamber_id = m.chamber_id AND effective_at <= {now} AND (snapshot->>'active_manual_id')::bigint = m.id
-            ORDER BY effective_at DESC,revision DESC LIMIT 1) h ON true WHERE m.id = {manual}"
-    )
-    .select_one_as::<ManualTiming>()
-    .await?
-    .or_abort(500)?;
-    let change = db::query!(
-        "WITH boundaries AS (
-            SELECT starts_at AS instant FROM chamber_plan_intervals WHERE revision_id = {assignment.revision_id} AND starts_at > {row.starts_at} UNION
-            SELECT ends_at FROM chamber_plan_intervals WHERE revision_id = {assignment.revision_id} AND ends_at > {row.starts_at}
-         ) SELECT min(instant) FROM boundaries b WHERE instant <= {now} AND (
-            SELECT plan_version_id FROM chamber_plan_intervals WHERE revision_id = {assignment.revision_id}
-                 AND starts_at <= b.instant AND (ends_at IS NULL OR b.instant < ends_at)
-         ) IS DISTINCT FROM {row.plan_version_id}"
-    ).scalar::<Option<Timestamp>>().await?.flatten();
-    let change = change.or_else(|| (assignment.plan_version_id != Some(row.plan_version_id)).then_some(now));
-    let stage = row
-        .next_stage_on
-        .map(plan_stages::midnight)
-        .transpose()?
-        .filter(|at| *at <= now);
-    Ok(match (change, stage) {
-        (Some(change), Some(stage)) if stage < change => Some((stage, "stage_changed")),
-        (Some(change), _) => Some((change, "plan_changed")),
-        (None, Some(stage)) => Some((stage, "stage_changed")),
-        _ => None,
-    })
 }
 
 pub async fn end_manual(
@@ -339,13 +353,6 @@ pub async fn refresh_all() -> laravel::Result<usize> {
         current(*chamber).await?;
     }
     Ok(chambers.len())
-}
-
-#[derive(db::FromRow)]
-struct ManualTiming {
-    starts_at: Timestamp,
-    next_stage_on: Option<Date>,
-    plan_version_id: i64,
 }
 
 #[derive(db::FromRow)]

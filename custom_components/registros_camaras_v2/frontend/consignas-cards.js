@@ -128,51 +128,57 @@ function l(e) {
 	let t = s("details");
 	return t.append(s("summary", e)), t;
 }
-var u = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Madrid" }).format(/* @__PURE__ */ new Date()), d = (e, t = u()) => (Date.parse(t) - Date.parse(e)) / 864e5, f = (e) => `${e} ${e === 1 ? "día" : "días"}`, p = "<label>Título<input required name=\"title\" maxlength=\"255\"></label><label>Fecha<input type=\"date\" name=\"date\"></label><label>Descripción<textarea required name=\"description\" maxlength=\"10000\"></textarea></label>";
-function m() {
+var u = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Madrid" }).format(/* @__PURE__ */ new Date()), d = (e, t = u()) => (Date.parse(t) - Date.parse(e)) / 864e5, f = (e) => `${e} ${e === 1 ? "día" : "días"}`;
+function p(e) {
+	let t = Math.max(0, Math.floor((Date.now() - Date.parse(e)) / 6e4)), n = Math.floor(t / 60);
+	return n >= 24 ? `${f(Math.floor(n / 24))} y ${n % 24} h` : `${n} h ${t % 60} min`;
+}
+var m = "<label>Título<input required name=\"title\" maxlength=\"255\"></label><label>Fecha<input type=\"date\" name=\"date\"></label><label>Descripción<textarea required name=\"description\" maxlength=\"10000\"></textarea></label>";
+function h() {
 	let e = crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(16));
 	e[6] = e[6] & 15 | 64, e[8] = e[8] & 63 | 128;
 	let t = Array.from(e, (e) => e.toString(16).padStart(2, "0")).join("");
 	return `${t.slice(0, 8)}-${t.slice(8, 12)}-${t.slice(12, 16)}-${t.slice(16, 20)}-${t.slice(20)}`;
 }
-var h = (e, t) => e.querySelector(`[name="${t}"]`).value.trim(), g = (e, t) => Number(h(e, t));
-function _(e, t, n) {
+var g = (e, t) => e.querySelector(`[name="${t}"]`).value.trim(), _ = (e, t) => Number(g(e, t));
+function v(e, t, n) {
 	e.insertAdjacentHTML("beforeend", "<label>Gravedad<select name=\"severity\"><option value=\"warning\">Aviso</option><option value=\"error\">Error</option></select></label><label>Abrir incidencia<input name=\"open_incident\" type=\"checkbox\"></label><label>Recuperación (min)<input type=\"number\" min=\"0\" required name=\"recovery_minutes\"></label><label>Título de alerta<input name=\"alert_title\" maxlength=\"255\"></label>"), e.querySelector("[name=severity]").value = String(t.severity), e.querySelector("[name=open_incident]").checked = !!t.open_incident;
 	let r = e.querySelector("[name=recovery_minutes]");
 	r.max = String(n), r.value = String(t.recovery_minutes ?? 0), e.querySelector("[name=alert_title]").value = String(t.title ?? ""), e.append(c("Quitar regla", () => e.remove()));
 }
-function v(e) {
+function y(e) {
 	return {
-		severity: h(e, "severity"),
+		severity: g(e, "severity"),
 		open_incident: e.querySelector("[name=open_incident]").checked,
-		recovery_minutes: g(e, "recovery_minutes"),
-		title: h(e, "alert_title") || null
+		recovery_minutes: _(e, "recovery_minutes"),
+		title: g(e, "alert_title") || null
 	};
 }
-function y(e, t) {
+function b(e, t) {
 	let n = s("option", e);
 	return n.value = t, n;
 }
-function b(e, t, n) {
-	e.append(y("Selecciona…", ""));
-	for (let n of t) e.append(y(n.name, String(n.id)));
+function x(e, t, n) {
+	e.append(b("Selecciona…", ""));
+	for (let n of t) e.append(b(n.name, String(n.id)));
 	n && (e.value = String(n));
 }
-function x(e) {
+function S(e) {
 	return {
-		temperature_min: h(e, "tmin"),
-		temperature_max: h(e, "tmax"),
-		humidity_min: h(e, "hmin"),
-		humidity_max: h(e, "hmax")
+		temperature_min: g(e, "tmin"),
+		temperature_max: g(e, "tmax"),
+		humidity_min: g(e, "hmin"),
+		humidity_max: g(e, "hmax")
 	};
 }
-var S = "<div class=\"metrics\"><label>°C mín.<input required name=\"tmin\" type=\"number\" step=\"any\"></label><label>°C máx.<input required name=\"tmax\" type=\"number\" step=\"any\"></label><label>% mín.<input required name=\"hmin\" type=\"number\" step=\"any\"></label><label>% máx.<input required name=\"hmax\" type=\"number\" step=\"any\"></label></div>";
-function C(e, t) {
+var C = "<div class=\"metrics\"><label>°C mín.<input required name=\"tmin\" type=\"number\" step=\"any\"></label><label>°C máx.<input required name=\"tmax\" type=\"number\" step=\"any\"></label><label>% mín.<input required name=\"hmin\" type=\"number\" step=\"any\"></label><label>% máx.<input required name=\"hmax\" type=\"number\" step=\"any\"></label></div>";
+function w(e, t) {
 	e.querySelector("[name=tmin]").value = t.temperature_min, e.querySelector("[name=tmax]").value = t.temperature_max, e.querySelector("[name=hmin]").value = t.humidity_min, e.querySelector("[name=hmax]").value = t.humidity_max;
 }
-var w = "<label class=\"field\">Motivo<input name=\"reason\" required maxlength=\"4096\"></label>", T = {
+var T = "<label class=\"field\">Motivo<input name=\"reason\" required maxlength=\"4096\"></label>", E = {
 	manual: "Consigna manual",
-	automatic: "Consigna automática",
+	confirmed: "Consigna confirmada",
+	pending: "Pendiente de aplicar",
 	empty: "Cámara vacía",
 	unassigned: "Sin plan",
 	open: "Abierta",
@@ -183,11 +189,11 @@ var w = "<label class=\"field\">Motivo<input name=\"reason\" required maxlength=
 	superseded: "Recalculada",
 	recorded: "Registrada"
 };
-function E(e, t) {
+function D(e, t) {
 	let r = s("section", void 0, "metric");
 	return r.append(s("small", e)), t ? r.append(s("strong", `${n(t.temperature_min)}–${n(t.temperature_max)} °C`), s("strong", `${n(t.humidity_min)}–${n(t.humidity_max)} %`)) : r.append(s("p", "Sin consigna", "muted")), r;
 }
-function D(e, t, n) {
+function O(e, t, n) {
 	if (!t.reference_created_on) return;
 	let r = e.findIndex((e) => e.id === t.step_id);
 	if (r < 0) return;
@@ -198,7 +204,7 @@ function D(e, t, n) {
 	let u = a - c, p = `${l} de ${a} · ${u === 1 ? "Queda" : "Quedan"} ${f(u)}`, m = s("div", p), h = s("progress");
 	return h.max = a, h.value = c, h.setAttribute("aria-label", p), m.append(h), m;
 }
-var O = class extends HTMLElement {
+var k = class extends HTMLElement {
 	static getConfigElement() {
 		return document.createElement("consignas-card-editor");
 	}
@@ -270,7 +276,7 @@ var O = class extends HTMLElement {
 			method: n,
 			data: {
 				...t,
-				command_id: m()
+				command_id: h()
 			}
 		});
 	}
@@ -303,7 +309,7 @@ var O = class extends HTMLElement {
 				return;
 			}
 			this.busy = !1;
-			let l = e.path.match(/^\/chambers\/(\d+)\/manual-/);
+			let l = e.path.match(/^\/chambers\/(\d+)\/(?:manual-|setpoint-confirmations)/);
 			l ? this.open(() => this.cameras(this.rooms.find((e) => e.id === Number(l[1]))?.code), "Guardado.") : e.path.startsWith("/lot-registrations") ? this.open(() => this.registrations(), "Guardado.") : this.open(this.current, "Guardado.");
 		} catch {
 			a === this.page && this.retry();
@@ -322,14 +328,14 @@ var O = class extends HTMLElement {
 	}
 	async receive() {
 		let e = s("form");
-		e.innerHTML = `<label class="field">Lote<input required name="code" maxlength="255"></label><label class="field">Piezas<input required name="quantity" inputmode="numeric" pattern="[1-9][0-9]*"></label><label class="field">Entrada en 102<input type="date" name="date" required></label><p>El lote quedará en la 102. A partir de los 15 días podrás repartirlo desde su ficha en Lotes.</p>${w}<button class="primary">Registrar lote</button>`;
+		e.innerHTML = `<label class="field">Lote<input required name="code" maxlength="255"></label><label class="field">Piezas<input required name="quantity" inputmode="numeric" pattern="[1-9][0-9]*"></label><label class="field">Entrada en 102<input type="date" name="date" required></label><p>El lote quedará en la 102. A partir de los 15 días podrás repartirlo desde su ficha en Lotes.</p>${T}<button class="primary">Registrar lote</button>`;
 		let t = e.querySelector("[name=date]");
 		return t.value = t.max = u(), e.onsubmit = (n) => {
 			n.preventDefault(), this.save("/lots", {
-				code: h(e, "code"),
-				quantity: h(e, "quantity"),
+				code: g(e, "code"),
+				quantity: g(e, "quantity"),
 				occurred_on: t.value,
-				reason: h(e, "reason")
+				reason: g(e, "reason")
 			});
 		}, e;
 	}
@@ -349,36 +355,36 @@ var O = class extends HTMLElement {
 			"received_on",
 			"pending"
 		]) i.querySelector(`[name=${e}]`).value = String(r[e] ?? "");
-		b(i.querySelector("select"), this.destinations, Number(r.destination_id));
+		x(i.querySelector("select"), this.destinations, Number(r.destination_id));
 		let a = s("div"), o = (e = {}) => {
 			let t = s("fieldset");
 			t.innerHTML = "<legend>Movimiento</legend><label>Origen<select name=\"input\"></select></label><label>Piezas<input name=\"quantity\"></label><label>Destino<select name=\"destination\"></select></label><label>Fecha<input type=\"date\" name=\"date\"></label><label><input type=\"checkbox\"> Posición confirmada tras un periodo desconocido</label>";
 			let n = t.querySelector("select");
-			n.append(y("Después de 102", "intake"));
-			for (let e = 1; e <= a.children.length; e++) n.append(y(`Traslado ${e}`, `${e}:moved`), y(`Resto ${e}`, `${e}:remainder`));
-			n.value = String(e.input ?? "intake"), b(t.querySelector("[name=destination]"), this.rooms, Number(e.destination_id)), t.querySelector("[name=quantity]").value = String(e.quantity ?? ""), t.querySelector("[name=date]").value = String(e.occurred_on ?? ""), t.querySelector("[type=checkbox]").checked = !!e.position_confirmation, a.append(t);
+			n.append(b("Después de 102", "intake"));
+			for (let e = 1; e <= a.children.length; e++) n.append(b(`Traslado ${e}`, `${e}:moved`), b(`Resto ${e}`, `${e}:remainder`));
+			n.value = String(e.input ?? "intake"), x(t.querySelector("[name=destination]"), this.rooms, Number(e.destination_id)), t.querySelector("[name=quantity]").value = String(e.quantity ?? ""), t.querySelector("[name=date]").value = String(e.occurred_on ?? ""), t.querySelector("[type=checkbox]").checked = !!e.position_confirmation, a.append(t);
 		};
 		for (let e of r.movements || []) o(e);
 		let l = this.gaps(r.gaps || []);
-		i.append(a, c("Añadir movimiento", () => o()), c("Quitar último", () => a.lastElementChild?.remove()), l), i.insertAdjacentHTML("beforeend", `<p><label><input type="checkbox" name="confirmed"> Distribución actual comprobada</label></p>${w}<button class="primary">Guardar borrador</button>`);
+		i.append(a, c("Añadir movimiento", () => o()), c("Quitar último", () => a.lastElementChild?.remove()), l), i.insertAdjacentHTML("beforeend", `<p><label><input type="checkbox" name="confirmed"> Distribución actual comprobada</label></p>${T}<button class="primary">Guardar borrador</button>`);
 		let u = i.querySelector("[name=confirmed]");
 		u.checked = !!r.current_confirmed, i.onsubmit = (r) => {
 			r.preventDefault(), this.save(t, {
 				expected_revision: n?.revision || 0,
-				reason: h(i, "reason"),
+				reason: g(i, "reason"),
 				document: {
-					code: h(i, "code") || null,
-					quantity: h(i, "quantity") || null,
-					received_on: h(i, "received_on") || null,
-					destination_id: g(i, "destination") || null,
-					pending: h(i, "pending") || null,
+					code: g(i, "code") || null,
+					quantity: g(i, "quantity") || null,
+					received_on: g(i, "received_on") || null,
+					destination_id: _(i, "destination") || null,
+					pending: g(i, "pending") || null,
 					current_confirmed: u.checked,
 					gaps: this.readGaps(l),
 					movements: Array.from(a.children, (e) => ({
-						input: h(e, "input"),
-						destination_id: g(e, "destination") || null,
-						quantity: h(e, "quantity") || null,
-						occurred_on: h(e, "date") || null,
+						input: g(e, "input"),
+						destination_id: _(e, "destination") || null,
+						quantity: g(e, "quantity") || null,
+						occurred_on: g(e, "date") || null,
 						position_confirmation: e.querySelector("[type=checkbox]").checked
 					}))
 				}
@@ -405,8 +411,8 @@ var O = class extends HTMLElement {
 	}
 	readGaps(e) {
 		return Array.from(e.querySelectorAll("fieldset"), (e) => ({
-			from: h(e, "from"),
-			to: h(e, "to")
+			from: g(e, "from"),
+			to: g(e, "to")
 		}));
 	}
 	async lotList() {
@@ -426,35 +432,35 @@ var O = class extends HTMLElement {
 		await this.catalogue();
 		let t = `/lots/${e}`, [i, a] = await Promise.all([this.client.get(t), this.client.get(t + "/route")]), o = s("div"), { data: f, intake: p, history_knowledge: m } = i;
 		o.append(s("h3", f.code), s("p", `${n(f.initial_quantity)} piezas · ${d(f.created_on)} días desde ${r(f.created_on)}`)), p && o.append(s("p", `102 · ${r(p.received_on)}` + (p.destination_id ? ` → ${this.room(p.destination_id)} · ${r(p.due_on)}` : p.pending_portion_id ? ` · Reparto disponible desde el ${r(p.due_on)}` : " · Reparto registrado")));
-		let _ = l("Corregir lote"), v = s("form");
-		if (v.innerHTML = `<label>Código<input required name="code"></label>${w}<button>Corregir código</button>`, v.querySelector("input").value = f.code, v.onsubmit = (e) => {
+		let h = l("Corregir lote"), v = s("form");
+		if (v.innerHTML = `<label>Código<input required name="code"></label>${T}<button>Corregir código</button>`, v.querySelector("input").value = f.code, v.onsubmit = (e) => {
 			e.preventDefault(), this.save(t, {
-				code: h(v, "code"),
-				reason: h(v, "reason"),
+				code: g(v, "code"),
+				reason: g(v, "reason"),
 				expected_revision: f.revision,
 				expected_route_revision: i.route_revision
 			}, "PATCH");
-		}, _.append(v), p) {
+		}, h.append(v), p) {
 			let e = s("form");
-			e.innerHTML = `<label>Entrada en 102<input type="date" required name="date"></label>${p.destination_id ? "<label>Destino<select required name=\"destination\"></select></label>" : ""}${w}<button>Corregir recepción</button>`, e.querySelector("input").value = p.received_on, p.destination_id && b(e.querySelector("select"), this.destinations, p.destination_id), e.onsubmit = (n) => {
+			e.innerHTML = `<label>Entrada en 102<input type="date" required name="date"></label>${p.destination_id ? "<label>Destino<select required name=\"destination\"></select></label>" : ""}${T}<button>Corregir recepción</button>`, e.querySelector("input").value = p.received_on, p.destination_id && x(e.querySelector("select"), this.destinations, p.destination_id), e.onsubmit = (n) => {
 				n.preventDefault(), this.save(t + "/intake", {
-					received_on: h(e, "date"),
-					...p.destination_id ? { destination_id: g(e, "destination") } : {},
-					reason: h(e, "reason"),
+					received_on: g(e, "date"),
+					...p.destination_id ? { destination_id: _(e, "destination") } : {},
+					reason: g(e, "reason"),
 					expected_revision: p.revision,
 					expected_route_revision: i.route_revision
 				}, "PATCH");
-			}, _.append(e);
+			}, h.append(e);
 			let n = s("form"), r = this.gaps(m.gaps);
-			n.append(r), n.insertAdjacentHTML("beforeend", `${w}<button>Guardar periodos desconocidos</button>`), n.onsubmit = (e) => {
+			n.append(r), n.insertAdjacentHTML("beforeend", `${T}<button>Guardar periodos desconocidos</button>`), n.onsubmit = (e) => {
 				e.preventDefault(), this.save(t + "/history-knowledge", {
 					expected_revision: m.revision,
 					gaps: this.readGaps(r),
-					reason: h(n, "reason")
+					reason: g(n, "reason")
 				}, "PATCH");
-			}, _.append(n);
+			}, h.append(n);
 		}
-		o.append(_, s("h3", "Distribución actual"));
+		o.append(h, s("h3", "Distribución actual"));
 		let y = 0;
 		do {
 			let e = await this.client.get(t + "/portions", y ? { after: y } : {});
@@ -466,51 +472,51 @@ var O = class extends HTMLElement {
 			let t = l(`${r(e.occurred_on)} · ${e.status === "cancelled" ? "Anulado" : `${n(e.quantity)} → ${this.room(e.destination_id)}`}`);
 			e.movement_id === p?.movement_id ? t.append(s("p", "Traslado de 102. Para cambiarlo, corrige la recepción.")) : t.append(this.correct(e, a.route_revision)), o.append(t);
 		}
-		let x = l("Anotar incidencia"), S = s("form");
+		let b = l("Anotar incidencia"), S = s("form");
 		S.innerHTML = "<label>Hecho<textarea required name=\"description\" maxlength=\"10000\"></textarea></label><label>Fecha<input type=\"date\" required name=\"date\"></label><button>Registrar</button>";
 		let C = S.querySelector("[name=date]");
 		return C.value = C.max = u(), S.onsubmit = (t) => {
 			t.preventDefault(), this.save("/incidents", {
 				lot_id: e,
-				title: Array.from(h(S, "description").split("\n")[0]).slice(0, 255).join(""),
-				description: h(S, "description"),
-				occurred_on: h(S, "date") || null
+				title: Array.from(g(S, "description").split("\n")[0]).slice(0, 255).join(""),
+				description: g(S, "description"),
+				occurred_on: g(S, "date") || null
 			});
-		}, x.append(S), o.append(x, c("Incidencias del lote", () => this.open(() => this.incidents(e)))), o;
+		}, b.append(S), o.append(b, c("Incidencias del lote", () => this.open(() => this.incidents(e)))), o;
 	}
 	distribute(e, t, r) {
-		let i = l("Repartir entre cámaras"), a = s("form"), o = s("div"), d = this.rooms.filter((t) => t.kind === "chamber" && t.id !== e.chamber_id), f = BigInt(e.quantity.split(".")[0]), p = s("output", "", "field"), m = c("Añadir cámara", () => D()), _ = s("button", "Registrar reparto", "primary");
+		let i = l("Repartir entre cámaras"), a = s("form"), o = s("div"), d = this.rooms.filter((t) => t.kind === "chamber" && t.id !== e.chamber_id), f = BigInt(e.quantity.split(".")[0]), p = s("output", "", "field"), m = c("Añadir cámara", () => D()), h = s("button", "Registrar reparto", "primary");
 		a.innerHTML = "<label>Fecha del reparto<input type=\"date\" name=\"date\" required></label>";
 		let v = a.querySelector("input");
-		v.value = v.max = u(), v.min = r && r > e.occurred_on ? r : e.occurred_on, a.append(o, m, p), a.insertAdjacentHTML("beforeend", `<label>Referencia en origen si hay empate<select name="reference"></select></label>${w}`);
-		let y = a.querySelector("[name=reference]"), x = !1, S = !1;
-		a.append(_);
+		v.value = v.max = u(), v.min = r && r > e.occurred_on ? r : e.occurred_on, a.append(o, m, p), a.insertAdjacentHTML("beforeend", `<label>Referencia en origen si hay empate<select name="reference"></select></label>${T}`);
+		let y = a.querySelector("[name=reference]"), b = !1, S = !1;
+		a.append(h);
 		let C = () => Array.from(o.children, (e) => ({
-			destination_id: g(e, "destination"),
-			quantity: h(e, "quantity")
-		})), T = (e) => /^[1-9]\d*$/.test(e) ? BigInt(e) : 0n;
+			destination_id: _(e, "destination"),
+			quantity: g(e, "quantity")
+		})), w = (e) => /^[1-9]\d*$/.test(e) ? BigInt(e) : 0n;
 		function E() {
-			let e = C(), t = e.reduce((e, t) => e + T(t.quantity), 0n), r = e.map((e) => e.destination_id).filter(Boolean), i = new Set(r).size !== r.length, a = f - t;
-			return p.textContent = i ? "Elige una cámara distinta en cada fila." : a < 0n ? `Sobran ${n(-a)} piezas en el reparto.` : `${n(t)} salen · ${n(a)} quedan en origen`, _.disabled = S || i || a < 0n || !e.length || e.some((e) => !e.destination_id || !T(e.quantity)), y.required = a === 0n && y.options.length > 0, y.parentElement.hidden = !y.required, m.disabled = e.length >= d.length, a;
+			let e = C(), t = e.reduce((e, t) => e + w(t.quantity), 0n), r = e.map((e) => e.destination_id).filter(Boolean), i = new Set(r).size !== r.length, a = f - t;
+			return p.textContent = i ? "Elige una cámara distinta en cada fila." : a < 0n ? `Sobran ${n(-a)} piezas en el reparto.` : `${n(t)} salen · ${n(a)} quedan en origen`, h.disabled = S || i || a < 0n || !e.length || e.some((e) => !e.destination_id || !w(e.quantity)), y.required = a === 0n && y.options.length > 0, y.parentElement.hidden = !y.required, m.disabled = e.length >= d.length, a;
 		}
 		function D() {
 			let e = E(), t = s("fieldset");
-			t.innerHTML = "<label>Cámara<select name=\"destination\" required></select></label><label>Piezas<input name=\"quantity\" required inputmode=\"numeric\" maxlength=\"80\" pattern=\"[1-9][0-9]*\"></label>", b(t.querySelector("select"), d), t.querySelector("input").value = e > 0n ? String(e) : "", t.append(c("Quitar cámara", () => {
+			t.innerHTML = "<label>Cámara<select name=\"destination\" required></select></label><label>Piezas<input name=\"quantity\" required inputmode=\"numeric\" maxlength=\"80\" pattern=\"[1-9][0-9]*\"></label>", x(t.querySelector("select"), d), t.querySelector("input").value = e > 0n ? String(e) : "", t.append(c("Quitar cámara", () => {
 				t.remove(), E();
 			})), o.append(t), E();
 		}
 		return D(), a.oninput = E, a.onchange = E, a.onsubmit = async (n) => {
 			n.preventDefault();
 			let r = E();
-			if (!_.disabled) {
-				if (r === 0n && !x) {
+			if (!h.disabled) {
+				if (r === 0n && !b) {
 					S = !0, E();
 					try {
 						let t = await this.client.get(`/lot-portions/${e.id}/departure-reference-choices`);
-						t.length && b(y, t.map((e) => ({
+						t.length && x(y, t.map((e) => ({
 							id: e,
 							name: this.lots.find((t) => t.id === e)?.code ?? `Lote #${e}`
-						}))), x = !0;
+						}))), b = !0;
 					} catch (e) {
 						this.notice.textContent = String(e);
 						return;
@@ -518,52 +524,52 @@ var O = class extends HTMLElement {
 						S = !1, r = E();
 					}
 				}
-				a.isConnected && !_.disabled && a.reportValidity() && this.save(`/lot-portions/${e.id}/distributions`, {
+				a.isConnected && !h.disabled && a.reportValidity() && this.save(`/lot-portions/${e.id}/distributions`, {
 					expected_route_revision: t,
 					occurred_on: v.value,
 					allocations: C(),
 					next_reference_lot_id: r === 0n && Number(y.value) || null,
-					reason: h(a, "reason")
+					reason: g(a, "reason")
 				});
 			}
 		}, i.append(a), i;
 	}
 	move(e) {
 		let t = l("Trasladar"), r = s("form");
-		r.innerHTML = `<label>Piezas<input required inputmode="numeric" pattern="[0-9]+" name="quantity"></label><label>Destino<select required name="destination"></select></label><label>Día del traslado<input type="date" required name="date"></label><details><summary>Referencia</summary><label>Nuevo lote de referencia<select name="reference"></select></label></details>${w}<output class="field"></output><button class="primary">Trasladar</button>`, r.querySelector("input").value = e.quantity.split(".")[0];
+		r.innerHTML = `<label>Piezas<input required inputmode="numeric" pattern="[0-9]+" name="quantity"></label><label>Destino<select required name="destination"></select></label><label>Día del traslado<input type="date" required name="date"></label><details><summary>Referencia</summary><label>Nuevo lote de referencia<select name="reference"></select></label></details>${T}<output class="field"></output><button class="primary">Trasladar</button>`, r.querySelector("input").value = e.quantity.split(".")[0];
 		let i = r.querySelector("[name=date]");
 		i.value = i.max = u(), i.min = e.occurred_on;
 		let a = r.querySelector("[name=quantity]"), o = r.querySelector("output");
 		return a.oninput = () => {
 			let t = a.value.trim(), r = BigInt(e.quantity.split(".")[0]), i = /^\d+$/.test(t) ? BigInt(t) : 0n, s = i > 0n && i <= r;
 			a.setCustomValidity(s ? "" : `Entre 1 y ${n(r)} piezas`), o.textContent = s ? `${n(i)} salen · ${n(r - i)} quedan` : "";
-		}, a.dispatchEvent(new Event("input")), b(r.querySelector("select"), this.rooms.filter((t) => t.id !== e.chamber_id)), b(r.querySelector("[name=reference]"), this.lots.map((e) => ({
+		}, a.dispatchEvent(new Event("input")), x(r.querySelector("select"), this.rooms.filter((t) => t.id !== e.chamber_id)), x(r.querySelector("[name=reference]"), this.lots.map((e) => ({
 			id: e.id,
 			name: e.code
 		}))), r.onsubmit = (t) => {
 			t.preventDefault(), this.save(`/lot-portions/${e.id}/movements`, {
-				quantity: h(r, "quantity"),
-				destination_id: g(r, "destination"),
-				occurred_on: h(r, "date"),
-				reason: h(r, "reason"),
-				next_reference_lot_id: g(r, "reference") || null
+				quantity: g(r, "quantity"),
+				destination_id: _(r, "destination"),
+				occurred_on: g(r, "date"),
+				reason: g(r, "reason"),
+				next_reference_lot_id: _(r, "reference") || null
 			});
 		}, t.append(r), t;
 	}
 	correct(e, t) {
 		let n = s("form");
-		return n.innerHTML = `<label>Piezas<input name="quantity"></label><label>Destino<select name="destination"></select></label><label>Día del traslado<input type="date" required name="date"></label><label><input type="checkbox"> Anular registro</label>${w}<button>Corregir movimiento</button>`, n.querySelector("input").value = e.quantity || "", b(n.querySelector("select"), this.rooms, e.destination_id), n.querySelector("[name=date]").value = e.occurred_on, n.querySelector("[name=date]").max = u(), n.onsubmit = (r) => {
+		return n.innerHTML = `<label>Piezas<input name="quantity"></label><label>Destino<select name="destination"></select></label><label>Día del traslado<input type="date" required name="date"></label><label><input type="checkbox"> Anular registro</label>${T}<button>Corregir movimiento</button>`, n.querySelector("input").value = e.quantity || "", x(n.querySelector("select"), this.rooms, e.destination_id), n.querySelector("[name=date]").value = e.occurred_on, n.querySelector("[name=date]").max = u(), n.onsubmit = (r) => {
 			r.preventDefault();
 			let i = n.querySelector("[type=checkbox]").checked;
 			this.save(`/movements/${e.movement_id}`, {
 				expected_revision: e.revision,
 				expected_route_revision: t,
-				occurred_on: h(n, "date"),
-				reason: h(n, "reason"),
+				occurred_on: g(n, "date"),
+				reason: g(n, "reason"),
 				...i ? { status: "cancelled" } : {
 					status: "corrected",
-					quantity: h(n, "quantity"),
-					destination_id: g(n, "destination")
+					quantity: g(n, "quantity"),
+					destination_id: _(n, "destination")
 				}
 			}, "PATCH");
 		}, n;
@@ -610,50 +616,78 @@ var O = class extends HTMLElement {
 		return o === s ? f(o) : `${o}–${s} días`;
 	}
 	async camera(e) {
-		let t = s("div"), i = `/chambers/${e.id}`, a = await this.client.get(i + "/setpoint"), { state: o, on: l } = a, [u, p, m] = await Promise.all([
+		let t = s("div"), i = `/chambers/${e.id}`, a = await this.client.get(i + "/setpoint"), { state: o, on: l } = a, [u, m, h] = await Promise.all([
 			o.mode === "manual" && o.active_manual_id ? this.client.get(i + "/manual-setpoints", { manual_id: o.active_manual_id }).then(({ data: e }) => e.find((e) => e.id === o.active_manual_id && !e.ending)).catch(() => void 0) : void 0,
-			o.step_id ? this.client.get(i + "/plan", { on: l }).then(({ current_version: e }) => D(e?.steps ?? [], o, l)).catch(() => void 0) : void 0,
+			o.step_id ? this.client.get(i + "/plan", { on: l }).then(({ current_version: e }) => O(e?.steps ?? [], o, l)).catch(() => void 0) : void 0,
 			Promise.all(o.participants.map((t) => this.stay(t, e.id, l).catch(() => void 0)))
 		]);
 		this.config.chamber_code || t.append(s("h3", e.name));
-		let g = s("h3", T[o.mode] || o.mode, "badge");
-		if (o.mode === "automatic" || o.mode === "manual") {
+		let _ = s("h3", E[o.mode] || o.mode, "badge");
+		if (o.nominal) {
 			let e = document.createElement("ha-icon");
-			e.setAttribute("icon", o.mode === "automatic" ? "mdi:autorenew" : "mdi:hand-back-right-outline"), e.setAttribute("aria-hidden", "true"), e.style.color = o.mode === "automatic" ? "var(--success-color)" : "var(--warning-color)", g.prepend(e, " ");
+			e.setAttribute("icon", o.pending_since ? "mdi:clock-outline" : o.mode === "confirmed" ? "mdi:check-circle-outline" : "mdi:hand-back-right-outline"), e.setAttribute("aria-hidden", "true"), e.style.color = o.mode === "confirmed" ? "var(--success-color)" : "var(--warning-color)", _.prepend(e, " ");
 		}
-		if (u && g.append(` · ${f(d(u.starts_on, l))}`), t.append(g), o.applied || o.nominal) {
+		if (u && _.append(` · ${f(d(u.starts_on, l))}`), t.append(_), o.pending_since && t.append(s("p", `${o.mode === "manual" ? "Cambio pendiente desde" : "Desde"} ${this.time(o.pending_since)} · ${p(o.pending_since)}`, "status")), o.applied_at && t.append(s("p", `Aplicada el ${this.time(o.applied_at)}`)), o.applied || o.nominal) {
 			let e = s("div", void 0, "metrics");
-			e.append(E("Aplicada", o.applied), E("Según el plan", o.nominal)), t.append(e);
+			e.append(D(o.applied && !o.applied_at && !o.active_manual_id ? "Anterior sin confirmar" : "Aplicada", o.applied), D("Según el plan", o.nominal)), t.append(e);
 		}
-		p && t.append(p), o.mode === "manual" && t.append(s("p", `Motivo: ${u?.reason || "no disponible"}`, "status")), o.next_stage_on && t.append(s("p", `Siguiente etapa: ${r(o.next_stage_on)}`));
-		let _ = o.participants.reduce((e, t) => e + BigInt(t.quantity.split(".")[0]), 0n), v = o.participants.length;
-		t.append(s("h3", `${n(_)} piezas · ${v} ${v === 1 ? "lote" : "lotes"}`));
+		e.kind === "chamber" && t.append(c(o.nominal ? "Confirmar consigna aplicada" : "Confirmar consigna pasada", () => this.open(() => this.confirmation(e, l, !!o.nominal)), o.nominal && o.mode !== "confirmed" ? "primary" : "")), m && t.append(m), o.mode === "manual" && t.append(s("p", `Motivo: ${u?.reason || "no disponible"}`, "status")), o.next_stage_on && t.append(s("p", `Siguiente etapa: ${r(o.next_stage_on)}`));
+		let v = o.participants.reduce((e, t) => e + BigInt(t.quantity.split(".")[0]), 0n), y = o.participants.length;
+		t.append(s("h3", `${n(v)} piezas · ${y} ${y === 1 ? "lote" : "lotes"}`));
 		for (let [e, r] of o.participants.entries()) {
 			let i = [
 				this.lots.find((e) => e.id === r.lot_id)?.code || r.lot_id,
 				`${n(r.quantity)} piezas`,
-				m[e]
+				h[e]
 			];
 			r.lot_id === o.reference_lot_id && i.push("Referencia"), t.append(c(i.filter(Boolean).join(" · "), () => this.open(() => this.lot(r.lot_id)), "link"), s("br"));
 		}
-		let y = s("div", void 0, "actions");
-		return y.append(c("Reglas de cámara", () => this.open(() => this.chamberRules(e))), c("Alertas de cámara", () => this.open(() => this.alerts(!0, void 0, e.id)))), e.kind === "chamber" && y.append(c("Plan de la cámara", () => this.open(() => this.plan(e))), c(o.applied ? "Ajustar consigna" : "Registrar consigna pasada", () => this.open(async () => {
+		let b = s("div", void 0, "actions");
+		return b.append(c("Reglas de cámara", () => this.open(() => this.chamberRules(e))), c("Alertas de cámara", () => this.open(() => this.alerts(!0, void 0, e.id)))), e.kind === "chamber" && b.append(c("Plan de la cámara", () => this.open(() => this.plan(e))), c(o.nominal ? "Aplicar otros valores" : "Registrar consigna pasada", () => this.open(async () => {
 			let e = s("form");
 			e.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
-                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. Sin retirada, el ajuste termina al cambiar la etapa, el plan, la referencia o la consigna.</p>
-                            ${S}${w}<button class="primary">Aplicar</button>`;
+                            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. El ajuste se mantiene hasta que confirmes el plan, lo sustituyas, lo retires o se vacíe la cámara. Una retirada indica que volviste a los valores del plan.</p>
+                            ${C}${T}<button class="primary">Aplicar</button>`;
 			let t = e.querySelector("[name=starts_on]"), n = e.querySelector("[name=ends_on]");
-			return t.max = n.max = l, o.applied && (t.value = l, C(e, o.applied)), e.oninput = () => n.setCustomValidity(""), e.onsubmit = (r) => {
+			return t.max = n.max = l, o.nominal && (t.value = l, w(e, o.applied ?? o.nominal)), e.oninput = () => n.setCustomValidity(""), e.onsubmit = (r) => {
 				r.preventDefault(), n.value && n.value <= t.value ? (n.setCustomValidity("La retirada debe ser posterior al inicio."), n.reportValidity()) : this.save(i + "/manual-setpoints", {
 					starts_on: t.value,
 					...n.value ? { ends_on: n.value } : {},
-					limits: x(e),
-					reason: h(e, "reason"),
+					limits: S(e),
+					reason: g(e, "reason"),
 					expected_revision: a.revision
 				});
 			}, e;
-		})), c("Retirar ajuste", () => this.open(() => this.withdrawals(i, l, a.revision)))), t.append(y), t;
+		})), c("Retirar ajuste", () => this.open(() => this.withdrawals(i, l, a.revision)))), t.append(b), t;
+	}
+	async confirmation(e, t, n) {
+		let i = `/chambers/${e.id}/setpoint-confirmations`, a = s("form");
+		a.innerHTML = "<label>Fecha de ajuste<input type=\"date\" name=\"applied_on\" required></label>\n            <p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid. Se respetan los ajustes posteriores.</p>\n            <div aria-live=\"polite\"></div><button class=\"primary\" disabled>Guardar confirmación</button>", a.prepend(s("h3", e.name));
+		let o = a.querySelector("input");
+		o.max = t;
+		let l = a.querySelector("div"), u = a.querySelector("button"), d = 0, f = async () => {
+			let e = ++d;
+			u.disabled = !0;
+			let n = o.value;
+			if (l.replaceChildren(), !(!n || n > t)) {
+				l.textContent = "Consultando el plan…";
+				try {
+					let { revision: t, step_id: c, nominal: f } = await this.client.get(i + "/create", { applied_on: n });
+					if (e !== d) return;
+					l.replaceChildren(D(`Plan del ${r(n)}`, f), s("p", "Confirma solo si ya has puesto estos valores en la cámara. Esto sustituye el ajuste vigente en esa fecha.")), u.disabled = !1, a.onsubmit = (r) => {
+						r.preventDefault(), !u.disabled && n === o.value && e === d && this.save(i, {
+							expected_revision: t,
+							step_id: c,
+							applied_on: n
+						});
+					};
+				} catch (t) {
+					e === d && (l.textContent = t instanceof Error ? t.message : "No se pudo consultar el plan.");
+				}
+			}
+		};
+		return a.onsubmit = (e) => e.preventDefault(), o.oninput = () => void f(), n && (o.value = t, await f()), a.append(c("Volver a la cámara", () => this.open(() => this.cameras(e.code)))), a;
 	}
 	async withdrawals(e, t, n, i) {
 		let a = await this.client.get(e + "/manual-setpoints", {
@@ -665,13 +699,13 @@ var O = class extends HTMLElement {
 			let a = i.ending ? r(String(i.ending.effective_on)) : "vigente", l = `#${i.id} · ${r(i.starts_on)} → ${a} · ${i.reason}`;
 			o.append(c(l, () => this.open(async () => {
 				let r = s("form");
-				r.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${w}<button class="primary">Confirmar retirada</button>`, r.prepend(s("h3", l));
+				r.innerHTML = `<label>Fecha de retirada<input name="ends_on" type="date" required></label><p>Confirma que volviste a los valores del plan en esa fecha. Hoy: al guardar. Fechas pasadas: a las 00:00 de Madrid.</p>${T}<button class="primary">Confirmar retirada</button>`, r.prepend(s("h3", l));
 				let a = r.querySelector("[name=ends_on]");
 				return a.min = i.starts_on, a.max = i.ending ? String(i.ending.effective_on) : t, i.ending || (a.value = t), r.onsubmit = (t) => {
 					t.preventDefault(), this.save(e + "/manual-setpoint-withdrawals", {
 						manual_id: i.id,
 						ends_on: a.value,
-						reason: h(r, "reason"),
+						reason: g(r, "reason"),
 						expected_revision: n
 					});
 				}, r;
@@ -707,11 +741,11 @@ var O = class extends HTMLElement {
 			let t = s("fieldset");
 			t.innerHTML = "<label>Clave<input name=\"key\" required maxlength=\"80\" pattern=\"[A-Za-z0-9_\\-]+\"></label>\n                <label>Magnitud<select name=\"metric\"><option value=\"temperature\">Temperatura</option><option value=\"humidity\">Humedad</option></select></label>\n                <label>Sensor<select name=\"sensor_id\"></select></label><label>Condición<select required name=\"condition\"></select></label>\n                <label>Mínimo<input name=\"minimum\" type=\"number\" step=\"any\"></label><label>Máximo<input name=\"maximum\" type=\"number\" step=\"any\"></label>\n                <label>Duración (min)<input name=\"duration_minutes\" type=\"number\" min=\"1\" required></label>\n                <label>Ventana móvil (min, vacía para continua)<input name=\"window_minutes\" type=\"number\" min=\"1\"></label>";
 			let n = t.querySelector("[name=condition]");
-			for (let e of r.conditions) n.append(y(f[e.key] ?? e.key, e.key));
+			for (let e of r.conditions) n.append(b(f[e.key] ?? e.key, e.key));
 			let a = t.querySelector("[name=sensor_id]");
-			a.append(y("Todos los de esta magnitud", ""));
-			for (let e of i) a.append(y(e.name, String(e.id)));
-			e.sensor_id && !i.some((t) => t.id === e.sensor_id) && a.append(y(`#${e.sensor_id} · Sin asignación actual`, String(e.sensor_id)));
+			a.append(b("Todos los de esta magnitud", ""));
+			for (let e of i) a.append(b(e.name, String(e.id)));
+			e.sensor_id && !i.some((t) => t.id === e.sensor_id) && a.append(b(`#${e.sensor_id} · Sin asignación actual`, String(e.sensor_id)));
 			for (let n of t.querySelectorAll("[name]")) n.value = String(e[n.name] ?? "");
 			for (let e of t.querySelectorAll("[name$=_minutes]")) e.max = String(r.max_duration_minutes);
 			let o = () => {
@@ -722,11 +756,11 @@ var O = class extends HTMLElement {
 				}
 				for (let e of a.options) {
 					let n = i.find((t) => t.id === Number(e.value));
-					e.disabled = !!n && n.metric !== h(t, "metric");
+					e.disabled = !!n && n.metric !== g(t, "metric");
 				}
 				a.selectedOptions[0]?.disabled && (a.value = "");
 			};
-			n.onchange = o, t.querySelector("[name=metric]").onchange = o, o(), _(t, e.response, r.max_duration_minutes), d.append(t);
+			n.onchange = o, t.querySelector("[name=metric]").onchange = o, o(), v(t, e.response, r.max_duration_minutes), d.append(t);
 		};
 		for (let e of l?.rules ?? []) p(e);
 		u.append(d, c("Añadir regla", () => p({
@@ -736,25 +770,25 @@ var O = class extends HTMLElement {
 				severity: "warning",
 				open_incident: !1
 			}
-		}))), u.insertAdjacentHTML("beforeend", `${w}<button class="primary">Publicar reglas</button>`), u.onsubmit = (e) => {
+		}))), u.insertAdjacentHTML("beforeend", `${T}<button class="primary">Publicar reglas</button>`), u.onsubmit = (e) => {
 			e.preventDefault();
 			let n = Array.from(d.children, (e) => {
-				let t = (t) => e.querySelector(`[name=${t}]`).disabled ? null : h(e, t);
+				let t = (t) => e.querySelector(`[name=${t}]`).disabled ? null : g(e, t);
 				return {
-					key: h(e, "key"),
-					metric: h(e, "metric"),
-					sensor_id: g(e, "sensor_id") || null,
-					condition: h(e, "condition"),
+					key: g(e, "key"),
+					metric: g(e, "metric"),
+					sensor_id: _(e, "sensor_id") || null,
+					condition: g(e, "condition"),
 					minimum: t("minimum"),
 					maximum: t("maximum"),
-					duration_minutes: g(e, "duration_minutes"),
-					window_minutes: g(e, "window_minutes") || null,
-					response: v(e)
+					duration_minutes: _(e, "duration_minutes"),
+					window_minutes: _(e, "window_minutes") || null,
+					response: y(e)
 				};
 			});
 			this.save(t, {
 				expected_revision: l?.revision ?? 0,
-				reason: h(u, "reason"),
+				reason: g(u, "reason"),
 				rules: n
 			});
 		}, u.append(s("h3", "Calidad de captura · 24 h"));
@@ -778,38 +812,38 @@ var O = class extends HTMLElement {
 		a.innerHTML = "<label>Título<input name=\"title\" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>", a.querySelector("input").value = r?.title || e.name;
 		let o = s("div"), u = (e) => {
 			let t = s("fieldset");
-			t.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${S}`, e && (t.querySelector("input").value = e.name, t.querySelector("[name=days]").value = String(e.duration_days || ""), C(t, e));
+			t.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${C}`, e && (t.querySelector("input").value = e.name, t.querySelector("[name=days]").value = String(e.duration_days || ""), w(t, e));
 			let n = l("Reglas de alertas");
 			n.open = !0;
 			let r = (e) => {
 				let t = s("fieldset");
 				t.innerHTML = "<select aria-label=\"Magnitud\" name=\"metric\"><option value=\"temperature\">Temperatura</option><option value=\"humidity\">Humedad</option></select><select name=\"mode\" aria-label=\"Modo\"><option value=\"continuous\">Continua</option><option value=\"cumulative\">Acumulada</option></select><label>Tolerancia inferior<input name=\"permitted_below\" required></label><label>Tolerancia superior<input name=\"permitted_above\" required></label><label>Horas<input name=\"duration_hours\" required></label><label>Ventana en horas (acumulada)<input name=\"window_hours\"></label>";
 				for (let n of t.querySelectorAll("[name]")) n.value = String(e[n.name] ?? "");
-				_(t, e.response, i.max_duration_minutes), n.append(t);
+				v(t, e.response, i.max_duration_minutes), n.append(t);
 			};
 			for (let t of e ? e.rules : i.plan_rules) r(t);
 			n.append(c("Añadir regla", () => r(i.plan_rules[0]))), t.append(n, c("Quitar etapa", () => t.remove())), o.append(t);
 		};
-		r ? r.steps.forEach(u) : u(), a.append(o, c("Añadir etapa", () => u())), a.insertAdjacentHTML("beforeend", `${w}<button class="primary">Publicar versión</button>`), a.onsubmit = (e) => {
+		r ? r.steps.forEach(u) : u(), a.append(o, c("Añadir etapa", () => u())), a.insertAdjacentHTML("beforeend", `${T}<button class="primary">Publicar versión</button>`), a.onsubmit = (e) => {
 			e.preventDefault();
 			let i = Array.from(o.children, (e) => ({
-				name: h(e, "name"),
-				duration_days: g(e, "days") || null,
-				...x(e),
+				name: g(e, "name"),
+				duration_days: _(e, "days") || null,
+				...S(e),
 				rules: Array.from(e.querySelectorAll("details fieldset"), (e) => ({
-					metric: h(e, "metric"),
-					mode: h(e, "mode"),
-					permitted_below: h(e, "permitted_below"),
-					permitted_above: h(e, "permitted_above"),
-					duration_hours: h(e, "duration_hours"),
-					window_hours: h(e, "mode") === "cumulative" && h(e, "window_hours") || null,
-					response: v(e)
+					metric: g(e, "metric"),
+					mode: g(e, "mode"),
+					permitted_below: g(e, "permitted_below"),
+					permitted_above: g(e, "permitted_above"),
+					duration_hours: g(e, "duration_hours"),
+					window_hours: g(e, "mode") === "cumulative" && g(e, "window_hours") || null,
+					response: y(e)
 				}))
 			}));
 			this.save(n ? `/plans/${n.id}/versions` : t, {
-				title: h(a, "title"),
+				title: g(a, "title"),
 				steps: i,
-				reason: h(a, "reason"),
+				reason: g(a, "reason"),
 				...n ? { expected_revision: r.revision } : {}
 			});
 		};
@@ -818,10 +852,10 @@ var O = class extends HTMLElement {
 			let e = await this.client.list("/plans");
 			if (e.length) {
 				let n = s("form");
-				n.innerHTML = `<label>Copiar plan<select required name="source"></select></label>${w}<button>Copiar y aplicar</button>`, b(n.querySelector("select"), e), n.onsubmit = (e) => {
+				n.innerHTML = `<label>Copiar plan<select required name="source"></select></label>${T}<button>Copiar y aplicar</button>`, x(n.querySelector("select"), e), n.onsubmit = (e) => {
 					e.preventDefault(), this.save(t, {
-						source_plan_id: g(n, "source"),
-						reason: h(n, "reason")
+						source_plan_id: _(n, "source"),
+						reason: g(n, "reason")
 					});
 				}, d.append(n);
 			}
@@ -838,8 +872,8 @@ var O = class extends HTMLElement {
 		].filter(Boolean);
 		n.length && t.append(s("p", n.join(" · ")));
 		let i = [
-			e.fact_status === "recorded" ? "" : T[e.fact_status] || e.fact_status,
-			T[e.status] || e.status,
+			e.fact_status === "recorded" ? "" : E[e.fact_status] || e.fact_status,
+			E[e.status] || e.status,
 			e.new_evidence_since_closure ? "Evidencia nueva" : ""
 		].filter(Boolean);
 		return t.append(s("small", i.join(" · "))), t;
@@ -901,17 +935,17 @@ var O = class extends HTMLElement {
 			view: "current",
 			...t ? { before: t } : {}
 		})]);
-		if (n.append(s("h3", a.title), s("p", a.description), s("p", T[a.fact_status] || a.fact_status)), a.lots?.length && n.append(s("p", `Lotes: ${a.lots.map((e) => e.code).join(", ")}`)), a.new_evidence_since_closure && n.append(s("strong", "Nuevos datos tras el cierre")), a.deviation) {
+		if (n.append(s("h3", a.title), s("p", a.description), s("p", E[a.fact_status] || a.fact_status)), a.lots?.length && n.append(s("p", `Lotes: ${a.lots.map((e) => e.code).join(", ")}`)), a.new_evidence_since_closure && n.append(s("strong", "Nuevos datos tras el cierre")), a.deviation) {
 			let e = a.deviation;
 			n.append(s("p", `Inicio: ${this.time(e.starts_at)} · Umbral alcanzado: ${this.time(e.threshold_at)}`), s("p", `${e.active ? "Evaluada hasta" : "Fin"}: ${this.time(e.ends_at)}`));
 		} else a.occurred_on && n.append(s("p", r(a.occurred_on)));
 		if (a.origin === "manual") {
 			let e = l("Corregir anotación"), t = s("form");
-			t.innerHTML = `${p}<button>Guardar corrección</button>`, t.querySelector("[name=title]").value = a.title, t.querySelector("[name=date]").value = a.occurred_on ?? "", t.querySelector("textarea").value = a.description, t.onsubmit = (e) => {
+			t.innerHTML = `${m}<button>Guardar corrección</button>`, t.querySelector("[name=title]").value = a.title, t.querySelector("[name=date]").value = a.occurred_on ?? "", t.querySelector("textarea").value = a.description, t.onsubmit = (e) => {
 				e.preventDefault(), this.save(i, {
-					title: h(t, "title"),
-					description: h(t, "description"),
-					occurred_on: h(t, "date") || null,
+					title: g(t, "title"),
+					description: g(t, "description"),
+					occurred_on: g(t, "date") || null,
 					expected_revision: a.revision
 				}, "PATCH");
 			}, e.append(t), n.append(e);
@@ -919,7 +953,7 @@ var O = class extends HTMLElement {
 		let u = s("form");
 		u.innerHTML = "<label>Estado<select name=\"status\"><option value=\"open\">Abierta</option><option value=\"following\">En seguimiento</option><option value=\"closed\">Cerrada</option></select></label><button>Guardar estado</button>", u.querySelector("select").value = a.status, u.onsubmit = (e) => {
 			e.preventDefault(), this.save(i + "/management", {
-				status: h(u, "status"),
+				status: g(u, "status"),
 				expected_revision: a.revision
 			}, "PATCH");
 		}, n.append(u, s("h3", "Actuaciones"));
@@ -927,7 +961,7 @@ var O = class extends HTMLElement {
 			let t = l(String(e.description)), r = s("form");
 			r.innerHTML = "<label>Descripción<textarea required name=\"description\"></textarea></label><button>Corregir actuación</button>", r.querySelector("textarea").value = String(e.description), r.onsubmit = (t) => {
 				t.preventDefault(), this.save(`${i}/actions/${e.action_id}`, {
-					description: h(r, "description"),
+					description: g(r, "description"),
 					expected_revision: e.revision
 				}, "PATCH");
 			}, t.append(r), n.append(t);
@@ -936,35 +970,35 @@ var O = class extends HTMLElement {
 		d && n.append(c("Actuaciones anteriores", () => this.open(() => this.incident(e, d))));
 		let f = s("form");
 		return f.innerHTML = "<label>Nueva actuación<textarea name=\"description\" required></textarea></label><button class=\"primary\">Anotar</button>", f.onsubmit = (e) => {
-			e.preventDefault(), this.save(i + "/actions", { description: h(f, "description") });
+			e.preventDefault(), this.save(i + "/actions", { description: g(f, "description") });
 		}, n.append(f), n;
 	}
 	link(e, t) {
 		this.nav.append(c(e, () => this.open(t)));
 	}
-}, k = class extends O {
+}, A = class extends k {
 	home() {
 		return this.cameras(this.config.chamber_code);
 	}
-}, A = class extends O {
+}, j = class extends k {
 	home() {
 		return this.receive();
 	}
 	navigation() {
 		this.link("Históricos", () => this.registrations()), this.link("Lotes", () => this.lotList()), this.link("Alertas", () => this.alerts());
 	}
-}, j = class extends O {
+}, M = class extends k {
 	home() {
 		return this.lotList();
 	}
-}, M = class extends O {
+}, N = class extends k {
 	async home() {
 		return this.rooms = await this.client.list("/chambers"), this.attention();
 	}
 	navigation() {
 		this.link("Cámaras", () => this.cameras()), this.link("Lotes", () => this.lotList()), this.link("Incidencias", () => this.incidents()), this.link("Alertas", () => this.alerts());
 	}
-}, N = class extends HTMLElement {
+}, P = class extends HTMLElement {
 	config;
 	state;
 	entries = [];
@@ -1000,7 +1034,7 @@ var O = class extends HTMLElement {
 		let n = s("label", void 0, "field");
 		n.append(s("span", "Conexión de Consignas"));
 		let r = s("select");
-		r.append(y("Seleccionar…", "")), this.entries.forEach((e) => r.append(y(e.title, e.entry_id))), r.value = this.config.entry_id || "", r.addEventListener("change", () => {
+		r.append(b("Seleccionar…", "")), this.entries.forEach((e) => r.append(b(e.title, e.entry_id))), r.value = this.config.entry_id || "", r.addEventListener("change", () => {
 			this.change("entry_id", r.value), this.render();
 		}), n.append(r), t.append(n);
 		let a = (e, n) => {
@@ -1012,7 +1046,7 @@ var O = class extends HTMLElement {
 		if (this.config.type.endsWith("camera-card")) {
 			let n = a("chamber_code", "Cámara"), r = s("datalist");
 			r.id = "chambers", n.setAttribute("list", r.id), t.append(r), this.state && this.config.entry_id && new e(this.state, this.config.entry_id).list("/chambers").then((e) => {
-				for (let t of e) r.append(y(t.name, t.code));
+				for (let t of e) r.append(b(t.name, t.code));
 			}).catch(() => {
 				n.placeholder = "Configura primero la clave de operador";
 			});
@@ -1020,10 +1054,10 @@ var O = class extends HTMLElement {
 		t.append(s("p", "La URL y la clave de operador se configuran en la integración. Las tarjetas vienen incluidas con Consignas.", "muted"));
 	}
 };
-customElements.define("consignas-card-editor", N), customElements.define("consignas-camera-card", k), customElements.define("consignas-lot-card", A), customElements.define("consignas-movement-card", j), customElements.define("consignas-app-card", M);
-var P = window;
-P.customCards ||= [];
-for (let [e, t, n] of o) P.customCards.push({
+customElements.define("consignas-card-editor", P), customElements.define("consignas-camera-card", A), customElements.define("consignas-lot-card", j), customElements.define("consignas-movement-card", M), customElements.define("consignas-app-card", N);
+var F = window;
+F.customCards ||= [];
+for (let [e, t, n] of o) F.customCards.push({
 	type: e,
 	name: t,
 	description: n,

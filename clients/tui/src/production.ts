@@ -34,6 +34,7 @@ export function manualKeys(id: number): Shortcut[] {
                 { text: 'Hoy: al guardar. Fechas pasadas: 00:00 de Madrid.' },
             ];
             if (withdraw) {
+                context.push({ text: 'La retirada confirma que volviste a los valores del plan de esa fecha.' });
                 type Manual = {
                     id: number;
                     starts_on: string;
@@ -61,9 +62,9 @@ export function manualKeys(id: number): Shortcut[] {
                 );
             }
             const range = climate(state.applied ?? state.nominal);
-            const start = date('Inicio', state.applied ? on : ''),
+            const start = date('Inicio', state.nominal ? on : ''),
                 end = date('Retirada opcional', '', true);
-            context.push({ text: 'Sin retirada: hasta el siguiente cambio de etapa, plan, referencia o ajuste.' });
+            context.push({ text: 'Sin retirada: hasta confirmar el plan, sustituir el ajuste o vaciar la cámara.' });
             return change(
                 api,
                 `Consigna manual · ${api.chamber(id)}`,
@@ -81,7 +82,42 @@ export function manualKeys(id: number): Shortcut[] {
                 context,
             );
         });
-    return [key('c', 'Consigna manual', operation(false)), key('x', 'Retirar manual', operation(true))];
+    const confirm = edit('production', async (api) => {
+        const path = `/chambers/${id}/setpoint-confirmations` as const;
+        const { on, state } = await api.get<{ on: string; state: State }>(`/chambers/${id}/setpoint`);
+        const day = date('Fecha de ajuste', state.nominal ? on : '');
+        let target: { revision: number; step_id: number; nominal: State['nominal'] } | undefined;
+        return {
+            title: `Confirmar consigna aplicada · ${api.chamber(id)}`,
+            fields: [day],
+            context: [
+                { label: 'Registrada', text: limits(state.applied) },
+                { text: 'Hoy: al guardar. Fechas pasadas: 00:00 de Madrid.' },
+            ],
+            async advance() {
+                target = undefined;
+                target = await api.get(`${path}/create`, { applied_on: day.value });
+            },
+            preview: () =>
+                target
+                    ? [
+                          { label: 'Plan de esa fecha', text: limits(target.nominal), tone: 'accent' },
+                          { text: 'Confirma solo si ya has puesto estos valores en la cámara.' },
+                      ]
+                    : [],
+            submit: (summary) =>
+                api.send(
+                    path,
+                    { applied_on: day.value, expected_revision: target!.revision, step_id: target!.step_id },
+                    summary,
+                ),
+        };
+    });
+    return [
+        key('a', 'Confirmar consigna aplicada', confirm),
+        key('c', 'Consigna manual', operation(false)),
+        key('x', 'Retirar manual', operation(true)),
+    ];
 }
 
 type Incident = {
