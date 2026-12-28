@@ -19,7 +19,7 @@ En **Lotes → Recibir lote**, indica código, piezas, fecha y motivo. El lote q
 
 ## Aplicar una consigna
 
-La **102 Salado** mantiene 1–3 °C y 80–100 % HR durante toda la estancia, incluso después del día 15 si aún no se ha repartido el lote. Muestra las piezas y las alertas climáticas sin pedir ajustes. La salida se registra con el reparto o se realiza en la fecha programada si ya tenía destino.
+La **102 Salado** mantiene 1–3 °C y 80–100 % HR durante toda la estancia, incluso después del día 15 si aún no se ha repartido el lote. Muestra las piezas y las alertas climáticas sin pedir ajustes. En una instalación nueva, configura las tolerancias y los plazos en **Alertas por lote en salado**. La salida se registra con el reparto o se realiza en la fecha programada si ya tenía destino.
 
 En las demás cámaras, compara **Aplicada** con **Según el plan**. Tras ajustar el equipo, pulsa **Aplicar consigna del plan**, indica la **Fecha de ajuste**, revisa los valores de ese día y pulsa **Aplicar**. Para otros límites usa **Aplicar otros valores**. La tarjeta registra lo que hiciste en la cámara; no acciona el equipo.
 

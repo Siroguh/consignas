@@ -266,7 +266,12 @@ async fn reselect_with_policy(
     let next = match (candidates.as_slice(), chosen) {
         ([], None) => None,
         ([only], None) => Some(*only),
-        ([first, ..], None) if chamber == super::lot_intakes::initial_chamber().await? => Some(*first),
+        ([first, ..], choice) if chamber == super::lot_intakes::initial_chamber().await? => {
+            if choice.is_some_and(|id| id != *first) {
+                invalid!(next_reference_lot_id => "La referencia de salado se selecciona automáticamente.");
+            }
+            Some(*first)
+        }
         (_, Some(id)) if candidates.contains(&id) => Some(id),
         _ => invalid!(next_reference_lot_id => "Choose one of the oldest remaining lots when their origin dates tie."),
     };

@@ -341,16 +341,25 @@ test('Un reparto valida cámaras y piezas exactas y reintenta todas las filas ju
         ],
     });
 });
-test('Un reparto total ofrece solo los lotes empatados en origen antes de confirmar', async () => {
-    const { root, click, submit, writes } = await mount('movement', () => ({}), {
-        ...pendingReads(),
-        '/lot-portions/14/departure-reference-choices': [8, 9],
-    });
+test('La salida completa de salado no pide elegir referencia', async () => {
+    const { root, click, submit, writes } = await mount('movement', () => ({}), pendingReads());
     assert.match(root.textContent!, /Reparto pendiente en 102/);
     await click('L-7');
     await submit('Registrar reparto', { destination: '30', reason: 'Salida completa', date: '2025-01-18' });
+    assert.equal((writes[0]!.data as Data).next_reference_lot_id, null);
+});
+test('Un reparto total desde otra cámara ofrece solo los lotes empatados en origen', async () => {
+    const { root, click, submit, writes } = await mount('movement', () => ({}), {
+        '/chambers': pendingReads()['/chambers'],
+        '/lots/7/portions': {
+            data: [{ id: 14, quantity: '555', chamber_id: 30, occurred_on: '2025-01-01', finished: false }],
+        },
+        '/lot-portions/14/departure-reference-choices': [8, 9],
+    });
+    await click('L-7');
+    await submit('Registrar reparto', { destination: '31', reason: 'Salida completa', date: '2025-01-18' });
     assert.equal(writes.length, 0);
-    const reference = root.querySelector<HTMLSelectElement>('[name=reference]')!;
+    const reference = root.querySelector<HTMLSelectElement>('[name=reference][required]')!;
     assert.equal(reference.required, true);
     assert.deepEqual(
         Array.from(reference.options, (o) => o.value),
@@ -431,6 +440,27 @@ test('La 102 conserva alertas y ocupación sin controles de consigna ni cambio d
         assert.equal(writes.length, 0);
     }
 });
+test('La 102 permite configurar las alertas por lote sin editar la consigna ni la duración', async () => {
+    const salting_limits = { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' };
+    const { root, click, submit, writes } = await mount(
+        'camera',
+        undefined,
+        {
+            '/chambers/3/setpoint': { revision: 0, on: '2026-12-15', state: { mode: 'empty', participants: [] } },
+            '/chambers/3/plan': { plan: null, current_version: null },
+            '/alert-conditions': { salting_limits, plan_rules: rules, max_duration_minutes: 525600 },
+        },
+        'villarroya-01-01-102',
+    );
+    await click('Alertas por lote en salado');
+    assert.equal(root.querySelector('[name=tmin],[name=hmax],[name=days],[name=source]'), null);
+    assert.equal(root.querySelectorAll('[name=duration_hours]').length, 2);
+    await submit('Guardar reglas', { reason: 'Vigilancia de salado' });
+    assert.equal(writes[0]!.path, '/chambers/3/plan');
+    assert.deepEqual((writes[0]!.data as Data).steps, [
+        { name: 'Salado', duration_days: null, ...salting_limits, rules },
+    ]);
+});
 test('Aplicar la consigna del plan registra una sola vez los valores de la fecha elegida', async () => {
     const plan = '/chambers/30/setpoint-confirmations';
     const reads: Record<string, Data> = {
@@ -449,6 +479,8 @@ test('Aplicar la consigna del plan registra una sola vez los valores de la fecha
     };
     const { root, click, submit, writes } = await mount('camera', undefined, reads);
     assert.match(root.textContent!, /Pendiente de aplicar/);
+    assert.equal(root.querySelector('.actions button.primary')?.textContent, 'Aplicar consigna del plan');
+    assert.match(root.querySelector('.actions')!.textContent!, /Aplicar consigna del planAplicar otros valores/);
     await click('Aplicar consigna del plan');
     const date = root.querySelector<HTMLInputElement>('[name=applied_on]')!;
     assert.equal(date.max, '2026-12-15');

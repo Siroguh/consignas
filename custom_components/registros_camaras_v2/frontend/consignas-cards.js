@@ -486,65 +486,67 @@ var A = class extends HTMLElement {
 		}, b.append(x), o.append(b, l("Incidencias del lote", () => this.open(() => this.incidents(e)))), o;
 	}
 	distribute(e, t, r) {
-		let i = u("Repartir entre cámaras"), a = c("form"), o = c("div"), s = this.rooms.filter((t) => t.kind === "chamber" && t.id !== e.chamber_id), f = BigInt(e.quantity.split(".")[0]), p = c("output", "", "field"), m = l("Añadir cámara", () => D()), h = c("button", "Registrar reparto", "primary");
-		a.innerHTML = "<label>Fecha del reparto<input type=\"date\" name=\"date\" required></label>";
-		let g = a.querySelector("input");
-		g.value = g.max = d(), g.min = r && r > e.occurred_on ? r : e.occurred_on, a.append(o, m, p), a.insertAdjacentHTML("beforeend", `<label>Referencia en origen si hay empate<select name="reference"></select></label>${E}`);
-		let y = a.querySelector("[name=reference]"), b = !1, x = !1;
-		a.append(h);
-		let C = () => Array.from(o.children, (e) => ({
+		let i = u("Repartir entre cámaras"), o = c("form"), s = c("div"), f = this.rooms.filter((t) => t.kind === "chamber" && t.id !== e.chamber_id), p = BigInt(e.quantity.split(".")[0]), m = c("output", "", "field"), h = l("Añadir cámara", () => O()), g = c("button", "Registrar reparto", "primary");
+		o.innerHTML = "<label>Fecha del reparto<input type=\"date\" name=\"date\" required></label>";
+		let y = o.querySelector("input");
+		y.value = y.max = d(), y.min = r && r > e.occurred_on ? r : e.occurred_on, o.append(s, h, m), o.insertAdjacentHTML("beforeend", `<label>Referencia en origen si hay empate<select name="reference"></select></label>${E}`);
+		let b = o.querySelector("[name=reference]"), x = this.rooms.some((t) => t.id === e.chamber_id && t.code === a), C = !1;
+		o.append(g);
+		let w = () => Array.from(s.children, (e) => ({
 			destination_id: v(e, "destination"),
 			quantity: _(e, "quantity")
-		})), w = (e) => /^[1-9]\d*$/.test(e) ? BigInt(e) : 0n;
-		function T() {
-			let e = C(), t = e.reduce((e, t) => e + w(t.quantity), 0n), r = e.map((e) => e.destination_id).filter(Boolean), i = new Set(r).size !== r.length, a = f - t;
-			return p.textContent = i ? "Elige una cámara distinta en cada fila." : a < 0n ? `Sobran ${n(-a)} piezas en el reparto.` : `${n(t)} salen · ${n(a)} quedan en origen`, h.disabled = x || i || a < 0n || !e.length || e.some((e) => !e.destination_id || !w(e.quantity)), y.required = a === 0n && y.options.length > 0, y.parentElement.hidden = !y.required, m.disabled = e.length >= s.length, a;
-		}
+		})), T = (e) => /^[1-9]\d*$/.test(e) ? BigInt(e) : 0n;
 		function D() {
-			let e = T(), t = c("fieldset");
-			t.innerHTML = "<label>Cámara<select name=\"destination\" required></select></label><label>Piezas<input name=\"quantity\" required inputmode=\"numeric\" maxlength=\"80\" pattern=\"[1-9][0-9]*\"></label>", S(t.querySelector("select"), s), t.querySelector("input").value = e > 0n ? String(e) : "", t.append(l("Quitar cámara", () => {
-				t.remove(), T();
-			})), o.append(t), T();
+			let e = w(), t = e.reduce((e, t) => e + T(t.quantity), 0n), r = e.map((e) => e.destination_id).filter(Boolean), i = new Set(r).size !== r.length, a = p - t;
+			return m.textContent = i ? "Elige una cámara distinta en cada fila." : a < 0n ? `Sobran ${n(-a)} piezas en el reparto.` : `${n(t)} salen · ${n(a)} quedan en origen`, g.disabled = C || i || a < 0n || !e.length || e.some((e) => !e.destination_id || !T(e.quantity)), b.required = a === 0n && b.options.length > 0, b.parentElement.hidden = !b.required, h.disabled = e.length >= f.length, a;
 		}
-		return D(), a.oninput = T, a.onchange = T, a.onsubmit = async (n) => {
+		function O() {
+			let e = D(), t = c("fieldset");
+			t.innerHTML = "<label>Cámara<select name=\"destination\" required></select></label><label>Piezas<input name=\"quantity\" required inputmode=\"numeric\" maxlength=\"80\" pattern=\"[1-9][0-9]*\"></label>", S(t.querySelector("select"), f), t.querySelector("input").value = e > 0n ? String(e) : "", t.append(l("Quitar cámara", () => {
+				t.remove(), D();
+			})), s.append(t), D();
+		}
+		return O(), o.oninput = D, o.onchange = D, o.onsubmit = async (n) => {
 			n.preventDefault();
-			let r = T();
-			if (!h.disabled) {
-				if (r === 0n && !b) {
-					x = !0, T();
+			let r = D();
+			if (!g.disabled) {
+				if (r === 0n && !x) {
+					C = !0, D();
 					try {
 						let t = await this.client.get(`/lot-portions/${e.id}/departure-reference-choices`);
-						t.length && S(y, t.map((e) => ({
+						t.length && S(b, t.map((e) => ({
 							id: e,
 							name: this.lots.find((t) => t.id === e)?.code ?? `Lote #${e}`
-						}))), b = !0;
+						}))), x = !0;
 					} catch (e) {
 						this.notice.textContent = String(e);
 						return;
 					} finally {
-						x = !1, r = T();
+						C = !1, r = D();
 					}
 				}
-				a.isConnected && !h.disabled && a.reportValidity() && this.save(`/lot-portions/${e.id}/distributions`, {
+				o.isConnected && !g.disabled && o.reportValidity() && this.save(`/lot-portions/${e.id}/distributions`, {
 					expected_route_revision: t,
-					occurred_on: g.value,
-					allocations: C(),
-					next_reference_lot_id: r === 0n && Number(y.value) || null,
-					reason: _(a, "reason")
+					occurred_on: y.value,
+					allocations: w(),
+					next_reference_lot_id: r === 0n && Number(b.value) || null,
+					reason: _(o, "reason")
 				});
 			}
-		}, i.append(a), i;
+		}, i.append(o), i;
 	}
 	move(e) {
 		let t = u("Trasladar"), r = c("form");
 		r.innerHTML = `<label>Piezas<input required inputmode="numeric" pattern="[0-9]+" name="quantity"></label><label>Destino<select required name="destination"></select></label><label>Día del traslado<input type="date" required name="date"></label><details><summary>Referencia</summary><label>Nuevo lote de referencia<select name="reference"></select></label></details>${E}<output class="field"></output><button class="primary">Trasladar</button>`, r.querySelector("input").value = e.quantity.split(".")[0];
 		let i = r.querySelector("[name=date]");
 		i.value = i.max = d(), i.min = e.occurred_on;
-		let a = r.querySelector("[name=quantity]"), o = r.querySelector("output");
-		return a.oninput = () => {
-			let t = a.value.trim(), r = BigInt(e.quantity.split(".")[0]), i = /^\d+$/.test(t) ? BigInt(t) : 0n, s = i > 0n && i <= r;
-			a.setCustomValidity(s ? "" : `Entre 1 y ${n(r)} piezas`), o.textContent = s ? `${n(i)} salen · ${n(r - i)} quedan` : "";
-		}, a.dispatchEvent(new Event("input")), S(r.querySelector("select"), this.rooms.filter((t) => t.id !== e.chamber_id)), S(r.querySelector("[name=reference]"), this.lots.map((e) => ({
+		let o = r.querySelector("[name=quantity]"), s = r.querySelector("output");
+		o.oninput = () => {
+			let t = o.value.trim(), r = BigInt(e.quantity.split(".")[0]), i = /^\d+$/.test(t) ? BigInt(t) : 0n, a = i > 0n && i <= r;
+			o.setCustomValidity(a ? "" : `Entre 1 y ${n(r)} piezas`), s.textContent = a ? `${n(i)} salen · ${n(r - i)} quedan` : "";
+		}, o.dispatchEvent(new Event("input")), S(r.querySelector("select"), this.rooms.filter((t) => t.id !== e.chamber_id));
+		let l = this.rooms.some((t) => t.id === e.chamber_id && t.code === a);
+		return l ? r.querySelector("details").remove() : S(r.querySelector("[name=reference]"), this.lots.map((e) => ({
 			id: e.id,
 			name: e.code
 		}))), r.onsubmit = (t) => {
@@ -553,7 +555,7 @@ var A = class extends HTMLElement {
 				destination_id: v(r, "destination"),
 				occurred_on: _(r, "date"),
 				reason: _(r, "reason"),
-				next_reference_lot_id: v(r, "reference") || null
+				next_reference_lot_id: l ? null : v(r, "reference") || null
 			});
 		}, t.append(r), t;
 	}
@@ -633,7 +635,7 @@ var A = class extends HTMLElement {
 			let e = c("div", void 0, "metrics");
 			e.append(O(s.applied && !s.applied_at && !s.active_manual_id ? "Consigna anterior" : "Aplicada", s.applied), O("Según el plan", s.nominal)), t.append(e);
 		}
-		d && t.append(l(s.nominal ? "Aplicar consigna del plan" : "Aplicar consigna del plan de otra fecha", () => this.open(() => this.applyPlan(e, u, !!s.nominal)), s.nominal && s.mode !== "confirmed" ? "primary" : "")), g && t.append(g), s.mode === "manual" && t.append(c("p", `Motivo: ${h?.reason || "no disponible"}`, "status")), s.next_stage_on && t.append(c("p", `Siguiente etapa: ${r(s.next_stage_on)}`));
+		g && t.append(g), s.mode === "manual" && t.append(c("p", `Motivo: ${h?.reason || "no disponible"}`, "status")), s.next_stage_on && t.append(c("p", `Siguiente etapa: ${r(s.next_stage_on)}`));
 		let b = s.participants.reduce((e, t) => e + BigInt(t.quantity.split(".")[0]), 0n), x = s.participants.length;
 		t.append(c("h3", `${n(b)} piezas · ${x} ${x === 1 ? "lote" : "lotes"}`));
 		for (let [e, r] of s.participants.entries()) {
@@ -645,7 +647,7 @@ var A = class extends HTMLElement {
 			r.lot_id === s.reference_lot_id && i.push("Referencia"), t.append(l(i.filter(Boolean).join(" · "), () => this.open(() => this.lot(r.lot_id)), "link"), c("br"));
 		}
 		let S = c("div", void 0, "actions");
-		return S.append(l("Reglas de cámara", () => this.open(() => this.chamberRules(e))), l("Alertas de cámara", () => this.open(() => this.alerts(!0, void 0, e.id)))), d && S.append(l("Plan de la cámara", () => this.open(() => this.plan(e))), l(s.nominal ? "Aplicar otros valores" : "Registrar consigna pasada", () => this.open(async () => {
+		return S.append(l("Reglas de cámara", () => this.open(() => this.chamberRules(e))), l("Alertas de cámara", () => this.open(() => this.alerts(!0, void 0, e.id)))), e.code === a && S.append(l("Alertas por lote en salado", () => this.open(() => this.plan(e)))), d && S.append(l("Plan de la cámara", () => this.open(() => this.plan(e))), l(s.nominal ? "Aplicar consigna del plan" : "Aplicar consigna del plan de otra fecha", () => this.open(() => this.applyPlan(e, u, !!s.nominal)), s.nominal && s.mode !== "confirmed" ? "primary" : ""), l(s.nominal ? "Aplicar otros valores" : "Registrar consigna pasada", () => this.open(async () => {
 			let e = c("form");
 			e.innerHTML = `<h3>Consigna manual</h3><label>Inicio<input name="starts_on" type="date" required></label>
                             <label>Retirada (opcional)<input name="ends_on" type="date"></label>
@@ -810,28 +812,28 @@ var A = class extends HTMLElement {
 		return t;
 	}
 	async plan(e) {
-		let t = `/chambers/${e.id}/plan`, [{ plan: n, current_version: r }, i] = await Promise.all([this.client.get(t), this.client.get("/alert-conditions")]), a = c("form");
-		a.innerHTML = "<label>Título<input name=\"title\" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>", a.querySelector("input").value = r?.title || e.name;
-		let o = c("div"), s = (e) => {
+		let t = `/chambers/${e.id}/plan`, n = e.code === a, [{ plan: r, current_version: i }, o] = await Promise.all([this.client.get(t), this.client.get("/alert-conditions")]), s = c("form");
+		n ? s.append(O("Consigna fija de salado", o.salting_limits)) : (s.innerHTML = "<label>Título<input name=\"title\" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>", s.querySelector("input").value = i?.title || e.name);
+		let d = c("div"), f = (e) => {
 			let t = c("fieldset");
-			t.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${w}`, e && (t.querySelector("input").value = e.name, t.querySelector("[name=days]").value = String(e.duration_days || ""), T(t, e));
-			let n = u("Reglas de alertas");
-			n.open = !0;
-			let r = (e) => {
+			n || (t.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${w}`), e && !n && (t.querySelector("input").value = e.name, t.querySelector("[name=days]").value = String(e.duration_days || ""), T(t, e));
+			let r = u("Reglas de alertas");
+			r.open = !0;
+			let i = (e) => {
 				let t = c("fieldset");
 				t.innerHTML = "<select aria-label=\"Magnitud\" name=\"metric\"><option value=\"temperature\">Temperatura</option><option value=\"humidity\">Humedad</option></select><select name=\"mode\" aria-label=\"Modo\"><option value=\"continuous\">Continua</option><option value=\"cumulative\">Acumulada</option></select><label>Tolerancia inferior<input name=\"permitted_below\" required></label><label>Tolerancia superior<input name=\"permitted_above\" required></label><label>Horas<input name=\"duration_hours\" required></label><label>Ventana en horas (acumulada)<input name=\"window_hours\"></label>";
 				for (let n of t.querySelectorAll("[name]")) n.value = String(e[n.name] ?? "");
-				y(t, e.response, i.max_duration_minutes), n.append(t);
+				y(t, e.response, o.max_duration_minutes), r.append(t);
 			};
-			for (let t of e ? e.rules : i.plan_rules) r(t);
-			n.append(l("Añadir regla", () => r(i.plan_rules[0]))), t.append(n, l("Quitar etapa", () => t.remove())), o.append(t);
+			for (let t of e ? e.rules : o.plan_rules) i(t);
+			r.append(l("Añadir regla", () => i(o.plan_rules[0]))), t.append(r), n || t.append(l("Quitar etapa", () => t.remove())), d.append(t);
 		};
-		r ? r.steps.forEach(s) : s(), a.append(o, l("Añadir etapa", () => s())), a.insertAdjacentHTML("beforeend", `${E}<button class="primary">Publicar versión</button>`), a.onsubmit = (e) => {
+		n ? f(i?.steps[0]) : i ? i.steps.forEach(f) : f(), s.append(d), n || s.append(l("Añadir etapa", () => f())), s.insertAdjacentHTML("beforeend", `${E}<button class="primary">${n ? "Guardar reglas" : "Publicar versión"}</button>`), s.onsubmit = (e) => {
 			e.preventDefault();
-			let i = Array.from(o.children, (e) => ({
-				name: _(e, "name"),
-				duration_days: v(e, "days") || null,
-				...C(e),
+			let a = Array.from(d.children, (e) => ({
+				name: n ? "Salado" : _(e, "name"),
+				duration_days: n ? null : v(e, "days") || null,
+				...n ? o.salting_limits : C(e),
 				rules: Array.from(e.querySelectorAll("details fieldset"), (e) => ({
 					metric: _(e, "metric"),
 					mode: _(e, "mode"),
@@ -842,15 +844,15 @@ var A = class extends HTMLElement {
 					response: b(e)
 				}))
 			}));
-			this.save(n ? `/plans/${n.id}/versions` : t, {
-				title: _(a, "title"),
-				steps: i,
-				reason: _(a, "reason"),
-				...n ? { expected_revision: r.revision } : {}
+			this.save(r ? `/plans/${r.id}/versions` : t, {
+				title: n ? "Salado" : _(s, "title"),
+				steps: a,
+				reason: _(s, "reason"),
+				...r ? { expected_revision: i.revision } : {}
 			});
 		};
-		let d = c("div");
-		if (d.append(c("h3", `${e.name} · ${r ? `Versión ${r.revision}` : "Nuevo plan"}`)), !n) {
+		let p = c("div");
+		if (p.append(c("h3", n ? "Alertas por lote en salado" : `${e.name} · ${i ? `Versión ${i.revision}` : "Nuevo plan"}`)), !r && !n) {
 			let e = await this.client.list("/plans");
 			if (e.length) {
 				let n = c("form");
@@ -859,10 +861,10 @@ var A = class extends HTMLElement {
 						source_plan_id: v(n, "source"),
 						reason: _(n, "reason")
 					});
-				}, d.append(n);
+				}, p.append(n);
 			}
 		}
-		return d.append(a), d;
+		return p.append(s), p;
 	}
 	incidentRow(e) {
 		let t = c("div", void 0, "row");

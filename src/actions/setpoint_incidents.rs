@@ -27,6 +27,9 @@ async fn events(chamber: i64, history: Option<i64>) -> laravel::Result<Vec<Event
 fn findings(chamber: i64, event: &Event) -> laravel::Result<Findings> {
     let state = &event.snapshot;
     let mut desired = Findings::new();
+    if state["mode"] == "fixed" {
+        return Ok(desired);
+    }
     let Some(version) = state["plan_version_id"]
         .as_i64()
         .filter(|_| state["applied"].is_object())

@@ -62,6 +62,10 @@ impl Assignment {
             return super::plan_stages::apply(version, created_on, on).await;
         }
         let mut stage = super::plan_stages::apply(version, created_on, created_on).await?;
+        // Older versions supply the alert rules, but their limits may predate fixed salting.
+        for (key, value) in super::chamber_control::salting_limits().as_object().or_abort(500)? {
+            stage.definition[key] = value.clone();
+        }
         stage.age_day = created_on.diff_in_days(&on) + 1;
         stage.next_stage_on = None;
         stage.next_stage_at = None;

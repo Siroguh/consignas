@@ -66,6 +66,7 @@ test('la 102 muestra la consigna fija sin atajos de aplicación, retirada ni edi
         expect(page.keys?.some((k) => ['a', 'c', 'x'].includes(k.key))).toBe(false);
     }
     expect(planKeys(api, 1, 7).some((k) => k.key === 'e')).toBe(false);
+    expect(shortcut({ keys: planKeys(api, 1) }, 'r')).toMatchObject({ kind: 'draft', chamber: 1 });
 });
 
 test('la recepción no pide destino y el reparto posterior permite conservar un resto exacto en 102', async () => {
@@ -182,7 +183,11 @@ test('new stages use rules and response defaults supplied by the API', async () 
     }));
     const { api, writes } = client((path) => {
         expect(path).toBe('/alert-conditions');
-        return { plan_rules, max_duration_minutes: 525600 };
+        return {
+            plan_rules,
+            max_duration_minutes: 525600,
+            salting_limits: { temperature_min: '1', temperature_max: '3', humidity_min: '80', humidity_max: '100' },
+        };
     }, true);
     Object.assign(api, { planDraft: () => undefined });
     const page = await editor(api, { kind: 'draft', chamber: 2 });
@@ -192,6 +197,15 @@ test('new stages use rules and response defaults supplied by the API', async () 
     await submit(api, shortcut(saved, 'p'), 'Inicio', 'Alta');
     expect(writes[0]?.body).toMatchObject({
         steps: [{ rules: plan_rules }],
+    });
+    api.chambers[0]!.code = 'villarroya-01-01-102';
+    Object.assign(api, { planDraft: () => undefined });
+    const salting = await editor(api, { kind: 'draft', chamber: 1 });
+    expect(salting.rows[0]!.keys?.map((k) => k.key)).toEqual(['d']);
+    expect(salting.keys?.map((k) => k.key)).toEqual(['p']);
+    await submit(api, shortcut(salting, 'p'), 'Salado', 'Alertas');
+    expect(writes[1]?.body).toMatchObject({
+        steps: [{ name: 'Salado', duration_days: null, humidity_min: '80', rules: plan_rules }],
     });
 });
 

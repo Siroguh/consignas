@@ -426,7 +426,7 @@ async fn full_distribution_resolves_salting_ties_without_asking_and_rolls_back_i
     let path = format!("/api/lot-portions/{portion}/distributions");
     let split = distribution(1, "2026-12-18", &[(s.destination, "30"), (other, "70")]);
     let mut invalid = split.clone();
-    invalid["next_reference_lot_id"] = json!(lot);
+    invalid["next_reference_lot_id"] = tied.json()["lot_id"].clone();
     app.post(&path).token(&s.token).json(invalid).await.assert_status(422);
     app.assert_database_count("portion_consumptions", 0).await;
     app.assert_database_count("lot_portions", 3).await;

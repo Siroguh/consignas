@@ -102,6 +102,53 @@ async fn receive(_app: &Application, s: &Setup, chamber: i64, origin: &str, quan
     .expect("Receive existing lot fixture")
 }
 
+#[laravel::test]
+async fn salting_replaces_legacy_limits_and_closes_a_previous_manual_once(app: Application) -> laravel::Result<()> {
+    use app::actions::{deviation_context, lot_intakes, production_commands};
+    let s = setup(&app).await?;
+    let room = lot_intakes::initial_chamber().await?;
+    let version = db::query!("SELECT id FROM plan_versions WHERE published_at IS NOT NULL")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let revision = schedule::set(room, s.actor, Some(version)).await?;
+    let received = receive(&app, &s, room, "2026-12-01", "10").await;
+    let lot = received["lot_id"].as_i64().unwrap();
+    let step = received["setpoint"]["state"]["step_id"].as_i64().unwrap();
+    let now = laravel::now().timestamp();
+    let day = production_commands::today()?;
+    let limits = json!({"temperature_min":"4","temperature_max":"8","humidity_min":"60","humidity_max":"80"});
+    let command =
+        production_commands::begin(str::uuid(), s.actor, "manual", day, "Ajuste anterior", &json!({})).await?;
+    let id=db::query!("INSERT INTO manual_setpoints(chamber_id,reference_lot_id,plan_revision_id,plan_version_id,step_id,starts_on,starts_at,nominal,limits,command_id)
+        VALUES({room},{lot},{revision},{version},{step},{day},{now},{limits},{limits},{command}) RETURNING id").insert_returning_id().await?.unwrap();
+    production_commands::seal(command, json!({"manual_id":id})).await?;
+    db::query!("UPDATE chamber_controls SET active_manual_id={id}, snapshot=snapshot || jsonb_build_object('active_manual_id',{id}::bigint,'mode','manual','applied',{limits}::jsonb) WHERE chamber_id={room}").update().await?;
+    app.travel(16.days());
+    let live = chamber_control::current(room).await?;
+    assert_eq!(live["state"]["mode"], "fixed");
+    assert_eq!(live["outside_plan"], false);
+    assert_eq!(chamber_control::current(room).await?, live);
+    assert!(chamber_control::load(room).await?.active_manual_id.is_none());
+    app.assert_database_count("manual_setpoint_endings", 1).await;
+    app.assert_database_has(
+        "manual_setpoint_endings",
+        json!({"manual_id":id,"cause":"plan_changed","command_id":null}),
+    )
+    .await;
+    let context = deviation_context::build(room, laravel::now().timestamp()).await?;
+    assert_eq!(context.streams.len(), 2);
+    for stream in context.streams.values() {
+        let expected = if stream.metric == "temperature" {
+            ("1", "4")
+        } else {
+            ("78", "102")
+        };
+        assert_eq!((stream.rule.minimum.as_str(), stream.rule.maximum.as_str()), expected);
+    }
+    Ok(())
+}
+
 async fn current(app: &Application, s: &Setup, chamber: i64) -> Value {
     let response = app
         .get(format!("/api/chambers/{chamber}/setpoint"))

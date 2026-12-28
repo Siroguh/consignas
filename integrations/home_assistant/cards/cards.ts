@@ -738,7 +738,7 @@ abstract class Card extends HTMLElement {
             `<label>Referencia en origen si hay empate<select name="reference"></select></label>${reason}`,
         );
         const reference = f.querySelector<HTMLSelectElement>('[name=reference]')!;
-        let checked = false;
+        let checked = this.rooms.some((r) => r.id === p.chamber_id && r.code === saltingRoom);
         let checking = false;
         f.append(submit);
         const allocations = () =>
@@ -846,10 +846,13 @@ abstract class Card extends HTMLElement {
             f.querySelector('select')!,
             this.rooms.filter((r) => r.id !== p.chamber_id),
         );
-        options(
-            f.querySelector('[name=reference]')!,
-            this.lots.map((l) => ({ id: l.id, name: l.code })),
-        );
+        const fixed = this.rooms.some((r) => r.id === p.chamber_id && r.code === saltingRoom);
+        if (fixed) f.querySelector('details')!.remove();
+        else
+            options(
+                f.querySelector('[name=reference]')!,
+                this.lots.map((l) => ({ id: l.id, name: l.code })),
+            );
         f.onsubmit = (e) => {
             e.preventDefault();
             void this.save(`/lot-portions/${p.id}/movements`, {
@@ -857,7 +860,7 @@ abstract class Card extends HTMLElement {
                 destination_id: number(f, 'destination'),
                 occurred_on: value(f, 'date'),
                 reason: value(f, 'reason'),
-                next_reference_lot_id: number(f, 'reference') || null,
+                next_reference_lot_id: fixed ? null : number(f, 'reference') || null,
             });
         };
         box.append(f);
@@ -1002,14 +1005,6 @@ abstract class Card extends HTMLElement {
             );
             root.append(comparison);
         }
-        if (adjustable)
-            root.append(
-                button(
-                    s.nominal ? 'Aplicar consigna del plan' : 'Aplicar consigna del plan de otra fecha',
-                    () => this.open(() => this.applyPlan(room, on, !!s.nominal)),
-                    s.nominal && s.mode !== 'confirmed' ? 'primary' : '',
-                ),
-            );
         if (stage) root.append(stage);
         if (s.mode === 'manual') root.append(element('p', `Motivo: ${manual?.reason || 'no disponible'}`, 'status'));
         if (s.next_stage_on) root.append(element('p', `Siguiente etapa: ${calendarDate(s.next_stage_on)}`));
@@ -1030,9 +1025,16 @@ abstract class Card extends HTMLElement {
             button('Reglas de cámara', () => this.open(() => this.chamberRules(room))),
             button('Alertas de cámara', () => this.open(() => this.alerts(true, undefined, room.id))),
         );
+        if (room.code === saltingRoom)
+            actions.append(button('Alertas por lote en salado', () => this.open(() => this.plan(room))));
         if (adjustable)
             actions.append(
                 button('Plan de la cámara', () => this.open(() => this.plan(room))),
+                button(
+                    s.nominal ? 'Aplicar consigna del plan' : 'Aplicar consigna del plan de otra fecha',
+                    () => this.open(() => this.applyPlan(room, on, !!s.nominal)),
+                    s.nominal && s.mode !== 'confirmed' ? 'primary' : '',
+                ),
                 button(s.nominal ? 'Aplicar otros valores' : 'Registrar consigna pasada', () =>
                     this.open(async () => {
                         const f = element('form');
@@ -1312,21 +1314,28 @@ abstract class Card extends HTMLElement {
     }
     async plan(room: Room) {
         const path = `/chambers/${room.id}/plan`;
+        const fixed = room.code === saltingRoom;
         const [{ plan, current_version: v }, defaults] = await Promise.all([
             this.client.get<{
                 plan: { id: number } | null;
                 current_version: { title: string; steps: Step[]; revision: number } | null;
             }>(path),
-            this.client.get<{ plan_rules: Data[]; max_duration_minutes: number }>('/alert-conditions'),
+            this.client.get<{ plan_rules: Data[]; max_duration_minutes: number; salting_limits: Limits }>(
+                '/alert-conditions',
+            ),
         ]);
         const f = element('form');
-        f.innerHTML = `<label>Título<input name="title" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>`;
-        f.querySelector('input')!.value = v?.title || room.name;
+        if (fixed) f.append(setpointColumn('Consigna fija de salado', defaults.salting_limits));
+        else {
+            f.innerHTML = `<label>Título<input name="title" required></label><p>Duración en días. Deja vacía solo la última etapa.</p>`;
+            f.querySelector('input')!.value = v?.title || room.name;
+        }
         const stages = element('div');
         const stage = (step?: Step) => {
             const box = element('fieldset');
-            box.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${limitsMarkup}`;
-            if (step) {
+            if (!fixed)
+                box.innerHTML = `<label>Etapa<input required name="name"></label><label>Días<input type="number" min="1" name="days"></label>${limitsMarkup}`;
+            if (step && !fixed) {
                 box.querySelector('input')!.value = step.name;
                 box.querySelector<HTMLInputElement>('[name=days]')!.value = String(step.duration_days || '');
                 showLimits(box, step);
@@ -1343,25 +1352,25 @@ abstract class Card extends HTMLElement {
             };
             for (const r of step ? step.rules : defaults.plan_rules) add(r);
             rules.append(button('Añadir regla', () => add(defaults.plan_rules[0])));
-            box.append(
-                rules,
-                button('Quitar etapa', () => box.remove()),
-            );
+            box.append(rules);
+            if (!fixed) box.append(button('Quitar etapa', () => box.remove()));
             stages.append(box);
         };
-        if (v) v.steps.forEach(stage);
+        if (fixed) stage(v?.steps[0]);
+        else if (v) v.steps.forEach(stage);
         else stage();
-        f.append(
-            stages,
-            button('Añadir etapa', () => stage()),
+        f.append(stages);
+        if (!fixed) f.append(button('Añadir etapa', () => stage()));
+        f.insertAdjacentHTML(
+            'beforeend',
+            `${reason}<button class="primary">${fixed ? 'Guardar reglas' : 'Publicar versión'}</button>`,
         );
-        f.insertAdjacentHTML('beforeend', `${reason}<button class="primary">Publicar versión</button>`);
         f.onsubmit = (e) => {
             e.preventDefault();
             const steps = Array.from(stages.children, (box) => ({
-                name: value(box, 'name'),
-                duration_days: number(box, 'days') || null,
-                ...limits(box),
+                name: fixed ? 'Salado' : value(box, 'name'),
+                duration_days: fixed ? null : number(box, 'days') || null,
+                ...(fixed ? defaults.salting_limits : limits(box)),
                 rules: Array.from(box.querySelectorAll('details fieldset'), (row) => ({
                     metric: value(row, 'metric'),
                     mode: value(row, 'mode'),
@@ -1373,15 +1382,20 @@ abstract class Card extends HTMLElement {
                 })),
             }));
             void this.save(plan ? `/plans/${plan.id}/versions` : path, {
-                title: value(f, 'title'),
+                title: fixed ? 'Salado' : value(f, 'title'),
                 steps,
                 reason: value(f, 'reason'),
                 ...(plan ? { expected_revision: v!.revision } : {}),
             });
         };
         const root = element('div');
-        root.append(element('h3', `${room.name} · ${v ? `Versión ${v.revision}` : 'Nuevo plan'}`));
-        if (!plan) {
+        root.append(
+            element(
+                'h3',
+                fixed ? 'Alertas por lote en salado' : `${room.name} · ${v ? `Versión ${v.revision}` : 'Nuevo plan'}`,
+            ),
+        );
+        if (!plan && !fixed) {
             const sources = await this.client.list<{ id: number; name: string }>('/plans');
             if (sources.length) {
                 const copy = element('form');

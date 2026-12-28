@@ -1031,6 +1031,15 @@ async function plan(api: Api, id: number, definition = false): Promise<Sheet> {
         chamber && !api.chambers.find((c) => c.id === chamber)?.archived_at
             ? (await api.get<{ state: State | null }>(`/chambers/${chamber}/setpoint`)).state
             : null;
+    if (chamber && api.chambers.find((c) => c.id === chamber)?.code === initialRoom) {
+        const { salting_limits } = await api.get<{ salting_limits: Limits }>('/alert-conditions');
+        return planSheet(
+            { ...v, steps: [{ ...v.steps[0]!, ...salting_limits, name: 'Salado', duration_days: null }] },
+            name,
+            keys,
+            state,
+        );
+    }
     return planSheet(v, name, keys, state);
 }
 function planSheet(v: Version, name: string, keys: Shortcut[], state: State | null): Sheet {

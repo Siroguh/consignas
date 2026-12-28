@@ -90,6 +90,11 @@ pub(super) async fn synchronize(
         return Ok(json!({"chamber_id":chamber,"deferred":true}));
     }
     let assignment = chamber_plans::resolve_at(chamber, chamber_plans::instant(on)?).await?;
+    if assignment.fixed
+        && let Some(manual) = control.active_manual_id
+    {
+        end_at(chamber, manual, now, system_actor().await?, "plan_changed", None).await?;
+    }
     let mut boundary = control
         .snapshot
         .as_ref()
